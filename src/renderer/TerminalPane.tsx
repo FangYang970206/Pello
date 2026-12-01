@@ -8,6 +8,7 @@ import '@xterm/xterm/css/xterm.css'
 import type { ShellKind, ThemeName } from '../shared/types'
 import { bindTerm, unbindTerm } from './terms'
 import { useTerminalSearch } from './TerminalSearch'
+import { installTerminalSyntax } from './terminal-syntax'
 
 
 function xtermTheme(theme: ThemeName) {
@@ -22,9 +23,12 @@ export function TerminalPane({
   fontSize,
   fontFamily,
   theme,
+  shell,
+  shellSyntax,
   visible,
   focused = visible,
   groupId,
+  onDisconnectEnter,
   onInterrupt,
   onAppKey,
   onVisible
@@ -34,9 +38,11 @@ export function TerminalPane({
   fontFamily?: string
   theme: ThemeName
   shell: ShellKind
+  shellSyntax: boolean
   visible: boolean
   focused?: boolean
   groupId?: string
+  onDisconnectEnter?: (id: string) => void
   onInterrupt: (id: string) => void
   onAppKey: (key: string) => void
   onVisible?: (id: string) => void
@@ -47,9 +53,14 @@ export function TerminalPane({
   const scheduleFit = useRef<() => void>(() => {})
   const interruptRef = useRef(onInterrupt)
   const keyRef = useRef(onAppKey)
+  const reconnectRef = useRef(onDisconnectEnter)
+  const syntaxRef = useRef<ReturnType<typeof installTerminalSyntax> | null>(null)
+  const syntaxOptions = useRef({ shell, theme, enabled: visible && shellSyntax })
   const hiddenScroll = useRef<{ following: boolean; viewport: number; buffer: string } | null>(null)
   interruptRef.current = onInterrupt
   keyRef.current = onAppKey
+  reconnectRef.current = onDisconnectEnter
+  syntaxOptions.current = { shell, theme, enabled: visible && shellSyntax }
 
   useEffect(() => {
     const host = hostRef.current
@@ -86,6 +97,11 @@ export function TerminalPane({
     }
     term.attachCustomKeyEventHandler((ev) => {
       if (ev.type !== 'keydown' || ev.altKey || ev.metaKey) return true
+      if (ev.key === 'Enter' && reconnectRef.current && !ev.shiftKey && !ev.ctrlKey && !ev.isComposing && ev.keyCode !== 229) {
+        ev.preventDefault()
+        if (!ev.repeat && !document.querySelector('dialog[open], [aria-modal=true]')) reconnectRef.current(id)
+        return false
+      }
       if (ev.key === 'Enter' && ev.shiftKey && !ev.ctrlKey) {
         if (ev.isComposing) return false
         if (ev.keyCode === 229) return true
@@ -128,6 +144,8 @@ export function TerminalPane({
     term.onData((data) => window.awb.ptyWrite(id, data))
     term.onBinary((data) => window.awb.ptyWrite(id, data, true))
     term.onResize(({ cols, rows }) => window.awb.ptyResize(id, cols, rows))
+    const syntax = installTerminalSyntax(term, () => syntaxOptions.current)
+    syntaxRef.current = syntax
     termRef.current = term
     if (!visible) hiddenScroll.current = { following: true, viewport: 0, buffer: 'normal' }
     bindTerm(id, term)
@@ -169,11 +187,15 @@ export function TerminalPane({
       cancelAnimationFrame(frame)
       scheduleFit.current = () => {}
       unbindTerm(id, term)
+      syntax.dispose()
+      syntaxRef.current = null
       term.dispose()
       termRef.current = null
     }
     // The terminal instance is created once per tab id.
   }, [id])
+
+  useEffect(() => { syntaxRef.current?.paint() }, [shell, shellSyntax, theme, visible])
 
   useLayoutEffect(() => {
     const term = termRef.current

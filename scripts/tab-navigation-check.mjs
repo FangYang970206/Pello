@@ -34,7 +34,7 @@ for (const dpi of repro ? [1] : [1, 1.25, 1.5, 2]) {
     const ids = await group.locator('[data-a=tab]').evaluateAll((nodes) => nodes.map((node) => node.dataset.id))
     const active = () => group.locator('.tab.on [data-a=tab]').getAttribute('data-id')
     const trigger = group.locator('[data-a=tabs-menu]')
-    const menu = page.locator('.pop')
+    const menu = page.locator('.tabs-popover')
     await trigger.click()
     const a = await trigger.boundingBox(), m = await menu.boundingBox()
     console.log(`REPRO ${dpi}: arrow=${JSON.stringify(a)} menu=${JSON.stringify(m)}`)

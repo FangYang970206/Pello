@@ -2,6 +2,9 @@ export const CHEVRON_PATH = 'M9 6l6 6-6 6'
 
 const PATHS = {
   list: 'M8 6h13M8 12h13M8 18h13M3 6h1M3 12h1M3 18h1',
+  filter: 'M4 5h16l-6 7v6l-4 2v-8z',
+  snippets: 'M16 4H8a2 2 0 0 0-2 2v14l6-3 6 3V6a2 2 0 0 0-2-2zM9 8h6M9 11h6',
+  edit: 'm14 6 4 4m-13 9 4-1 11-11-3-3L6 15z',
   tree: 'M4 3v13a2 2 0 0 0 2 2h3M4 8h5M10 5h10v6H10zM10 15h10v6H10z',
   info: 'M12 8h.01M12 11v6M22 12a10 10 0 1 1-20 0 10 10 0 0 1 20 0',
   external: 'M14 3h7v7M21 3l-10 10M10 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-5',
@@ -36,6 +39,7 @@ const PATHS = {
   stop: 'M7 7h10v10H7z',
   refresh: 'M20 11a8 8 0 0 0-14.9-3.9L4 9M4 4v5h5M4 13a8 8 0 0 0 14.9 3.9L20 15M20 20v-5h-5',
   play: 'M7 5l12 7-12 7z',
+  send: 'M22 2 15 22l-4-9-9-4 20-7ZM22 2 11 13',
   check: 'M5 12l5 5L20 7',
   palette: 'M12 21a9 9 0 1 1 9-9c0 2.5-2 3-3.5 3H16a2 2 0 0 0-1.5 3.3A1.6 1.6 0 0 1 12 21zM7.5 11h.01M10 7.5h.01M14.5 7.5h.01',
   puzzle: 'M10 4a2 2 0 1 1 4 0v2h4v4h-2a2 2 0 1 0 0 4h2v4h-4v-2a2 2 0 1 0-4 0v2H6v-4H4a2 2 0 1 1 0-4h2V6h4z',

@@ -5,6 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { app } from 'electron'
 import type { Database, Executor, Host, Project, SavedTerm, Settings, ShellKind, WorkSession } from '../shared/types'
+import { loadTerminalLibrary } from './terminal-library'
 import { hostColor, nextHostColor } from '../shared/host-colors'
 import { cleanSessions, legacySessionId } from '../shared/work-sessions'
 import { PRESETS, uid } from '../shared/types'
@@ -46,6 +47,7 @@ export function defaultDatabase(): Database {
     templateBindings: [],
     hosts: [local],
     projects: [],
+    terminalLibrary: [],
     sessions: {},
     activeTab: {}, workSessions: {}, activeSession: {}
   }
@@ -95,6 +97,7 @@ function sanitize(raw: Partial<Database> | null): Database {
     base.hosts = hosts
   }
   if (Array.isArray(raw.projects)) base.projects = raw.projects.filter(isProject).map((project) => ({ ...project, pinned: project.pinned === true ? true : undefined }))
+  base.terminalLibrary = loadTerminalLibrary(raw.terminalLibrary, (raw as { terminalSnippets?: unknown }).terminalSnippets)
   if (raw.treeIgnores && typeof raw.treeIgnores === 'object' && !Array.isArray(raw.treeIgnores)) {
     base.treeIgnores = {}
     for (const project of base.projects) {
@@ -240,7 +243,7 @@ export function loadDb(): Database {
     catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error }
     migrateExecutorTemplates(next, legacy)
   }
-  if (migrate || sessionsNeedSave(raw, next) || Object.hasOwn(raw, 'plugins')) saveDb(next)
+  if (migrate || sessionsNeedSave(raw, next) || Object.hasOwn(raw, 'plugins') || Object.hasOwn(raw, 'terminalSnippets')) saveDb(next)
   return next
 }
 

@@ -71,6 +71,7 @@
     "program-status-check",
     "remote-read-check",
     "sidebar-check",
+    "shell-input-tools-check",
     "editor-check",
     "structured-source-check",
     "source-gutter-check",

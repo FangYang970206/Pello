@@ -5,8 +5,8 @@ import { ContentSearch } from './content-search'
 import { UpdateScheduler } from './update-scheduler'
 import { t } from '../shared/i18n'
 import { validateCustomSession } from './agent-resume'
-import type { PaneLayoutOptions } from '../shared/api'
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, shell, type MenuItemConstructorOptions } from 'electron'
+import type { MenuPoint, PaneLayoutOptions } from '../shared/api'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, shell, type MenuItemConstructorOptions } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import { PRESETS, type Executor, type ExecutorTemplate, type Host, type Project, type SavedTerm, type Settings, type ShellKind, type ResourceScope, type TemplateBinding, type TestExecRequest, type WorkSession } from '../shared/types'
@@ -15,6 +15,8 @@ import { bindTemplate, deleteTemplate, machine, pruneTemplateBindings, putTempla
 import { ScopedResources, scopeOf, type ResourceKind } from './resource-scopes'
 import { browseRemoteResources } from './remote-resources'
 import { db, mutate, saveSettings, validTreeIgnores, writeSessions } from './store'
+import { updateTerminalLibrary } from './terminal-library'
+import { nativeMenuAction, popupNativeMenu } from './native-context-menu'
 import { bashQuote, commandExists, osLabel, psQuote } from './platform'
 import { workbenchTheme } from '../shared/themes'
 import { applyGitIgnore, checkPath, createTreeEntry, fileTree, gitDiff, gitDiscard, gitStatus, listDir, localFileNameCandidates, moveTreeEntry, prepareGitIgnore, readFile, removeRemoteEntry, renameTreeEntry, targetFor, treePath, TREE_DEFAULT_IGNORE, validateEntryName, writeFile } from './git'
@@ -359,11 +361,11 @@ function createWindow(): void {
   win.webContents.on('will-frame-navigate', (event) => { if (!event.isMainFrame && !isPreviewUrl(event.url)) event.preventDefault() })
   win.webContents.on('context-menu', (_event, params) => {
     if (!isPreviewUrl(params.frameURL)) return
-    Menu.buildFromTemplate([
+    popupNativeMenu(win, [
       { id: 'source', label: t("源码模式"), click: () => win?.webContents.send('file:preview-command', params.frameURL, 'source') },
       { id: 'reload', label: t("刷新文件"), click: () => win?.webContents.send('file:preview-command', params.frameURL, 'reload') },
       { type: 'separator' }, { role: 'copy', label: t("复制") }, { role: 'selectAll', label: t("全选") }
-    ]).popup({ window: win! })
+    ], undefined, params)
   })
   const devUrl = process.env.ELECTRON_RENDERER_URL
   if (devUrl) {
@@ -472,6 +474,9 @@ function registerIpc(): void {
   })
   ipcMain.on('files:dirty', (_event, dirty: boolean) => { hasUnsavedChanges = !!dirty })
   ipcMain.handle('db:get', async () => ({ db: db(), installed: await installedMap() }))
+  ipcMain.handle('db:terminal-library', (_e, change: unknown) => mutate((draft) => {
+    draft.terminalLibrary = updateTerminalLibrary(draft.terminalLibrary, change)
+  }).terminalLibrary)
   ipcMain.handle('shells:local', () => discoverLocalShells())
   ipcMain.handle('db:settings', (_e, settings: Settings) => {
     const next = saveSettings(settings)
@@ -852,11 +857,11 @@ function registerIpc(): void {
   ipcMain.on('file:replacement-ready', (_e, id: string, allow: boolean) => { if (typeof allow === 'boolean') replacementAnswers.get(id)?.(allow) })
   ipcMain.handle('file:preview-url', async (_e, projectId: string, rel: string, draft?: string, assetToken?: string) => previewUrl(projectId, projectTarget(projectId).target, rel, draft, assetToken))
   ipcMain.handle('file:open-html', async (_e, projectId: string, rel: string) => openHtmlPreview(projectId, projectTarget(projectId).target, rel))
-  ipcMain.handle('tree:menu', (_e, projectId: string, rel: string, directory: boolean) => new Promise<string | null>((resolve) => {
+  ipcMain.handle('tree:menu', (_e, projectId: string, rel: string, directory: boolean, point?: MenuPoint) => new Promise<string | null>((resolve) => {
     const { target, host } = projectTarget(projectId)
     const resolved = treePath(target, rel)
     if (host.id === 'local' && fs.statSync(resolved.full).isDirectory() !== directory) throw new Error(t("文件类型已更改，请刷新目录"))
-    const action = (label: string, id: string): MenuItemConstructorOptions => ({ id, label, click: () => resolve(id) })
+    const action = nativeMenuAction(resolve)
     const template: MenuItemConstructorOptions[] = []
     if (directory) {
       template.push(action(t("新建文件"), 'create-file'), action(t("新建文件夹"), 'create-directory'))
@@ -875,7 +880,31 @@ function registerIpc(): void {
       }
     }
     else if (resolved.relative !== '.') template.push(action(t("下载…"), 'download'))
-    Menu.buildFromTemplate(template).popup({ window: win!, callback: () => resolve(null) })
+    popupNativeMenu(win, template, () => resolve(null), point)
+  }))
+  ipcMain.handle('sidebar:menu', (_e, projectId: string, kind: string, x: number, y: number) => new Promise<string | null>((resolve) => {
+    const project = db().projects.find((item) => item.id === projectId)
+    if (!win || !project || !['project', 'session', 'terminal'].includes(kind)) { resolve(null); return }
+    const action = nativeMenuAction(resolve)
+    const separator = { type: 'separator' as const }
+    const items = kind === 'project' ? [
+      ...(project.host === 'local' ? [action(t("在资源管理器中打开"), 'reveal')] : []),
+      action(t("复制路径"), 'copy-full'), separator,
+      action(project.pinned ? t("取消置顶") : t("置顶项目"), 'pin'), action(t("重命名项目"), 'rename'),
+      separator, action(t("移除项目"), 'remove')
+    ] : kind === 'session' ? [action(t("重命名会话"), 'rename'), action(t("删除会话"), 'remove')]
+      : [action(t("重命名终端"), 'rename'), action(t("删除终端"), 'remove')]
+    popupNativeMenu(win, items, () => resolve(null), { x, y })
+  }))
+  ipcMain.handle('terminal-library:menu', (_e, kind: string, x: number, y: number) => new Promise<string | null>((resolve) => {
+    if (!win || !['root', 'category', 'text'].includes(kind)) { resolve(null); return }
+    const action = nativeMenuAction(resolve)
+    const items: MenuItemConstructorOptions[] = kind === 'text'
+      ? [action(t("重命名"), 'rename'), action(t("编辑常用文本"), 'edit')]
+      : [action(t("添加分类"), 'add-category'), action(t("添加常用文本"), 'add-text')]
+    if (kind === 'category') items.push({ type: 'separator' }, action(t("重命名"), 'rename'))
+    if (kind !== 'root') items.push(action(t("删除"), 'delete'))
+    popupNativeMenu(win, items, () => resolve(null), { x, y })
   }))
   ipcMain.handle('tree:action', async (_e, projectId: string, rel: string, directory: boolean, action: string) => {
     const { target, host } = projectTarget(projectId)
@@ -945,11 +974,11 @@ function registerIpc(): void {
     return { path: treePath(target, relative).relative, anchor }
   })
   const layoutMenuItems = (options: PaneLayoutOptions, resolve: (command: string) => void): MenuItemConstructorOptions[] => {
-    const action = (label: string, id: string, enabled: boolean): MenuItemConstructorOptions => ({ id, label, enabled, click: () => resolve(id) })
+    const action = nativeMenuAction(resolve)
     return [action(t("向左分栏"), 'split-left', options.horizontal), action(t("向右分栏"), 'split-right', options.horizontal), action(t("向上分栏"), 'split-up', options.vertical), action(t("向下分栏"), 'split-down', options.vertical), { type: 'separator' }, action(t("撤销分栏（合并）"), 'merge', options.merge)]
   }
-  ipcMain.handle('file:menu', (_e, options: { markdown: boolean; visual: boolean; undo: boolean; redo: boolean; editable: boolean; json?: boolean; layout?: PaneLayoutOptions }) => new Promise<string | null>((resolve) => {
-    const action = (label: string, id: string, enabled = true): MenuItemConstructorOptions => ({ id, label, enabled, click: () => resolve(id) })
+  ipcMain.handle('file:menu', (_e, options: { markdown: boolean; visual: boolean; undo: boolean; redo: boolean; editable: boolean; json?: boolean; layout?: PaneLayoutOptions }, point?: MenuPoint) => new Promise<string | null>((resolve) => {
+    const action = nativeMenuAction(resolve)
     const template: MenuItemConstructorOptions[] = [
       ...(options.json ? [] : [action(options.visual ? t("源码模式") : t("渲染模式"), 'mode'), { type: 'separator' as const }]),
       action(t("撤销"), 'undo', options.undo), action(t("重做"), 'redo', options.redo),
@@ -963,12 +992,12 @@ function registerIpc(): void {
     if (options.json && options.editable) template.push({ type: 'separator' }, action(t("格式化 JSON"), 'json-format'), action(t("压缩 JSON"), 'json-compact'))
     template.push({ type: 'separator' }, action(t("保存"), 'save', options.editable), action(t("重新读取"), 'reload'), action(t("切换文件面板"), 'panel'))
     if (options.layout) template.push({ type: 'separator' }, ...layoutMenuItems(options.layout, resolve))
-    Menu.buildFromTemplate(template).popup({ window: win!, callback: () => resolve(null) })
+    popupNativeMenu(win, template, () => resolve(null), point)
   }))
 
-  ipcMain.handle('workspace:menu', (_e, options: PaneLayoutOptions & { terminal: boolean; reconnect?: boolean }) => new Promise<string | null>((resolve) => {
-    const action = (label: string, id: string, enabled = true): MenuItemConstructorOptions => ({ id, label, enabled, click: () => resolve(id) })
-    Menu.buildFromTemplate([...(options.terminal ? [...(options.reconnect ? [action(t("重新连接会话"), 'reconnect'), { type: 'separator' as const }] : []), action(t("重命名终端"), 'rename'), action(t("导出完整终端记录"), 'export-history'), { type: 'separator' as const }] : [action(t("刷新文件"), 'reload'), { type: 'separator' as const }]), ...layoutMenuItems(options, resolve)]).popup({ window: win!, callback: () => resolve(null) })
+  ipcMain.handle('workspace:menu', (_e, options: PaneLayoutOptions & { terminal: boolean; reconnect?: boolean }, point?: MenuPoint) => new Promise<string | null>((resolve) => {
+    const action = nativeMenuAction(resolve)
+    popupNativeMenu(win, [...(options.terminal ? [...(options.reconnect ? [action(t("重新连接会话"), 'reconnect'), { type: 'separator' as const }] : []), action(t("重命名终端"), 'rename'), action(t("导出完整终端记录"), 'export-history'), { type: 'separator' as const }] : [action(t("刷新文件"), 'reload'), { type: 'separator' as const }]), ...layoutMenuItems(options, resolve)], () => resolve(null), point)
   }))
   ipcMain.handle('terminal:export', async (_event, id: string) => {
     if (typeof id !== 'string' || !Object.values(db().sessions).flat().some((term) => term.id === id)) throw new Error(t("终端不存在"))

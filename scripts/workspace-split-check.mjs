@@ -56,7 +56,8 @@ for (const dpi of process.argv.includes('--visual') ? [1, 1.25, 1.5, 2] : [1]) {
   fs.writeFileSync(path.join(data, 'workbench.json'), JSON.stringify({
     settings: { layout: 'balanced', restore: true, confirmKill: false, defShell: shell, defAgent: 'shell' },
     projects: [{ id: 'p', name: 'Split workspace', path: repo, host: 'local', agent: 'shell' }],
-    sessions: { p: [{ id: 'term', kind: 'shell', shell }] }, activeTab: { p: 'term' }
+    sessions: { p: [{ id: 'term', kind: 'shell', shell, sessionId: 'session:p' }] }, activeTab: { p: 'term' },
+    workSessions: { p: [{ id: 'session:p', name: 'Session one', activeTab: 'term' }, { id: 'second', name: 'Session two' }] }
   }))
   const env = { ...process.env, AWB_USER_DATA: data }
   delete env.ELECTRON_RUN_AS_NODE
@@ -90,7 +91,28 @@ for (const dpi of process.argv.includes('--visual') ? [1, 1.25, 1.5, 2] : [1]) {
     await page.evaluate(() => { window.__splitTerminal = document.querySelector('[data-term=term] .xterm') })
     const file = await openFile('alpha.txt')
     const text = (id) => pane(id).getByRole('textbox', { name: '文件内容', exact: true })
+    await app.evaluate(() => { globalThis.__documentMenuCommand = 'rename' })
+    await page.locator('[data-a=preview][data-id="alpha.txt"]').press('Shift+F10')
+    const treeName = page.getByRole('textbox', { name: '文件新名称', exact: true })
+    await treeName.fill('discarded.txt')
+    await text(file).click()
+    assert.equal(await treeName.count(), 0, 'Clicking the editor dismisses a file tree rename')
+    assert.ok(fs.existsSync(path.join(repo, 'alpha.txt')))
+    assert.equal(fs.existsSync(path.join(repo, 'discarded.txt')), false)
     await text(file).fill('alpha unsaved draft\n')
+    await page.locator('[data-a=side-session][data-id=second]').click()
+    assert.equal(await tab(file).count(), 0, 'A session must start without the other session’s file tabs')
+    const otherFile = await openFile('alpha.txt')
+    assert.notEqual(otherFile, file, 'Opening the same path creates a tab in the selected session')
+    const otherDiff = await openDiff('alpha.txt')
+    await page.locator('[data-a=side-session][data-id="session:p"]').click()
+    assert.equal(await activeId(), file, 'Switching back restores the active file')
+    assert.equal(await tab(otherFile).count(), 0)
+    assert.equal(await tab(otherDiff).count(), 0)
+    assert.equal(await text(file).inputValue(), 'alpha unsaved draft\n')
+    await page.locator('[data-a=side-session][data-id=second]').click()
+    assert.equal(await activeId(), otherDiff)
+    await page.locator('[data-a=side-session][data-id="session:p"]').click()
     await command(file, 'split-right', true)
     await count(2)
     const clone = await activeId()
@@ -114,8 +136,19 @@ for (const dpi of process.argv.includes('--visual') ? [1, 1.25, 1.5, 2] : [1]) {
     await tab(clone).click()
     const alpha = await openDiff('alpha.txt')
     await count(2)
-    assert.ok((await pane(alpha).locator('.diff').textContent()).includes('shared draft'))
     assert.equal(await page.evaluate((id) => window.__splitSource === document.querySelector(`[data-a=pane][data-id="${id}"] textarea`), file), true)
+    assert.notEqual(alpha, otherDiff, 'Opening the same Diff in another session creates a separate tab')
+    await page.locator('[data-a=side-session][data-id=second]').click()
+    await count(1)
+    assert.equal(await activeId(), otherDiff)
+    assert.equal(await tab(alpha).count(), 0)
+    assert.equal(await tab(clone).count(), 0)
+    await page.locator('[data-a=side-session][data-id="session:p"]').click()
+    await count(2)
+    assert.equal(await activeId(), alpha, 'Switching back restores the focused group and Diff tab')
+    assert.equal(await tab(otherDiff).count(), 0)
+    assert.equal(await text(file).inputValue(), 'shared draft\n')
+    assert.ok((await pane(alpha).locator('.diff').textContent()).includes('shared draft'))
     await pane(alpha).locator('[data-a=dmode][data-id=split]').click()
     await pane(alpha).locator('.cm-merge-a .cm-content').fill('alpha baseline draft')
     await command(alpha, 'split-down')
@@ -267,5 +300,8 @@ for (const dpi of process.argv.includes('--visual') ? [1, 1.25, 1.5, 2] : [1]) {
 
     await page.screenshot({ path: path.join(shots, `failure-${dpi}.png`) })
     throw error
-  } finally { await app.close() }
+  } finally {
+    await app.evaluate(({ dialog }) => { dialog.showMessageBoxSync = () => 1 }).catch(() => {})
+    await app.close()
+  }
 }

@@ -1,5 +1,8 @@
+import { contextMenuPoint, isContextMenuKey } from './menu-interaction'
+import { MenuSurface } from './MenuSurface'
 import { t } from '../shared/i18n'
-import type { GitFile, GitPanel, Host, Project, ProjectSearchOptions, SearchLocation, TransferSnapshot, TreeNode } from '../shared/types'
+import type { MenuPoint } from '../shared/api'
+import type { GitFile, GitPanel, Host, Project, ProjectSearchOptions, SearchLocation, TerminalLibraryEntry, TransferSnapshot, TreeNode } from '../shared/types'
 import { hostDisplayName } from '../shared/types'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Icon } from './icons'
@@ -7,10 +10,12 @@ import type { TermTab } from './Workspace'
 import { FileOperationDialog } from './FileOperationDialog'
 import { UploadStatus, transferNeedsAttention } from './UploadStatus'
 import { ContentSearchResults } from './ContentSearchResults'
+import { TerminalSnippets } from './TerminalSnippets'
 import { VirtualFileRows } from './VirtualFileRows'
 import { GitChangeRows } from './GitChangeRows'
 import { FileIcon } from './FileIcon'
 import { useAnchoredMenu } from './useAnchoredMenu'
+import { InlineNameForm } from './InlineNameForm'
 import type { ChangeRow } from './git-change-tree'
 
 const NO_COLLAPSED_CHANGES: ReadonlySet<string> = new Set()
@@ -42,20 +47,10 @@ function MoveEntryDialog({ projectId, path, directory, onCancel, onMove }: { pro
   </FileOperationDialog>
 }
 
-function RenameRow({ path, directory, padding, onCancel, onSubmit }: { path: string; directory: boolean; padding: number; onCancel: () => void; onSubmit: (name: string) => Promise<void> }) {
-  const [name, setName] = useState(path.split('/').pop() || '')
-  const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
-  return <form className="tree-rename" style={{ paddingLeft: padding }} onSubmit={(event) => {
-    event.preventDefault()
-    if (busy || !name) return
-    setBusy(true); setError('')
-    void onSubmit(name).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : t("重命名失败"))).finally(() => setBusy(false))
-  }}>
-    <Icon name={directory ? 'folder' : 'file'} className="s" />
-    <input className="tx" aria-label={t("文件新名称")} autoFocus value={name} disabled={busy} onChange={(event) => setName(event.target.value)} onKeyDown={(event) => { if (event.key === 'Escape' && !busy) { event.preventDefault(); event.stopPropagation(); onCancel() } }} />
-    {error ? <small role="alert" className="bad">{error}</small> : null}
-  </form>
+function RenameRow({ path, directory, padding, onCancel, onSubmit }: { path: string; directory: boolean; padding: number; onCancel: (restoreFocus: boolean) => void; onSubmit: (name: string) => Promise<void> }) {
+  return <InlineNameForm operation="rename" label={t("文件新名称")} initialName={path.split('/').pop()}
+    icon={<Icon name={directory ? 'folder' : 'file'} className="s" />} style={{ paddingLeft: padding }}
+    failure={t("重命名失败")} onCancel={onCancel} onSubmit={onSubmit} />
 }
 
 function ReferenceDialog({ projectId, path, terms, onCancel, onConfirm }: { projectId: string; path: string; terms: TermTab[]; onCancel: () => void; onConfirm: (id: string, text: string) => void }) {
@@ -79,19 +74,12 @@ function ReferenceDialog({ projectId, path, terms, onCancel, onConfirm }: { proj
   </FileOperationDialog>
 }
 
-function CreateEntryDialog({ parent, directory, windows, existing, onCancel, onCreate }: { parent: string; directory: boolean; windows: boolean; existing: string[]; onCancel: () => void; onCreate: (name: string) => Promise<void> }) {
-  const [name, setName] = useState('')
-  const [error, setError] = useState('')
-  const [busy, setBusy] = useState(false)
-  const invalid = !name || name === '.' || name === '..' || /[\\/\0]/.test(name) || (windows && (/[<>:"|?*]/.test(name) || [...name].some((char) => char.charCodeAt(0) < 32) || /[. ]$/.test(name) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name)))
-  const duplicate = existing.some((item) => windows ? item.toLocaleLowerCase() === name.toLocaleLowerCase() : item === name)
-  return <FileOperationDialog title={directory ? t("新建文件夹") : t("新建文件")} busy={busy} onClose={onCancel} onSubmit={(event) => { event.preventDefault(); if (invalid || duplicate || busy) return; setBusy(true); setError(''); void onCreate(name).catch((err: unknown) => setError(err instanceof Error ? err.message : t("创建失败"))).finally(() => setBusy(false)) }}
-    footer={<><button type="button" className="btn" disabled={busy} onClick={onCancel}>{t("取消")}</button><button className="btn pri" disabled={busy || invalid || duplicate}>{busy ? t("正在创建…") : t("创建")}</button></>}>
-      <p>{t("位置：")}{parent || t("项目根目录")}</p>
-      <label className="fld"><span>{t("名称")}</span><input className="tx" autoFocus value={name} disabled={busy} onChange={(event) => setName(event.target.value)} /></label>
-      {name && invalid ? <p role="alert" className="bad">{t("名称无效")}</p> : null}{!invalid && duplicate ? <p role="alert" className="bad">{t("已存在同名文件或文件夹")}</p> : null}{error ? <p role="alert" className="bad">{error}</p> : null}
-  </FileOperationDialog>
+function createNameProblem(name: string, windows: boolean, siblings: TreeNode[]) {
+  if (name === '.' || name === '..' || /[\\/\0]/.test(name) || (windows && (/[<>:"|?*]/.test(name) || [...name].some((char) => char.charCodeAt(0) < 32) || /[. ]$/.test(name) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name)))) return t("名称无效")
+  return siblings.some(({ name: sibling }) => windows ? sibling.toLocaleLowerCase() === name.toLocaleLowerCase() : sibling === name) ? t("已存在同名文件或文件夹") : ''
 }
+
+export type RightPanelMode = 'files' | 'changes' | 'search' | 'snippets'
 
 export function RightPanel({
   project,
@@ -122,7 +110,12 @@ export function RightPanel({
   placement = 'right',
   onResize,
   activePath,
+  activeSnippetId,
   onMode,
+  terminalLibrary,
+  onSnippetsChange,
+  onOpenSnippet,
+  onPasteSnippet,
   onToggleDir,
   onOpenDiff,
   onRevertChanges,
@@ -144,7 +137,7 @@ export function RightPanel({
   project: Project
   context?: import('../shared/types').TerminalContext | null
   host: Host
-  mode: 'files' | 'changes' | 'search'
+  mode: RightPanelMode
   files: GitFile[]
   loaded: boolean
   isRepo: boolean
@@ -161,6 +154,10 @@ export function RightPanel({
   setContentQueries: React.Dispatch<React.SetStateAction<Record<string, string>>>
   searchFocus: { mode: 'files' | 'search'; sequence: number }
   searchOptions: Record<string, ProjectSearchOptions>
+  terminalLibrary: TerminalLibraryEntry[]
+  onSnippetsChange: (change: import('../shared/types').TerminalLibraryChange) => Promise<TerminalLibraryEntry[]>
+  onOpenSnippet: (entry: Extract<TerminalLibraryEntry, { kind: 'text' }>) => void
+  onPasteSnippet: (text: string) => void
   setSearchOptions: React.Dispatch<React.SetStateAction<Record<string, ProjectSearchOptions>>>
   selections: Record<string, { path: string; dir: boolean }>
   setSelections: React.Dispatch<React.SetStateAction<Record<string, { path: string; dir: boolean }>>>
@@ -169,7 +166,8 @@ export function RightPanel({
   placement?: 'left' | 'right'
   onResize: (width: number) => void
   activePath?: string
-  onMode: (mode: 'files' | 'changes' | 'search') => void
+  activeSnippetId?: string
+  onMode: (mode: RightPanelMode) => void
   onToggleDir: (path: string) => void
   onOpenDiff: (path: string) => void
   onRevertChanges: (target: string, paths: string[]) => void
@@ -218,7 +216,11 @@ export function RightPanel({
   function updateSearch(options: Partial<ProjectSearchOptions>) {
     setSearchOptions((current) => ({ ...current, [project.id]: { sensitive, regex, whole, ...options } }))
   }
-  const [creating, setCreating] = useState<{ projectId: string; parent: string; directory: boolean } | null>(null)
+  const [creating, setCreating] = useState<{ projectId: string; parent: string; directory: boolean; owner: HTMLElement } | null>(null)
+  const draft = mode === 'files' && creating?.projectId === project.id ? creating : null
+  const currentTree = useRef({ projectId: project.id, mode })
+  currentTree.current = { projectId: project.id, mode }
+  useEffect(() => { setCreating(null) }, [project.id, mode])
   const [referencePath, setReferencePath] = useState<string | null>(null)
   const [renaming, setRenaming] = useState<{ projectId: string; path: string; dir: boolean } | null>(null)
   const [moving, setMoving] = useState<{ projectId: string; path: string; dir: boolean } | null>(null)
@@ -374,11 +376,12 @@ export function RightPanel({
   function selectNode(node: TreeNode) {
     setSelections((current) => ({ ...current, [project.id]: { path: node.path, dir: node.dir } }))
   }
-  async function treeMenu(path: string, dir: boolean) {
+  async function treeMenu(path: string, dir: boolean, owner: HTMLElement, point: MenuPoint) {
     setSelections((current) => ({ ...current, [project.id]: { path, dir } }))
     setTreeError('')
     try {
-      const action = await window.awb.treeMenu(project.id, path, dir)
+      const action = await window.awb.treeMenu(project.id, path, dir, point)
+      if (!owner.isConnected || currentTree.current.projectId !== project.id || currentTree.current.mode !== 'files') return
       if (action === 'open') onOpenFile(path)
       else if (action === 'reload') onReloadFile(project.id, path)
       else if (action === 'reference') setReferencePath(path)
@@ -386,22 +389,26 @@ export function RightPanel({
       else if (action === 'rename') setRenaming({ projectId: project.id, path, dir })
       else if (action === 'move') setMoving({ projectId: project.id, path, dir })
       else if (action === 'download') await window.awb.transferDownload(project.id, path, dir)
-      else if (action === 'create-file' || action === 'create-directory') setCreating({ projectId: project.id, parent: path, directory: action === 'create-directory' })
+      else if (action === 'create-file' || action === 'create-directory') {
+        if (path && !openDirs[`${project.id}:${path}`]) onToggleDir(path)
+        setRenaming(null)
+        setCreating({ projectId: project.id, parent: path, directory: action === 'create-directory', owner })
+      }
       else if (action === 'import-files' || action === 'import-directory') await window.awb.transferPick(project.id, path, action === 'import-files' ? 'files' : 'directory')
       else if (action) await window.awb.treeAction(project.id, path, dir, action)
     } catch (error) { setTreeError(error instanceof Error ? error.message : t("文件操作失败")) }
   }
   function treeBackgroundContext(event: React.MouseEvent<HTMLDivElement>) {
     if (event.target instanceof Element && event.target.closest('.row')) return
-    event.preventDefault(); event.currentTarget.focus(); void treeMenu('', true)
+    event.preventDefault(); event.currentTarget.focus(); void treeMenu('', true, event.currentTarget, contextMenuPoint(event))
   }
   function treeBackgroundKey(event: React.KeyboardEvent<HTMLDivElement>) {
     if (event.target === event.currentTarget) menuKey(event, '', true)
   }
-  function menuKey(event: React.KeyboardEvent, path: string, dir: boolean) {
-    if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+  function menuKey(event: React.KeyboardEvent<HTMLElement>, path: string, dir: boolean) {
+    if (isContextMenuKey(event)) {
       event.preventDefault()
-      void treeMenu(path, dir)
+      void treeMenu(path, dir, event.currentTarget, contextMenuPoint(event))
     }
   }
   async function rescan() {
@@ -412,16 +419,36 @@ export function RightPanel({
   const renderChanges = (items: GitFile[], repository = '') => <GitChangeRows files={items} repository={repository} tree={changeTree} collapsed={collapsed} onToggle={toggleChangeDirectory} activePath={activePath} onOpen={onOpenDiff}
     menuPath={menu?.row.path} onMenu={(row, repository, trigger) => setChangeMenu(menu?.trigger === trigger ? undefined : { scope: changeScope, row, repository, trigger })} />
   const changed = new Map(files.map((file) => [file.path, file]))
+  function renderDraft(parent: string, depth: number, siblings: TreeNode[]) {
+    if (!draft || draft.parent !== parent) return null
+    return <InlineNameForm operation="create" label={draft.directory ? t("新建文件夹") : t("新建文件")}
+      icon={<Icon name={draft.directory ? 'folder' : 'file'} className="s" />} style={{ paddingLeft: 26 + depth * 14 }}
+      validate={(name) => createNameProblem(name, host.platform === 'windows', siblings)} failure={t("创建失败")}
+      onCancel={(restoreFocus) => {
+        setCreating(null)
+        if (restoreFocus) requestAnimationFrame(() => draft.owner.focus())
+      }} onSubmit={async (name) => {
+        const path = await window.awb.treeCreate(draft.projectId, parent, name, draft.directory)
+        setCreating((current) => current === draft ? null : current)
+        onTreeRulesChanged()
+        if (currentTree.current.projectId !== draft.projectId || currentTree.current.mode !== 'files') return
+        const visible = await onRevealFile(draft.projectId, draft.directory ? `${path}/_` : path).catch((error: unknown) => { setTreeError(error instanceof Error ? error.message : t("已创建，但无法定位")); return false })
+        if (!visible || currentTree.current.projectId !== draft.projectId || currentTree.current.mode !== 'files') return
+        setSelections((current) => ({ ...current, [draft.projectId]: { path, dir: draft.directory } }))
+        if (draft.directory && !query.trim()) setRenameFocus({ projectId: draft.projectId, path })
+        if (!draft.directory) onOpenFile(path)
+      }} />
+  }
   const renderTree = (nodes: TreeNode[], depth: number) =>
     nodes.map((node) => {
       const pad = 6 + depth * 14
-      const editor = renaming?.projectId === project.id && renaming.path === node.path ? <RenameRow path={node.path} directory={node.dir} padding={node.dir ? pad : 26 + depth * 14} onCancel={() => { setRenaming(null); setRenameFocus({ projectId: project.id, path: node.path }) }} onSubmit={async (name) => { await onRename(project.id, node.path, name, node.dir); setRenaming(null); setRenameFocus({ projectId: project.id, path: [node.path.split('/').slice(0, -1).join('/'), name].filter(Boolean).join('/') }) }} /> : null
+      const editor = renaming?.projectId === project.id && renaming.path === node.path ? <RenameRow path={node.path} directory={node.dir} padding={node.dir ? pad : 26 + depth * 14} onCancel={(restoreFocus) => { setRenaming(null); if (restoreFocus) setRenameFocus({ projectId: project.id, path: node.path }) }} onSubmit={async (name) => { await onRename(project.id, node.path, name, node.dir); setRenaming(null); setRenameFocus({ projectId: project.id, path: [node.path.split('/').slice(0, -1).join('/'), name].filter(Boolean).join('/') }) }} /> : null
       if (node.dir) {
         const key = `${project.id}:${node.path}`
         const open = !!openDirs[key]
         return (
           <div key={node.path}>
-            {editor || <button {...dragEntry(node.path, true)} className={`row ${selection?.dir && selection.path === node.path ? 'on' : ''} ${dropTarget === node.path ? 'drop-target' : ''}`} style={{ paddingLeft: pad }} data-a="tog" data-id={node.path} title={node.path} aria-expanded={open} aria-pressed={selection?.dir && selection.path === node.path} onClick={() => selectNode(node)} onDoubleClick={() => onToggleDir(node.path)} onContextMenu={(event) => { event.preventDefault(); void treeMenu(node.path, true) }} onKeyDown={(event) => {
+            {editor || <button {...dragEntry(node.path, true)} className={`row ${selection?.dir && selection.path === node.path ? 'on' : ''} ${dropTarget === node.path ? 'drop-target' : ''}`} style={{ paddingLeft: pad }} data-a="tog" data-id={node.path} title={node.path} aria-expanded={open} aria-pressed={selection?.dir && selection.path === node.path} onClick={() => selectNode(node)} onDoubleClick={() => onToggleDir(node.path)} onContextMenu={(event) => { event.preventDefault(); event.currentTarget.focus(); void treeMenu(node.path, true, event.currentTarget, contextMenuPoint(event)) }} onKeyDown={(event) => {
               menuKey(event, node.path, true)
               if (event.key === 'F2') { event.preventDefault(); selectNode(node); setRenaming({ projectId: project.id, path: node.path, dir: true }) }
               if ((event.key === 'ArrowRight' && !open) || (event.key === 'ArrowLeft' && open)) { event.preventDefault(); onToggleDir(node.path) }
@@ -430,6 +457,7 @@ export function RightPanel({
               <Icon name="folder" className="s" />
               <span className="nm">{node.name}</span>
             </button>}
+            {renderDraft(node.path, depth + 1, treeChildren[key] || [])}
             {open ? treeChildren[key] ? renderTree(treeChildren[key], depth + 1) : <div className="tree-loading" style={{ paddingLeft: pad + 20 }}>{t("正在读取…")}</div> : null}
           </div>
         )
@@ -446,7 +474,7 @@ export function RightPanel({
           data-id={node.path}
           aria-pressed={!!selection && !selection.dir && selection.path === node.path}
           onClick={() => { selectNode(node); onOpenFile(node.path) }}
-          onContextMenu={(event) => { event.preventDefault(); void treeMenu(node.path, false) }}
+          onContextMenu={(event) => { event.preventDefault(); event.currentTarget.focus(); void treeMenu(node.path, false, event.currentTarget, contextMenuPoint(event)) }}
           onKeyDown={(event) => { menuKey(event, node.path, false); if (event.key === 'F2') { event.preventDefault(); selectNode(node); setRenaming({ projectId: project.id, path: node.path, dir: false }) } }}
           title={node.path}
         >
@@ -529,6 +557,8 @@ export function RightPanel({
       {contentQuery.trim() ? <ContentSearchResults projectId={project.id} query={contentQuery} sensitive={sensitive} regex={regex} whole={whole} onOpen={(path, location) => onOpenFile(path, undefined, location)} />
         : <div className="rlist"><p className="repository-help">{t("输入搜索词以搜索项目文件内容")}</p></div>}
     </>
+  } else if (mode === 'snippets') {
+    body = <TerminalSnippets entries={terminalLibrary} activeId={activeSnippetId} onChange={onSnippetsChange} onOpen={onOpenSnippet} onPaste={onPasteSnippet} />
   } else {
     body = (
       <>
@@ -547,9 +577,9 @@ export function RightPanel({
           }} />
         </div>
         {dropTarget !== null ? <div className="tree-drop-hint" role="status">{movingDrop ? t("移动到 {{0}}", dropTarget || t("项目根目录")) : host.id !== 'local' ? t("松开以上传") : <>{t("复制到 · ")}{project.path}{dropTarget ? `${host.platform === 'windows' ? '\\' : '/'}${dropTarget.replaceAll('/', host.platform === 'windows' ? '\\' : '/')}` : ''}</>}</div> : null}
-        {query.trim() ? <div className="rlist" role="group" aria-label={t("文件搜索结果")} tabIndex={0} {...dropHandlers} onContextMenu={treeBackgroundContext} onKeyDown={treeBackgroundKey}>
+        {query.trim() ? <div className={`rlist ${draft ? 'tree-searching' : ''}`} role="group" aria-label={t("文件搜索结果")} tabIndex={0} {...dropHandlers} onContextMenu={treeBackgroundContext} onKeyDown={treeBackgroundKey}>
           {search.projectId === project.id && search.query === query ? <>
-            <VirtualFileRows key={`${project.id}:${query}`} items={search.items} render={(node) => <button {...dragEntry(node.path, false)} className="row" data-a="search-file" onContextMenu={(event) => { event.preventDefault(); void treeMenu(node.path, false) }} onKeyDown={(event) => menuKey(event, node.path, false)} data-id={node.path} key={node.path} title={node.path} onClick={() => {
+            <VirtualFileRows key={`${project.id}:${query}`} items={search.items} render={(node) => <button {...dragEntry(node.path, false)} className="row" data-a="search-file" onContextMenu={(event) => { event.preventDefault(); event.currentTarget.focus(); void treeMenu(node.path, false, event.currentTarget, contextMenuPoint(event)) }} onKeyDown={(event) => menuKey(event, node.path, false)} data-id={node.path} key={node.path} title={node.path} onClick={() => {
               selectNode(node)
               onOpenFile(node.path)
             }}><FileIcon path={node.path} /><span className="nm">{node.path}</span></button>} />
@@ -558,7 +588,10 @@ export function RightPanel({
             {!search.loading && !search.error && !search.items.length ? <p className="repository-help">{t("没有匹配的文件")}</p> : null}
           </> : <p role="status" className="repository-help">{t("正在搜索…")}</p>}
         </div> : null}
-        <div ref={treeList} role="group" aria-label={t("文件树")} aria-busy={!treeLoaded} data-project={project.id} tabIndex={0} onContextMenu={treeBackgroundContext} onKeyDown={treeBackgroundKey} className={`rlist ${dropTarget === '' ? 'drop-target' : ''} ${query.trim() ? 'tree-searching' : ''}`} {...dropHandlers} onScroll={(event) => { if (!scrollRestore.current && !searching.current && clearRestore.current === null) scrollPositions.current[project.id] = event.currentTarget.scrollTop }} onWheel={() => { scrollRestore.current = null; clearRestore.current = null }} onPointerDown={() => { scrollRestore.current = null; clearRestore.current = null }}>{!treeLoaded ? <p role="status" className="repository-help">{t("正在读取文件树…")}</p> : tree.length ? renderTree(tree, 0) : <p style={{ fontSize: 12, color: 'var(--faint)', padding: '4px 8px' }}>{t("目录是空的")}</p>}</div>
+        <div ref={treeList} role="group" aria-label={t("文件树")} aria-busy={!treeLoaded} data-project={project.id} tabIndex={0} onContextMenu={treeBackgroundContext} onKeyDown={treeBackgroundKey} className={`rlist ${dropTarget === '' ? 'drop-target' : ''} ${query.trim() && !draft ? 'tree-searching' : ''}`} {...dropHandlers} onScroll={(event) => { if (!scrollRestore.current && !searching.current && clearRestore.current === null) scrollPositions.current[project.id] = event.currentTarget.scrollTop }} onWheel={() => { scrollRestore.current = null; clearRestore.current = null }} onPointerDown={() => { scrollRestore.current = null; clearRestore.current = null }}>
+          {renderDraft('', 0, tree)}
+          {!treeLoaded ? <p role="status" className="repository-help">{t("正在读取文件树…")}</p> : tree.length ? renderTree(tree, 0) : draft ? null : <p style={{ fontSize: 12, color: 'var(--faint)', padding: '4px 8px' }}>{t("目录是空的")}</p>}
+        </div>
       </>
     )
   }
@@ -584,24 +617,27 @@ export function RightPanel({
           }
         }} />
       <div className="rh">
-        <div className="mode-cluster">
-          <div className="seg plain-seg" role="radiogroup" aria-label={t("文件面板模式")}>
-            <button className={mode === 'files' ? 'on' : ''} role="radio" aria-checked={mode === 'files'} aria-label={t("文件")} title={t("文件")} data-a="rmode" data-id="files" onClick={() => onMode('files')}>
-              <Icon name="file" className="s" />
-            </button>
-            <button className={mode === 'changes' ? 'on' : ''} role="radio" aria-checked={mode === 'changes'} aria-label={t("变更")} title={t("变更")} data-a="rmode" data-id="changes" onClick={() => onMode('changes')}>
-              <Icon name="changes" className="s" />
-            </button>
-          </div>
-          <button ref={searchButton} className={`ib ${mode === 'search' ? 'on' : ''}`} data-a="file-search" aria-label={t("搜索内容")} aria-pressed={mode === 'search'} title={t("搜索内容")} onClick={searchAction}><Icon name="search" /></button>
+        <div className="mode-cluster seg plain-seg" role="radiogroup" aria-label={t("文件面板模式")}>
+          <button className={mode === 'files' ? 'on' : ''} role="radio" aria-checked={mode === 'files'} aria-label={t("文件")} title={t("文件")} data-a="rmode" data-id="files" onClick={() => onMode('files')}>
+            <Icon name="file" className="s" />
+          </button>
+          <button className={mode === 'changes' ? 'on' : ''} role="radio" aria-checked={mode === 'changes'} aria-label={t("变更")} title={t("变更")} data-a="rmode" data-id="changes" onClick={() => onMode('changes')}>
+            <Icon name="changes" className="s" />
+          </button>
+          <button ref={searchButton} className={mode === 'search' ? 'on' : ''} role="radio" aria-checked={mode === 'search'} data-a="file-search" aria-label={t("搜索内容")} title={t("搜索内容")} onClick={searchAction}>
+            <Icon name="search" className="s" />
+          </button>
+          <button className={mode === 'snippets' ? 'on' : ''} role="radio" aria-checked={mode === 'snippets'} data-a="rmode" data-id="snippets" aria-label={t("常用文本")} title={t("常用文本")} onClick={() => onMode('snippets')}>
+            <Icon name="snippets" className="s" />
+          </button>
         </div>
         <span className="grow" />
         <button className="ib" data-a="right" title={t("收起面板")} aria-label={t("收起文件面板")} onClick={onCollapse}>
           <Icon name="panel" />
         </button>
       </div>
-      {context ? <div className="terminal-file-context" role="status" title={`${context.user}@${context.hostname} · ${context.cwd}`}><Icon name="server" className="s" /><span>{context.user}@{context.hostname}<small>{context.cwd}</small></span></div> : null}
-      {menu ? <div ref={menuRef} popover="manual" className="pop tabs-popover git-change-menu" role="menu" aria-label={t("Git 变更操作")}>
+      {context && mode !== 'snippets' ? <div className="terminal-file-context" role="status" title={`${context.user}@${context.hostname} · ${context.cwd}`}><Icon name="server" className="s" /><span>{context.user}@{context.hostname}<small>{context.cwd}</small></span></div> : null}
+      {menu ? <MenuSurface ref={menuRef} className="git-change-menu" label={t("Git 变更操作")}>
         <button type="button" className="row" role="menuitem" disabled={!menuPaths.length} onClick={() => {
           setChangeMenu(undefined)
           onRevertChanges(project.id, menuPaths)
@@ -614,7 +650,7 @@ export function RightPanel({
           setChangeMenu(undefined)
           onIgnoreChange(project.id, menu.row.path.replace(/\/$/, ''), !menu.row.file, menu.repository)
         }}>{t("忽略")}</button>
-      </div> : null}
+      </MenuSurface> : null}
       {body}
       {moving ? <MoveEntryDialog projectId={moving.projectId} path={moving.path} directory={moving.dir} onCancel={() => setMoving(null)} onMove={async (parent) => { await onMove(moving.projectId, moving.path, parent, moving.dir); setMoving(null) }} /> : null}
       {transfers.length ? <section className="transfer-list" aria-label={t("传输任务")}>
@@ -622,17 +658,6 @@ export function RightPanel({
         {attention.length ? <UploadStatus key="attention" tasks={attention} onDismiss={onDismissTransfer} /> : null}
       </section> : null}
       {referencePath !== null ? <ReferenceDialog projectId={project.id} path={referencePath} terms={referenceTerms} onCancel={() => setReferencePath(null)} onConfirm={(id, value) => { onReference(id, value); setReferencePath(null) }} /> : null}
-      {creating ? <CreateEntryDialog parent={creating.parent} directory={creating.directory} windows={host.platform === 'windows'} existing={(creating.parent ? treeChildren[`${creating.projectId}:${creating.parent}`] || [] : tree).map((node) => node.name)} onCancel={() => setCreating(null)} onCreate={async (name) => {
-        const entry = creating
-        const path = await window.awb.treeCreate(entry.projectId, entry.parent, name, entry.directory)
-        onTreeRulesChanged()
-        setCreating(null)
-        const visible = await onRevealFile(entry.projectId, entry.directory ? `${path}/_` : path).catch((error: unknown) => { setTreeError(error instanceof Error ? error.message : t("已创建，但无法定位")); return false })
-        if (visible) {
-          setSelections((current) => ({ ...current, [entry.projectId]: { path, dir: entry.directory } }))
-          if (!entry.directory) onOpenFile(path)
-        }
-      }} /> : null}
       <div className="rfoot">
         <Icon name={host.id === 'local' ? 'laptop' : 'server'} className="s" />
         <span>{hostDisplayName(host)}</span>

@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef } from 'react'
+import { mountMenuPopover } from './menu-interaction'
 
 /** Native top-layer positioning keeps menus out of scrolling/clipped panels. */
 export function useAnchoredMenu(open: boolean, close: () => void, config: { minWidth?: number; itemRole?: 'option' | 'menuitem'; alignTo?: string; trigger?: HTMLElement; widthFor?: (trigger: HTMLElement) => number } = {}) {
@@ -11,7 +12,6 @@ export function useAnchoredMenu(open: boolean, close: () => void, config: { minW
     const menu = ref.current
     const anchor = trigger ?? menu?.previousElementSibling as HTMLElement | null
     if (!open || !menu || !anchor) return
-    menu.showPopover()
     const position = () => {
       if (!anchor.isConnected) { dismiss.current(); return }
       const box = anchor.getBoundingClientRect()
@@ -26,42 +26,8 @@ export function useAnchoredMenu(open: boolean, close: () => void, config: { minW
         width: `${width}px`, maxHeight: `${height}px`
       })
     }
-    const options = () => [...menu.querySelectorAll<HTMLButtonElement>(itemRole === 'menuitem' ? '[role=menuitem], [role=menuitemcheckbox]' : '[role=option]')].filter((item) => !item.disabled && item.getAttribute('aria-disabled') !== 'true')
-    const key = (event: KeyboardEvent) => {
-      if (event.key === 'Escape' || (event.key === 'Tab' && trigger)) {
-        event.preventDefault(); event.stopPropagation()
-        dismiss.current(); anchor.focus()
-      } else if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
-        event.preventDefault(); event.stopPropagation()
-        const items = options(), index = items.indexOf(document.activeElement as HTMLButtonElement)
-        const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (index + (event.key === 'ArrowUp' ? -1 : 1) + items.length) % items.length
-        items[next]?.focus()
-      }
-    }
-    const outside = (event: PointerEvent) => {
-      const target = event.target as Node
-      if (!menu.contains(target) && !anchor.contains(target)) dismiss.current()
-    }
-    position()
-    const resize = new ResizeObserver(position)
-    resize.observe(anchor)
-    if (anchor.parentElement) resize.observe(anchor.parentElement)
-    if (anchor.parentElement?.parentElement) resize.observe(anchor.parentElement.parentElement)
-    const items = options()
-    ;(items.find((item) => item.getAttribute('aria-selected') === 'true') || items[0])?.focus()
-    window.addEventListener('resize', position)
-    document.addEventListener('scroll', position, true)
-    document.addEventListener('keydown', key, true)
-    document.addEventListener('pointerdown', outside, true)
-    return () => {
-      if (menu.matches(':popover-open')) menu.hidePopover()
-      resize.disconnect()
-      if (anchor.isConnected && (document.activeElement === document.body || menu.contains(document.activeElement))) anchor.focus()
-      window.removeEventListener('resize', position)
-      document.removeEventListener('scroll', position, true)
-      document.removeEventListener('keydown', key, true)
-      document.removeEventListener('pointerdown', outside, true)
-    }
+    const observe = [anchor, anchor.parentElement, anchor.parentElement?.parentElement].filter((element): element is HTMLElement => !!element)
+    return mountMenuPopover(menu, { position, close: () => dismiss.current(), anchor, observe, listbox: itemRole === 'option', dismissTab: !!trigger, followScroll: true })
   }, [open, minWidth, itemRole, alignTo, trigger, widthFor])
   return ref
 }

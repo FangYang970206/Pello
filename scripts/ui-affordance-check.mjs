@@ -89,6 +89,8 @@ try {
           check(await arrow.evaluate((node) => Number(getComputedStyle(node).opacity)) === 1, `${theme} ${action}: keyboard focus reveals disclosure`)
           const add = row.locator('.sidebar-add')
           if (await add.count()) await reveal(row, add, `${theme} ${action} expanded=${expanded}`)
+          const filter = row.locator('.sidebar-machine-filter')
+          if (await filter.count()) await reveal(row, filter, `${theme} ${action} filter expanded=${expanded}`)
         }
         if (await toggle.getAttribute('aria-expanded') !== original) await toggle.click()
       }

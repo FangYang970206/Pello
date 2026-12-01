@@ -18,12 +18,26 @@ fs.mkdirSync(path.join(source, 'group/deep/child/references'), { recursive: true
 fs.writeFileSync(path.join(source, 'SKILL.md'), skill('outer-skill'))
 fs.writeFileSync(path.join(source, 'group/deep/child/SKILL.md'), skill('child-skill'))
 fs.writeFileSync(path.join(source, 'group/deep/child/references/test.md'), 'reference')
+fs.mkdirSync(path.join(source, 'group/broken'))
+fs.writeFileSync(path.join(source, 'group/broken/SKILL.md'), '# Missing frontmatter')
+const preview = manager.scanSkills(source)
+assert.deepEqual(preview.filter((item) => !item.error).map((item) => item.name).sort(), ['child-skill', 'outer-skill'])
+assert.match(preview.find((item) => item.path.includes('broken')).error, /SKILL.md 缺少 YAML 文档属性/)
 assert.ok(manager.importSkills(targets, source, ['pi']).every((result) => result.ok))
 assert.deepEqual(manager.list(targets, 'skills', 'pi').items.map((item) => item.name).sort(), ['child-skill', 'outer-skill'], 'Every nested SKILL.md must be discovered, even below another skill')
 const archive = path.join(data, 'skills.zip')
-fs.writeFileSync(archive, zipSync({ 'bundle/SKILL.md': strToU8(skill('zip-outer')), 'bundle/children/deep/SKILL.md': strToU8(skill('zip-inner')) }))
+fs.writeFileSync(archive, zipSync({
+  'bundle/SKILL.md': strToU8(skill('zip-outer')), 'bundle/children/deep/SKILL.md': strToU8(skill('zip-inner')),
+  'dupe-1/SKILL.md': strToU8(skill('duplicate')), 'dupe-2/SKILL.md': strToU8(skill('duplicate'))
+}))
+const duplicates = manager.scanSkills(archive).filter((item) => item.error)
+assert.equal(new Set(duplicates.map((item) => item.id)).size, 2)
+assert.ok(duplicates.every((item) => /同名 Skill/.test(item.error)))
+assert.throws(() => manager.importSkills(targets, archive, ['codex'], ['duplicate']), /请选择扫描结果中的 Skill/)
 assert.ok(manager.importSkills(targets, archive, ['codex']).every((result) => result.ok))
 assert.deepEqual(manager.list(targets, 'skills', 'codex').items.map((item) => item.name).sort(), ['zip-inner', 'zip-outer'])
+fs.writeFileSync(archive, zipSync({ 'invalid/SKILL.md': strToU8('# Invalid') }))
+assert.match(manager.scanSkills(archive)[0].error, /缺少 YAML/)
 console.log('PASS folder and ZIP import discover all nested Skill roots')
 const fixtures = [
   ['claude.jsonc', '{// keep\n"mcpServers":{"standard":{"command":"node","args":["server.js"],"env":{"TOKEN":"private-fixture"}}}}'],

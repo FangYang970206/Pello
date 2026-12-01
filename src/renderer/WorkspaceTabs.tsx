@@ -1,9 +1,12 @@
+import { contextMenuPoint, isContextMenuKey } from './menu-interaction'
+import { MenuSurface } from './MenuSurface'
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent } from 'react'
 import { t } from '../shared/i18n'
 import { resolveAgent, shellLabel, shellLetter, type AgentInfo } from '../shared/types'
 import { Icon, Mark } from './icons'
 import { NameEditor } from './ProjectSidebar'
 import { terminalStatus } from './terminal-state'
+import type { MenuPoint } from '../shared/api'
 import type { Tab } from './Workspace'
 import { useAnchoredMenu } from './useAnchoredMenu'
 import { FileIcon } from './FileIcon'
@@ -12,7 +15,7 @@ export function WorkspaceTabs({ groupId, index, tabs, activeId, focused, style, 
   groupId: string; index: number; tabs: Tab[]; activeId: string; focused: boolean; style: CSSProperties
   agents: AgentInfo[]; installed: Record<string, boolean>; rightOpen: boolean
   onToggleRight: () => void; onSelect: (id: string) => void; onClose: (id: string) => void
-  onPaneMenu: (id: string) => void; onRenameTerm: (id: string, name: string) => Promise<void>
+  onPaneMenu: (id: string, point: MenuPoint) => void; onRenameTerm: (id: string, name: string) => Promise<void>
   onNewTerm: () => void; renaming: string | null; setRenaming: (id: string | null) => void
   onMoveTab: (id: string, before?: string) => void
 }) {
@@ -158,19 +161,19 @@ export function WorkspaceTabs({ groupId, index, tabs, activeId, focused, style, 
         {tabs.map((tab) => {
           const on = tab.id === activeId
           if (tab.type !== 'term') {
-            const label = tab.path.split('/').pop() || tab.path
+            const label = (tab.type === 'file' ? tab.name : undefined) || tab.path.split('/').pop() || tab.path
             return (
-              <div key={tab.id} {...tabDrag(tab.id)} className={`tab ${on ? 'on' : ''}`} role="tab" aria-selected={on} onContextMenu={(event) => { event.preventDefault(); void onPaneMenu(tab.id) }}>
+              <div key={tab.id} {...tabDrag(tab.id)} className={`tab ${on ? 'on' : ''}`} role="tab" aria-selected={on} onContextMenu={(event) => { event.preventDefault(); void onPaneMenu(tab.id, contextMenuPoint(event)) }}>
                 <button
                   className="grow"
                   style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}
                   data-a="tab"
                   data-id={tab.id}
                   onClick={() => onSelect(tab.id)}
-                  onKeyDown={(event) => { if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) { event.preventDefault(); void onPaneMenu(tab.id) } }}
+                  onKeyDown={(event) => { if (isContextMenuKey(event)) { event.preventDefault(); void onPaneMenu(tab.id, contextMenuPoint(event)) } }}
                 >
                   <FileIcon path={tab.path} />
-                  <span className="lbl" title={tab.path}>{label}</span>
+                  <span className="lbl" title={tab.type === 'file' && tab.name || tab.path}>{label}</span>
                   {tab.dirty ? <span className="dot unsaved" role="img" aria-label={t("有未保存的更改")} /> : null}
                 </button>
                 <button className="x" data-a="close" data-id={tab.id} aria-label={t("关闭")} onClick={() => onClose(tab.id)}>
@@ -185,8 +188,8 @@ export function WorkspaceTabs({ groupId, index, tabs, activeId, focused, style, 
           const color = tab.kind === 'shell' ? '#8fa3cc' : agent.color
           const status = terminalStatus(tab)
           return (
-            <div key={tab.id} {...tabDrag(tab.id)} className={`tab ${on ? 'on' : ''}`} role="tab" aria-selected={on} onContextMenu={(event) => { event.preventDefault(); void onPaneMenu(tab.id) }}>
-              {renaming === tab.id ? <NameEditor initial={name} onCancel={() => setRenaming(null)} onSave={async (name) => { await onRenameTerm(tab.id, name); setRenaming(null) }} /> : <button style={{ display: 'flex', alignItems: 'center', gap: 8 }} data-a="tab" data-id={tab.id} data-state={tab.state} title={`${name} · ${status.label}`} onClick={() => onSelect(tab.id)} onDoubleClick={() => setRenaming(tab.id)} onKeyDown={(event) => { if (event.key === 'F2') { event.preventDefault(); setRenaming(tab.id) } else if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) { event.preventDefault(); void onPaneMenu(tab.id) } }}>
+            <div key={tab.id} {...tabDrag(tab.id)} className={`tab ${on ? 'on' : ''}`} role="tab" aria-selected={on} onContextMenu={(event) => { event.preventDefault(); void onPaneMenu(tab.id, contextMenuPoint(event)) }}>
+              {renaming === tab.id ? <NameEditor initial={name} onCancel={(restoreFocus) => { if (!restoreFocus) renameFocus.current = null; setRenaming(null) }} onSave={async (name) => { await onRenameTerm(tab.id, name); setRenaming(null) }} /> : <button style={{ display: 'flex', alignItems: 'center', gap: 8 }} data-a="tab" data-id={tab.id} data-state={tab.state} title={`${name} · ${status.label}`} onClick={() => onSelect(tab.id)} onDoubleClick={() => setRenaming(tab.id)} onKeyDown={(event) => { if (event.key === 'F2') { event.preventDefault(); setRenaming(tab.id) } else if (isContextMenuKey(event)) { event.preventDefault(); void onPaneMenu(tab.id, contextMenuPoint(event)) } }}>
                 <Mark letter={letter} color={color} />
                 <span className="lbl">{name}</span>
                 <span className={`dot terminal-status ${status.color}${status.spinning ? ' spinning' : ''}`} role="img" aria-label={status.label} />
@@ -205,17 +208,17 @@ export function WorkspaceTabs({ groupId, index, tabs, activeId, focused, style, 
           </button>
         ) : null}
         {menu && overflow ? (
-          <div ref={menuRef} className="pop tabs-popover" popover="manual" role="listbox" aria-label={t("全部标签")}>
+          <MenuSurface ref={menuRef} className="tabs-popover" role="listbox" label={t("全部标签")}>
             {tabs.map((tab) => {
-              const label = tab.type === 'term' ? tab.name || (tab.kind === 'shell' ? shellLabel(tab.shell) : agentOf(tab.kind).name) : tab.path.split('/').pop()
-              return <button key={tab.id} role="option" aria-selected={tab.id === activeId} className={`row ${tab.id === activeId ? 'on' : ''}`} title={tab.type === 'term' ? label : tab.path}
+              const label = tab.type === 'term' ? tab.name || (tab.kind === 'shell' ? shellLabel(tab.shell) : agentOf(tab.kind).name) : (tab.type === 'file' ? tab.name : undefined) || tab.path.split('/').pop()
+              return <button key={tab.id} role="option" aria-selected={tab.id === activeId} className={`row ${tab.id === activeId ? 'on' : ''}`} title={tab.type === 'term' || (tab.type === 'file' && tab.name) ? label : tab.path}
                 onClick={() => { onSelect(tab.id); setMenu(false) }}>
                 <span style={{ width: 14, flex: 'none', color: 'var(--muted)' }}>{tab.id === activeId ? '✓' : ''}</span>
                 <span className="nm grow">{label}</span>
                 {tab.type === 'term' ? <span className={`dot terminal-status ${terminalStatus(tab).color}${terminalStatus(tab).spinning ? ' spinning' : ''}`} role="img" aria-label={terminalStatus(tab).label} /> : <FileIcon path={tab.path} />}
               </button>
             })}
-          </div>
+          </MenuSurface>
         ) : null}
         <button className="addtab" data-a="newterm" title={t("新建终端")} aria-label={t("新建终端")} onClick={onNewTerm}>
           <Icon name="plus" />

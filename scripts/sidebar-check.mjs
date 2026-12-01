@@ -29,6 +29,10 @@ fs.mkdirSync(disappearing)
 config.projects.push({ id: 'p3', name: 'Missing directory', host: 'local', path: disappearing, agent: 'shell', branch: '' })
 config.hosts = [{ id: 'local', name: '本机', platform: process.platform === 'win32' ? 'windows' : 'linux', os: 'Local', on: true, port: 22, auth: 'key', addr: '', user: '', color: 'teal' },
   { id: 'remote', name: '测试机器', platform: 'linux', os: 'Linux', on: false, port: 22, auth: 'key', addr: 'example.invalid', user: 'test', color: 'purple' }]
+config.projects.push({ id: 'remote-project', name: 'Remote project', host: 'remote', path: '/project', agent: 'shell' },
+  { id: 'temp-local', name: 'Local temp', host: 'local', path: data, agent: 'shell', temporary: true },
+  { id: 'temp-remote', name: 'Remote temp', host: 'remote', path: '/temp', agent: 'shell', temporary: true })
+config.workSessions = { 'temp-local': [{ id: 'session:temp-local', name: 'Local temp' }], 'temp-remote': [{ id: 'session:temp-remote', name: 'Remote temp' }] }
 fs.writeFileSync(configFile, JSON.stringify(config))
 const env = { ...process.env, AWB_USER_DATA: data }
 delete env.ELECTRON_RUN_AS_NODE
@@ -37,6 +41,17 @@ fs.mkdirSync(shots, { recursive: true })
 const launchedProcesses = []
 async function launch() {
   const instance = await electron.launch({ args: ['.'], env })
+  await instance.evaluate(({ Menu }) => {
+    const original = Menu.prototype.popup
+    Menu.prototype.popup = function (options) {
+      const request = globalThis.__sidebarMenuRequest
+      if (!request) return original.call(this, options)
+      globalThis.__sidebarMenuRequest = null
+      globalThis.__sidebarNativeItems = this.items.filter((item) => item.type !== 'separator').map((item) => item.label)
+      if (request.action) this.items.find((item) => item.label === request.action)?.click()
+      options?.callback?.()
+    }
+  })
   const child = instance.process()
   launchedProcesses.push(child)
   child.once('exit', (code, signal) => { if (code !== 0) console.error('Sidebar application exited unexpectedly', { pid: child.pid, code, signal }) })
@@ -55,19 +70,85 @@ try {
     await page.getByRole('menuitemcheckbox', { name: label, exact: true }).click()
     await page.keyboard.press('Escape')
   }
-  const menu = async (button, action) => {
-    await button.click({ button: 'right' })
-    await page.getByRole('menuitem', { name: action, exact: true }).click()
+  const menu = async (button, action, keyboard = false) => {
+    await app.evaluate((_electron, action) => { globalThis.__sidebarMenuRequest = { action }; globalThis.__sidebarNativeItems = null }, action)
+    if (keyboard) await button.press('Shift+F10')
+    else await button.click({ button: 'right' })
+    let items
+    for (let attempt = 0; attempt < 30 && !items; attempt++) {
+      items = await app.evaluate(() => globalThis.__sidebarNativeItems)
+      if (!items) await page.waitForTimeout(50)
+    }
+    assert.ok(items, 'The menu must open through Electron Menu.popup, like the file tree')
+    if (action) assert.ok(items.includes(action), items.join(', '))
+    return items
   }
   await session('session:p1').waitFor()
+  const nameEditor = page.getByRole('textbox', { name: '新名称', exact: true })
+  for (const target of [page.locator('[data-a=proj][data-id=p1]'), session('session:p1'), select('shell')]) {
+    const original = await target.getAttribute('title')
+    await target.press('F2')
+    await nameEditor.fill('discarded name')
+    const outside = page.locator('[data-a=temporary-toggle]')
+    await outside.click()
+    assert.equal(await nameEditor.count(), 0, 'Clicking outside cancels the inline rename')
+    assert.equal(await target.getAttribute('title'), original)
+    assert.equal(await outside.evaluate((node) => node === document.activeElement), true, 'Keep focus on the clicked control')
+    await outside.click()
+  }
+  const projectRenameTarget = page.locator('[data-a=proj][data-id=p1]')
+  await projectRenameTarget.press('F2')
+  await nameEditor.fill('discarded via Tab')
+  const saveName = page.getByRole('button', { name: '保存名称', exact: true })
+  const cancelRename = page.getByRole('button', { name: '取消重命名', exact: true })
+  await page.keyboard.press('Tab')
+  assert.equal(await saveName.evaluate((node) => node === document.activeElement), true)
+  await page.keyboard.press('Tab')
+  assert.equal(await cancelRename.evaluate((node) => node === document.activeElement), true)
+  assert.equal(await nameEditor.inputValue(), 'discarded via Tab', 'Moving between rename controls keeps the pending name')
+  await page.keyboard.press('Tab')
+  await nameEditor.waitFor({ state: 'detached' })
+  assert.equal(await session('session:p1').evaluate((node) => node === document.activeElement), true, 'Tab leaves the editor and keeps focus on the next control')
+  assert.equal(await projectRenameTarget.locator('.n').textContent(), 'First project')
   assert.equal(await page.locator('.proj .more,.sidebar-session .more,.agents-heading .more').count(), 0, 'Project/session/Agents headings have no ellipsis buttons')
   assert.equal(await page.locator('[data-a=temporary-toggle] svg').count(), 1, 'Temporary heading has only a disclosure chevron')
-  for (const [target, firstItem] of [[page.locator('[data-a=proj][data-id=p1]'), '在资源管理器中打开'], [session('session:p1'), '重命名会话'], [page.locator('[data-a=agents-toggle]'), '运行中']]) {
-    await target.press('Shift+F10')
-    await page.getByRole('menu').waitFor()
-    assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), firstItem)
-    await page.keyboard.press('Escape')
-    assert.equal(await target.evaluate((node) => node === document.activeElement), true, 'Escape returns focus to the menu owner')
+  for (const [target, firstItem] of [[page.locator('[data-a=proj][data-id=p1]'), '在资源管理器中打开'], [session('session:p1'), '重命名会话']]) {
+    assert.equal((await menu(target, null, true))[0], firstItem)
+    assert.equal(await target.evaluate((node) => node === document.activeElement), true, 'Dismissing the native menu returns focus to its owner')
+  }
+  const recentToggle = page.locator('[data-a=agents-toggle]')
+  await recentToggle.press('Shift+F10')
+  await page.getByRole('menuitemcheckbox', { name: '运行中' }).waitFor()
+  assert.equal(await page.evaluate(() => document.activeElement?.textContent?.trim()), '运行中')
+  await page.keyboard.press('Escape')
+  assert.equal(await recentToggle.evaluate((node) => node === document.activeElement), true)
+  const projectsFilter = page.locator('.sidebar-section-heading').filter({ has: page.locator('[data-a=projects-toggle]') }).getByRole('button', { name: '按机器筛选' })
+  const tempFilter = page.locator('.temporary-group').getByRole('button', { name: '按机器筛选' })
+  await projectsFilter.press('Enter')
+  await page.getByRole('menuitemcheckbox', { name: '测试机器' }).waitFor()
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('ArrowDown')
+  await page.keyboard.press('Enter')
+  assert.equal(await page.locator('.project-open').count(), 1)
+  await page.locator('[data-a=proj][data-id=remote-project]').waitFor()
+  assert.equal(await page.locator('.temporary-group .sidebar-session-open').count(), 2, 'Project filtering leaves temporary sessions visible')
+  assert.equal(await page.locator('.temporary-group [data-project-id=temp-local] .host-color-mark').getAttribute('data-color'), 'teal')
+  assert.equal(await page.locator('.temporary-group [data-project-id=temp-remote] .host-color-mark').getAttribute('data-color'), 'purple')
+  await tempFilter.locator('..').hover()
+  await tempFilter.click()
+  await page.screenshot({ path: path.join(shots, 'machine-filter.png') })
+  await page.getByRole('menuitemcheckbox', { name: '本机' }).click()
+  assert.equal(await tempFilter.getAttribute('data-filtered'), 'true')
+  await page.locator('#center').hover()
+  await page.evaluate(() => document.activeElement?.blur())
+  assert.equal(await tempFilter.evaluate((node) => getComputedStyle(node).opacity), '0', 'An applied filter is also hidden at rest')
+  assert.equal(await page.locator('[data-project-id=temp-remote]').count(), 0)
+  await page.locator('[data-a=proj][data-id=remote-project]').waitFor()
+  for (const filter of [tempFilter, projectsFilter]) {
+    await filter.locator('..').hover()
+    await filter.click()
+    await page.getByRole('menuitemcheckbox', { name: '所有机器' }).click()
+    assert.equal(await filter.evaluate((node) => node === document.activeElement), true)
   }
   await page.waitForFunction(() => window.__awbBuffer('native').includes('STATUS_PROBE_OK')).catch(async (error) => { console.error(await page.evaluate(() => ({ native: window.__awbBuffer('native'), html: document.querySelector('.plist').textContent }))); throw error })
   assert.equal(await page.locator('[data-a=agents-toggle]').getAttribute('aria-expanded'), 'false')
@@ -88,9 +169,7 @@ try {
   assert.equal(await agent('busy').locator('.spinning').count(), 0, 'No activity report defaults to available')
   await agent('native').waitFor()
   assert.equal(await page.locator('.sidebar-term .more').count(), 0, 'Agent entries have no ellipsis buttons')
-  await agent('native').press('Shift+F10')
-  await page.getByRole('menuitem', { name: '重命名终端', exact: true }).waitFor()
-  await page.keyboard.press('Escape')
+  assert.equal((await menu(agent('native'), null, true))[0], '重命名终端')
   assert.equal(await agent('native').evaluate((node) => node === document.activeElement), true)
   assert.equal(await agent('native').getAttribute('data-status'), 'waiting')
   assert.equal(await agent('failed').count(), 0)
@@ -154,7 +233,7 @@ try {
   await page.locator('[data-a=new-session][data-id=p2]').locator('..').hover()
   await page.locator('[data-a=new-session][data-id=p2]').click()
   await page.getByRole('heading', { name: '新建会话', exact: true }).waitFor()
-  assert.equal(await page.locator('[data-a=side-session]').count(), 2, 'No group created before choosing an executor')
+  assert.equal(await page.locator('.sidebar-projects [data-a=side-session]').count(), 2, 'No group created before choosing an executor')
   await page.click('[data-a=ntk][data-id=shell]')
   await page.click('[data-a=nt-ok]')
   await page.locator('.dlg').waitFor({ state: 'detached' })
@@ -223,18 +302,27 @@ try {
   await page.evaluate(({ id, text }) => window.awb.ptyWrite(id, text), { id: newerTerm, text: treeCommand })
   for (let tries = 0; tries < 100 && (!fs.existsSync(sessionPidFile) || fs.readFileSync(sessionPidFile, 'utf8').trim().split(/\s+/).length < 3); tries++) await page.waitForTimeout(100)
   assert.equal(fs.readFileSync(sessionPidFile, 'utf8').trim().split(/\s+/).length, 3)
+  await page.keyboard.press('Control+e')
+  await page.locator('[data-a=preview][data-id="keep.txt"]').click()
+  const fileDraft = page.getByRole('textbox', { name: '文件内容', exact: true })
+  await fileDraft.fill('Unsaved draft in the new session')
   await session('session:p2').click(); await select('ready').click()
   await page.waitForFunction(() => window.__awbBuffer('ready').includes('SIDEBAR_READY'))
   assert.ok((await select('ready').textContent()).includes('接口排查'))
   assert.ok((await session('session:p2').textContent()).includes('原有会话'))
   // Session deletion supports cancellation and preserves other session terminals.
   const sessionMenu = session(newGroup.id)
-  await session(newGroup.id).focus(); await sessionMenu.click({ button: 'right' }); await page.getByRole('menuitem', { name: '删除会话', exact: true }).click()
+  await menu(sessionMenu, '删除会话')
+  await page.getByText('其中有 1 个未保存的文件，删除后这些草稿将被放弃。', { exact: true }).waitFor()
   await page.getByRole('button', { name: '取消', exact: true }).click()
   await page.getByRole('dialog', { name: '删除会话？', exact: true }).waitFor({ state: 'detached' })
-  await session(newGroup.id).waitFor()
-  await session(newGroup.id).focus(); await sessionMenu.click({ button: 'right' }); await page.getByRole('menuitem', { name: '删除会话', exact: true }).click(); await page.click('[data-a=confirm]')
+  await session(newGroup.id).click()
+  assert.equal(await fileDraft.inputValue(), 'Unsaved draft in the new session')
+  await session('session:p2').click()
+  await menu(sessionMenu, '删除会话'); await page.click('[data-a=confirm]')
   await session(newGroup.id).waitFor({ state: 'detached' }); await select('ready').waitFor()
+  await page.locator('[data-a=preview][data-id="keep.txt"]').click()
+  assert.equal(await fileDraft.inputValue(), 'Keep the actual project files')
   if (process.platform === 'win32') {
     const result = execFileSync('powershell.exe', ['-NoProfile', '-Command', `@(Get-CimInstance Win32_Process -Filter "Name='node.exe'" | Where-Object { $_.CommandLine -like '*${sessionPidFile.replaceAll("'", "''")}*' }).Count`], { encoding: 'utf8', windowsHide: true })
     assert.equal(Number(result.trim()), 0, 'Deleting a whole session must stop hidden child and grandchild processes')

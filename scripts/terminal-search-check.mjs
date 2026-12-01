@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { _electron as electron } from 'playwright'
+import { expect } from '@playwright/test'
 
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pello-term-search-'))
 const log = path.join(data, 'input.log')
@@ -17,6 +18,8 @@ const env = { ...process.env, AWB_USER_DATA: data }
 delete env.ELECTRON_RUN_AS_NODE
 const scale = Number(process.env.AWB_TEST_DPI || 1)
 const app = await electron.launch({ args: ['.', `--force-device-scale-factor=${scale}`], env })
+const clipboardText = () => app.evaluate(({ clipboard }) => clipboard.readText())
+const originalClipboard = await clipboardText()
 try {
   const page = await app.firstWindow()
   page.setDefaultTimeout(10000)
@@ -69,7 +72,10 @@ try {
     await page.waitForTimeout(80)
     return app.evaluate(() => globalThis.__terminalMenu)
   }
-  const selectText = async (cells = 9) => {
+  const seedClipboard = () => app.evaluate(({ clipboard }) => clipboard.writeText('CLIPBOARD_SENTINEL'))
+  const mouseReports = (start) => fs.readFileSync(log).subarray(start).toString().split('\x1b[<')
+  const clickReports = ['', expect.stringMatching(/^0;\d+;\d+M$/), expect.stringMatching(/^0;\d+;\d+m$/)]
+  const selectText = async (cells = 9, beforeRelease) => {
     if (!(await page.evaluate(() => window.__awbGeometry('s'))).visibleText.includes('SELECT_ME')) {
       await host.locator('textarea').press('Control+f')
       await query.fill('SELECT_ME')
@@ -84,9 +90,16 @@ try {
     await page.mouse.move(screen.x + cell * .2, screen.y + row * (line + .5))
     await page.mouse.down()
     await page.mouse.move(screen.x + cell * (cells + .2), screen.y + row * (line + .5), { steps: 12 })
+    await beforeRelease?.()
     await page.mouse.up()
+    return { x: screen.x + cell * (cells + 1.2), y: screen.y + row * (line + .5) }
   }
-  await selectText(18)
+  await seedClipboard()
+  await selectText(18, async () => {
+    assert.equal(await clipboardText(), 'CLIPBOARD_SENTINEL', 'An unfinished drag must not copy')
+    await page.evaluate(() => document.addEventListener('mouseup', (event) => event.stopPropagation(), { once: true }))
+  })
+  await expect.poll(clipboardText, { message: 'Mouse release must copy the terminal selection' }).toBe('SELECT_ME 中文选择')
   const textMenu = await menu('copy')
   assert.ok(textMenu.some((item) => item.id === 'paste'))
   assert.ok(!textMenu.some((item) => item.id?.startsWith('split-') || item.id === 'rename'))
@@ -127,6 +140,11 @@ try {
   await page.waitForFunction(() => document.querySelectorAll('[data-term=s] .terminal-hit[data-pinned=true]').length === 0)
   await page.evaluate(() => window.awb.ptyWrite('s', 'MOUSE_ON'))
   await page.waitForFunction(() => window.__awbGeometry('s').mouse !== 'none')
+  await seedClipboard()
+  const plainClickStart = fs.readFileSync(log).length
+  await host.locator('.xterm-screen').click()
+  await expect.poll(() => mouseReports(plainClickStart), { message: 'Plain click must send one down/up pair' }).toEqual(clickReports)
+  assert.equal(await clipboardText(), 'CLIPBOARD_SENTINEL', 'A click without selection must not copy')
   const beforeMouse = fs.readFileSync(log).length
   await host.locator('.xterm-screen').click({ modifiers: ['Alt'] })
   await page.waitForTimeout(100)
@@ -167,6 +185,27 @@ try {
   assert.equal(await page.evaluate(() => document.activeElement.dataset.command), 'highlight-red', 'Keyboard navigation skips disabled clear action')
   await page.keyboard.press('Escape')
   await page.waitForFunction(() => !!document.activeElement?.closest('.xterm'))
+  // Feed the exact motion-tracking mode at the renderer boundary. ConPTY may
+  // translate an app's mouse mode requests before delivering them to xterm.
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('pty:event', {
+    type: 'data', id: 's', data: '\x1b[?1003h\x1b[?1006hSELECT_ME 中文选择\r\n'
+  }))
+  await page.waitForFunction(() => window.__awbGeometry('s').mouse === 'any')
+  const beforeHover = fs.readFileSync(log).length
+  await host.locator('.xterm-screen').hover({ position: { x: 30, y: 30 } })
+  await expect.poll(() => mouseReports(beforeHover)).toContainEqual(expect.stringMatching(/^35;\d+;\d+M$/))
+  await seedClipboard()
+  const afterDrag = await selectText(18)
+  await page.mouse.move(afterDrag.x, afterDrag.y)
+  await expect.poll(clipboardText).toBe('SELECT_ME 中文选择')
+  assert.equal(await page.evaluate(() => window.__awbGeometry('s').selection), 'SELECT_ME 中文选择', 'Motion tracking must preserve the mouse selection after release and hover')
+  const afterHover = fs.readFileSync(log).length
+  await host.locator('.xterm-screen').click()
+  await expect.poll(() => mouseReports(afterHover)).toEqual(clickReports)
+  assert.equal(await page.evaluate(() => window.__awbGeometry('s').selection), '', 'A new TUI click can dismiss the selection')
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('pty:event', { type: 'data', id: 's', data: '\x1b[?1003l' }))
+  await page.waitForFunction(() => window.__awbGeometry('s').mouse === 'none')
+  console.log('PASS plain and Alt TUI clicks, selection retained under all-motion tracking, and clipboard copy on release')
   console.log('PASS scrollback navigation, case matching, Chinese drag-copy after output, six highlight colors, recoloring, bracketed paste and TUI selection')
   await page.evaluate(() => { window.__searchTerminal = document.querySelector('[data-term=s] .xterm') })
   const tab = page.locator('[data-a=tab][data-id=s]')
@@ -284,4 +323,7 @@ try {
   await englishMenu.press('Escape')
   await page.waitForFunction(() => !!document.activeElement?.closest('.xterm'))
   console.log(`PASS separate tab layout menu, split-pane search, retained xterm, six themes 1024/1440 UI 12/16, alternate-buffer colors and IME guard at DPI ${scale}`)
-} finally { await app.close() }
+} finally {
+  try { await app.evaluate(({ clipboard }, text) => clipboard.writeText(text), originalClipboard) }
+  finally { await app.close() }
+}

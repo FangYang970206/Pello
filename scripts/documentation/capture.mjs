@@ -81,7 +81,10 @@ try {
   await shot('01  同一个项目，把开发与审阅分成两个会话', '.side')
   await page.click('[data-a=side-session][data-id=reviewing]'); await shot('02  切到「变更审阅」，查看另一个终端', '#center')
   await page.click('[data-a=side-session][data-id=development]'); await tab('dev').click(); await shot('03  切回开发，原来的输出还在', '#center')
-  await page.locator('[data-a=proj][data-id=p]').dispatchEvent('contextmenu'); await shot('04  右键项目可置顶、改名、复制路径', '[role=menu]'); await page.keyboard.press('Escape')
+  await app.evaluate(() => { globalThis.__documentMenuCommand = 'rename' })
+  await page.locator('[data-a=proj][data-id=p]').click({ button: 'right' })
+  await page.getByLabel('新名称', { exact: true }).waitFor()
+  await shot('04  右键项目可置顶、改名或复制路径', '.sidebar-name-editor'); await page.keyboard.press('Escape')
 
   start('03-terminal', '终端内搜索与高亮', 'Terminal')
   await page.locator('.xterm:visible').click(); await page.keyboard.press('Control+f'); await page.getByRole('textbox', { name: '查找内容', exact: true }).fill('TODO')

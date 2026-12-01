@@ -127,7 +127,7 @@ export class ScopedResources {
   async scan(kind: ResourceKind, source: string, hostId = 'local') {
     if (kind === 'skills') {
       if (hostId !== 'local') throw new Error(t("请选择本机 Skill 文件夹或 ZIP 压缩包"))
-      return this.local.scanSkills(source).map((item) => ({ ...item, id: item.name }))
+      return this.local.scanSkills(source)
     }
     return (await this.sourceMcp(source, hostId)).map(({ config: _config, ...item }) => item)
   }
@@ -197,8 +197,9 @@ export class ScopedResources {
     return this.writeMcp(entries.filter((entry) => ids.includes(entry.id)), scopes)
   }
   importSkills(source: string, scopes: ResourceScope[], names?: string[]) {
-    return this.local.withSkills(source, (discovered) => {
+    return this.local.withSkills(source, (discovered, rejected) => {
       const skills = names ? discovered.filter((skill) => names.includes(skill.name)) : discovered
+      if (!names && !skills.length && rejected[0]?.error) throw new Error(rejected[0].error)
       if (!skills.length || (names && names.some((name) => !skills.some((skill) => skill.name === name)))) throw new Error(t("请选择扫描结果中的 Skill"))
       return this.distribute('skills', skills, scopes, async ({ folder, name }, scope, canonical) => {
         if (scope.host.id === 'local') {

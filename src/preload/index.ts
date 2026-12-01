@@ -14,6 +14,8 @@ const api: WorkbenchApi = {
     return () => { ipcRenderer.removeListener('app:update', listener) }
   },
   getState: () => ipcRenderer.invoke('db:get'),
+  updateTerminalLibrary: (change) => ipcRenderer.invoke('db:terminal-library', change),
+  terminalLibraryMenu: (kind, x, y) => ipcRenderer.invoke('terminal-library:menu', kind, x, y),
   localShells: () => ipcRenderer.invoke('shells:local'),
   saveSettings: (settings) => ipcRenderer.invoke('db:settings', settings),
   saveProjects: (projects) => ipcRenderer.invoke('db:projects', projects),
@@ -88,12 +90,13 @@ const api: WorkbenchApi = {
   renderMermaid: (source) => ipcRenderer.invoke('diagram:mermaid', source),
   cancelDiagrams: () => ipcRenderer.invoke('diagram:cancel'),
   openHtmlPreview: (projectId, rel) => ipcRenderer.invoke('file:open-html', projectId, rel),
-  treeMenu: (projectId, rel, directory) => ipcRenderer.invoke('tree:menu', projectId, rel, directory),
+  treeMenu: (projectId, rel, directory, point) => ipcRenderer.invoke('tree:menu', projectId, rel, directory, point),
+  sidebarMenu: (projectId, kind, x, y) => ipcRenderer.invoke('sidebar:menu', projectId, kind, x, y),
   treeAction: (projectId, rel, directory, action) => ipcRenderer.invoke('tree:action', projectId, rel, directory, action),
   treeReference: (projectId, rel, kind, shell) => ipcRenderer.invoke('tree:reference', projectId, rel, kind, shell),
-  documentMenu: (options) => ipcRenderer.invoke('file:menu', options),
+  documentMenu: (options, point) => ipcRenderer.invoke('file:menu', options, point),
   documentLink: (projectId, source, href) => ipcRenderer.invoke('file:link', projectId, source, href),
-  paneMenu: (options) => ipcRenderer.invoke('workspace:menu', options),
+  paneMenu: (options, point) => ipcRenderer.invoke('workspace:menu', options, point),
   onPreviewCommand: (cb) => {
     const listener = (_event: Electron.IpcRendererEvent, url: string, command: 'source' | 'reload') => cb(url, command)
     ipcRenderer.on('file:preview-command', listener)

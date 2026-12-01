@@ -16,6 +16,7 @@ export async function installDocumentHarness(app, page, accelerate = true) {
       const command = globalThis.__documentMenuCommand
       if (!command) return original.call(this, options)
       globalThis.__documentMenuCommand = null
+      globalThis.__documentMenuIds = this.items.map((item) => item.id)
       const item = this.getMenuItemById(command)
       if (!item || !item.enabled) throw new Error(`Missing or disabled document command: ${command}`)
       item.click()

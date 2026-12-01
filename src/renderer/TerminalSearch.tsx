@@ -1,3 +1,4 @@
+import { isContextMenuKey } from './menu-interaction'
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import type { Terminal } from '@xterm/xterm'
 import { SearchAddon } from '@xterm/addon-search'
@@ -6,6 +7,7 @@ import { Icon } from './icons'
 import { TerminalHighlights } from './TerminalHighlights'
 import { terminalMatches, type TerminalHighlight } from './terminal-matches'
 import { HIGHLIGHT_COLORS, TerminalContextMenu, type TerminalMenuState } from './TerminalContextMenu'
+import { installTerminalMouse } from './terminal-mouse'
 
 export function useTerminalSearch({ root, terminal, id, visible, focused }: {
   root: RefObject<HTMLDivElement | null>; terminal: RefObject<Terminal | null>
@@ -40,21 +42,10 @@ export function useTerminalSearch({ root, terminal, id, visible, focused }: {
     const search = new SearchAddon()
     term.loadAddon(search)
     finder.current = search
-    // xterm's public Shift-selection path also works while a TUI owns the mouse.
-    // Forward Alt-clicks unchanged so TUI mouse controls remain accessible.
-    const select = (event: MouseEvent) => {
-      if (!(event.target instanceof Element) || !event.target.closest('.xterm')) return
-      if (event.button === 2) { event.preventDefault(); event.stopImmediatePropagation(); return }
-      if (event.button !== 0 || event.shiftKey || event.altKey || term.modes.mouseTrackingMode === 'none') return
-      event.preventDefault(); event.stopImmediatePropagation()
-      event.target.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true, view: window,
-        clientX: event.clientX, clientY: event.clientY, button: 0, buttons: event.buttons, detail: event.detail,
-        shiftKey: true, altKey: false, ctrlKey: event.ctrlKey, metaKey: event.metaKey }))
-    }
-    host.addEventListener('mousedown', select, true)
+    const stopMouse = installTerminalMouse(term, (reason) => setError(String(reason)))
     return () => {
       pending.current++
-      host.removeEventListener('mousedown', select, true)
+      stopMouse()
       search.dispose()
       finder.current = null
     }
@@ -87,7 +78,7 @@ export function useTerminalSearch({ root, terminal, id, visible, focused }: {
       const modifier = (event.ctrlKey || event.metaKey) && !event.altKey
       if (modifier && event.key.toLowerCase() === 'f' && !event.shiftKey) {
         event.preventDefault(); event.stopPropagation(); show()
-      } else if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) {
+      } else if (isContextMenuKey(event)) {
         event.preventDefault(); event.stopPropagation(); menu()
       } else if (open && (event.key === 'F3' || (event.key === 'Enter' && event.target === input.current))) {
         event.preventDefault(); event.stopPropagation(); move(event.shiftKey)

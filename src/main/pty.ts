@@ -55,6 +55,8 @@ export interface SessionInfo {
   exitCode: number | null
   startedAt: number | null
   inputReady: boolean
+  disconnected: boolean
+  context: TerminalContext | null
   shell: ShellKind
   kind: string
   agentKind: string | null
@@ -293,7 +295,7 @@ class Session {
   hostId: string
 
   info(): SessionInfo {
-    return { id: this.id, state: this.state, exitCode: this.exitCode, startedAt: this.startedAt, inputReady: this.phase === 'prompt' || this.programWaiting, shell: this.shell, kind: this.kind, agentKind: this.activeAgent, agentSessionId: this.agentSessionId }
+    return { id: this.id, state: this.state, exitCode: this.exitCode, startedAt: this.startedAt, inputReady: this.phase === 'prompt' || this.programWaiting, disconnected: this.phase === 'dead' && this.hostId !== 'local', context: this.context, shell: this.shell, kind: this.kind, agentKind: this.activeAgent, agentSessionId: this.agentSessionId }
   }
 
   redactHistory(text: string): string { return this.logRedactor.complete(text) }
@@ -393,6 +395,7 @@ class Session {
       if (spec.env) Object.assign(this.env, spec.env)
       if (process.platform === 'win32' && spec.env?.PATH) for (const key of Object.keys(this.env)) { if (key.toLowerCase() === 'path' && key !== 'PATH') delete this.env[key] }
       if (process.platform === 'win32' && spec.shell === 'bash') this.env.AWB_CWD = this.cwd.replaceAll('\\', '/')
+      if (spec.shell === 'cmd') this.env.PROMPT = `${this.env.PROMPT || '$P$G'}$E]133;B$E\\`
       proc = pty.spawn(spec.file, spec.args, {
         name: 'xterm-256color',
         cols: 80,
@@ -445,6 +448,9 @@ class Session {
         const code = typeof result === 'number' ? result : (result?.exitCode ?? 1)
         this.phase = 'dead'
         this.programWaiting = false
+        // Expire routes immediately. Keep the reported target ID visible until
+        // a new connection starts so the file panel cannot switch machines.
+        if (this.hostId !== 'local') this.contextTracker?.dispose()
         const state: ProcState = code === 0 ? 'exited' : 'failed'
         this.apply(state, code, !this.exitAnnounced, 'exit')
         this.onProcessExit?.(code)
@@ -927,6 +933,7 @@ class Session {
     this.send({
       type: 'state',
       context: this.context,
+      disconnected: this.phase === 'dead' && this.hostId !== 'local',
       id: this.id,
       state: this.state,
       exitCode: this.exitCode,
@@ -955,7 +962,6 @@ export async function createSession(
   const requestedShell = agent.shell || opts.shell
   const shell = host.id === 'local' && process.platform === 'win32' && requestedShell === 'bash' ? 'bash' : shellForHost(host.platform, requestedShell)
   const existing = sessions.get(opts.id)
-  await existing?.dispose()
   const session = new Session(send, {
     id: opts.id,
     projectId: opts.projectId,
@@ -969,6 +975,9 @@ export async function createSession(
   })
   sessions.set(opts.id, session)
   try {
+    // Register the replacement before waiting for the old process. A close
+    // concurrent with reconnect then cancels the replacement as well.
+    if (existing) await enqueueTerminalClose(() => existing.dispose())
     await session.spawn()
   } catch (error) {
     if (sessions.get(opts.id) === session) sessions.delete(opts.id)

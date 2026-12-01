@@ -43,6 +43,32 @@ export function syncTermSize(id: string): void {
   if (term) window.awb.ptyResize(id, term.cols, term.rows)
 }
 
+export function visibleTerminal(id: string): Terminal | undefined {
+  const term = terms.get(id)
+  return term?.element?.closest('.pane:not([hidden])') && term.element.getClientRects().length ? term : undefined
+}
+
+export function resetDisconnectedTerminal(id: string): Promise<void> {
+  const term = terms.get(id)
+  if (!term) return Promise.resolve()
+  return new Promise((resolve) => term.write('', () => {
+    if (terms.get(id) === term) {
+      let reset = '\x1b[!p\x1b[?1000;1002;1003;1004;1005;1006;1016l'
+      if (term.buffer.active.type === 'alternate') {
+        const alternate = bufferText(term.buffer.active)
+        const normal = term.buffer.normal
+        let row = term.rows - 1
+        while (row > normal.cursorY && !normal.getLine(normal.baseY + row)?.translateToString(true).trim()) row--
+        // xterm copies the alternate cursor into the normal buffer on exit.
+        // Append below the latest normal-screen text to preserve both screens.
+        reset = `\x1b[?47l${reset}\x1b[${row + 1};1H\r\n${alternate ? `${alternate.replaceAll('\n', '\r\n')}\r\n` : ''}`
+      }
+      writeTerm(id, reset)
+    }
+    resolve()
+  }))
+}
+
 export function writeTerm(id: string, data: string): void {
   const pending = replaying.get(id)
   if (pending) { pending.push(data); return }

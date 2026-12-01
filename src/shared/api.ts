@@ -27,11 +27,16 @@ import type {
   TestExecRequest,
   TreeNode,
   TransferSnapshot,
+  TerminalLibraryEntry,
+  TerminalLibraryChange,
+  TerminalLibraryMenuAction,
+  TerminalContext,
   ReplacementEvent,
   WorkSession
 } from './types'
 
 export type PaneLayoutOptions = { horizontal: boolean; vertical: boolean; merge: boolean }
+export type MenuPoint = { x: number; y: number }
 
 export interface WorkbenchApi {
   openHomepage(): Promise<void>
@@ -41,6 +46,8 @@ export interface WorkbenchApi {
   installAppUpdate(): Promise<boolean>
   onAppUpdate(cb: (state: import('./types').AppUpdateState) => void): () => void
   getState(): Promise<{ db: Database; installed: Record<string, boolean> }>
+  updateTerminalLibrary(change: TerminalLibraryChange): Promise<TerminalLibraryEntry[]>
+  terminalLibraryMenu(kind: 'root' | TerminalLibraryEntry['kind'], x: number, y: number): Promise<TerminalLibraryMenuAction | null>
   localShells(): Promise<LocalShell[]>
   saveSettings(settings: Settings): Promise<Database>
   saveProjects(projects: Project[]): Promise<Database>
@@ -107,14 +114,15 @@ export interface WorkbenchApi {
   renderMermaid(source: string): Promise<string>
   cancelDiagrams(): Promise<void>
   openHtmlPreview(projectId: string, rel: string): Promise<string>
-  treeMenu(projectId: string, rel: string, directory: boolean): Promise<string | null>
+  treeMenu(projectId: string, rel: string, directory: boolean, point?: MenuPoint): Promise<string | null>
+  sidebarMenu(projectId: string, kind: 'project' | 'session' | 'terminal', x: number, y: number): Promise<string | null>
   treeAction(projectId: string, rel: string, directory: boolean, action: string): Promise<void>
   treeReference(projectId: string, rel: string, kind: string, shell: ShellKind): Promise<string>
-  documentMenu(options: { markdown: boolean; visual: boolean; undo: boolean; redo: boolean; editable: boolean; json?: boolean; layout?: PaneLayoutOptions }): Promise<string | null>
+  documentMenu(options: { markdown: boolean; visual: boolean; undo: boolean; redo: boolean; editable: boolean; json?: boolean; layout?: PaneLayoutOptions }, point?: MenuPoint): Promise<string | null>
   documentLink(projectId: string, source: string, href: string): Promise<{ path: string; anchor?: string } | null>
-  paneMenu(options: PaneLayoutOptions & { terminal: boolean; reconnect?: boolean }): Promise<string | null>
+  paneMenu(options: PaneLayoutOptions & { terminal: boolean; reconnect?: boolean }, point?: MenuPoint): Promise<string | null>
   onPreviewCommand(cb: (url: string, command: 'source' | 'reload') => void): () => void
-  ptyCreate(req: PtyCreateRequest): Promise<{ id: string; state: string; exitCode: number | null; startedAt: number | null; inputReady: boolean; shell: ShellKind; kind: string; agentKind?: string | null; agentSessionId?: string | null }>
+  ptyCreate(req: PtyCreateRequest): Promise<{ id: string; state: string; exitCode: number | null; startedAt: number | null; inputReady: boolean; disconnected: boolean; context: TerminalContext | null; shell: ShellKind; kind: string; agentKind?: string | null; agentSessionId?: string | null }>
   ptyWrite(id: string, data: string, binary?: boolean): void
   ptyShiftEnter(id: string): void
   ptyResize(id: string, cols: number, rows: number): void

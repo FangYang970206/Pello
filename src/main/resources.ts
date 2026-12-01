@@ -7,11 +7,12 @@ import { parse as parseToml, stringify as stringifyToml } from 'smol-toml'
 import { parse as parseJson, modify, applyEdits, type ParseError } from 'jsonc-parser'
 import { parse as parseYaml, parseDocument } from 'yaml'
 import { unzipSync } from 'fflate'
-import type { Executor, ResourceTarget, ResourceItem, ResourcePage, ResourceResult, ResourceDetail } from '../shared/types'
+import type { Executor, ResourceTarget, ResourceItem, ResourcePage, ResourceResult, ResourceDetail, ResourceSourceItem } from '../shared/types'
 import { setTomlValue } from './resource-config'
 import { readMcpImport } from './mcp-import'
 
 type ObjectValue = Record<string, unknown>
+type SkillImport = { folder: string; name: string; description: string; path: string }
 const object = (value: unknown): ObjectValue => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error(t("配置必须是对象"))
   return value as ObjectValue
@@ -464,12 +465,13 @@ export class ResourceManager {
       this.files.write(target.mcpPath, before, next)
     })
   }
-  scanSkills(source: string): { name: string; description: string; path: string }[] {
-    return this.withSkills(source, (skills, staging) => skills.map((skill) => ({ name: skill.name, description: skillInfo(path.join(skill.folder, 'SKILL.md')).description, path: path.relative(staging, skill.folder) || '.' })))
+  scanSkills(source: string): ResourceSourceItem[] {
+    return this.withSkills(source, (skills, rejected) => [...skills.map(({ name, description, path }) => ({ id: name, name, description, path })), ...rejected])
   }
   importSkills(targets: ResourceTarget[], source: string, agents: string[], names?: string[]): ResourceResult[] {
-    return this.withSkills(source, (discovered) => {
+    return this.withSkills(source, (discovered, rejected) => {
       const skills = names ? discovered.filter((skill) => names.includes(skill.name)) : discovered
+      if (!names && !skills.length && rejected[0]?.error) throw new Error(rejected[0].error)
       if (!skills.length || (names && names.some((name) => !discovered.some((skill) => skill.name === name)))) throw new Error(t("请选择扫描结果中的 Skill"))
       const results = this.distribute(targets, agents, (target) => {
         if (!target.skillPath) throw new Error(t("请先设置这个 Agent 的 Skill 目录"))
@@ -502,7 +504,7 @@ export class ResourceManager {
       await publish(root, path.basename(temp), name)
     } finally { removeInside(root, temp) }
   }
-  withSkills<T>(source: string, operation: (skills: { folder: string; name: string }[], staging: string) => T): T {
+  withSkills<T>(source: string, operation: (skills: SkillImport[], rejected: ResourceSourceItem[]) => T): T {
     if (!path.isAbsolute(source)) throw new Error(t("请选择 Skill 文件夹或 ZIP 压缩包"))
     if (fs.lstatSync(source).isSymbolicLink()) throw new Error(t("导入文件夹包含符号链接，请选择真实目录"))
     const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'awb-skills-'))
@@ -536,15 +538,32 @@ export class ResourceManager {
         } })
         for (const [rel, content] of Object.entries(files)) put(rel, content)
       }
-      const skills: { folder: string; name: string }[] = []
+      const entries: SkillImport[] = [], rejected: ResourceSourceItem[] = []
+      const reject = (file: string, name: string, reason: string) => {
+        const rel = path.relative(staging, file).split(path.sep).join('/')
+        rejected.push({ id: `invalid:${rel}`, name, path: rel, error: reason })
+        // A valid parent Skill may be copied recursively. Exclude rejected manifests from that copy.
+        fs.unlinkSync(file)
+      }
       const discover = (folder: string) => {
-        if (fs.existsSync(path.join(folder, 'SKILL.md'))) { skills.push({ folder, name: skillInfo(path.join(folder, 'SKILL.md')).name }) }
+        const file = path.join(folder, 'SKILL.md')
+        if (fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) {
+          const rel = path.relative(staging, folder).split(path.sep).join('/') || '.'
+          try { entries.push({ ...skillInfo(file), folder, path: rel }) }
+          catch (error) { reject(file, rel === '.' ? path.basename(source) : path.basename(folder), message(error)) }
+        }
         for (const entry of fs.readdirSync(folder, { withFileTypes: true })) if (entry.isDirectory()) discover(path.join(folder, entry.name))
       }
       discover(staging)
-      if (!skills.length) throw new Error(t("未找到包含有效 SKILL.md 的目录"))
-      if (new Set(skills.map((item) => item.name)).size !== skills.length) throw new Error(t("导入包包含同名 Skill"))
-      const result = operation(skills, staging)
+      if (!entries.length && !rejected.length) throw new Error(t("未找到包含有效 SKILL.md 的目录"))
+      const counts = new Map<string, number>()
+      for (const { name } of entries) counts.set(name, (counts.get(name) || 0) + 1)
+      const skills = entries.filter(({ name, folder }) => {
+        if (counts.get(name) === 1) return true
+        reject(path.join(folder, 'SKILL.md'), name, t("导入包包含同名 Skill"))
+        return false
+      })
+      const result = operation(skills, rejected)
       if (result instanceof Promise) {
         pending = true
         return result.finally(() => removeInside(os.tmpdir(), staging)) as T

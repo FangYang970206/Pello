@@ -1,3 +1,4 @@
+import { MenuSurface } from './MenuSurface'
 import { t } from '../shared/i18n'
 import { useState, type ReactNode } from 'react'
 import { useAnchoredMenu } from './useAnchoredMenu'
@@ -169,7 +170,7 @@ export function SettingsView({
                     {agentLabel}
                   </button>
                   {agentOpen ? (
-                    <div ref={agentMenu} className="selmenu" role="listbox" aria-label={t("默认 Agent")} popover="manual">
+                    <MenuSurface ref={agentMenu} className="selmenu" role="listbox" label={t("默认 Agent")}>
                       {agentChoices.map((item) => {
                         const off = !item.installed
                         return (
@@ -193,7 +194,7 @@ export function SettingsView({
                           </button>
                         )
                       })}
-                    </div>
+                    </MenuSurface>
                   ) : null}
                 </div>
               }

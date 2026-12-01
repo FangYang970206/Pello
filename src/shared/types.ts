@@ -107,6 +107,19 @@ export type TransferItem = { source: string; destination: string; status: 'done'
 export type ReplacementEvent = { id: string; projectId: string; path: string; directory?: boolean; caseInsensitive?: boolean; targets?: { projectId: string; path: string }[]; phase: 'prepare' | 'finish'; success?: boolean }
 export type TransferSnapshot = { id: string; projectId: string; state: 'running' | 'conflicts' | 'cancelled' | 'completed'; current: string; destination: string; bytes: number; total: number; items: TransferItem[]; direction?: 'download' | 'upload'; retryable?: boolean; pendingConflicts?: number; overallBytes?: number; overallTotal?: number; phase?: 'preparing' | 'transferring' | 'publishing'; warnings?: string[] }
 
+export type TerminalLibraryEntry = { id: string; parentId: string | null; name: string } & (
+  { kind: 'category' } | { kind: 'text'; text: string }
+)
+
+export type TerminalLibraryChange =
+  | { action: 'create'; entry: TerminalLibraryEntry }
+  | { action: 'rename'; id: string; name: string }
+  | { action: 'edit'; id: string; text: string; expectedText?: string }
+  | { action: 'move'; id: string; parentId: string | null }
+  | { action: 'delete'; id: string }
+
+export type TerminalLibraryMenuAction = 'add-category' | 'add-text' | 'rename' | 'edit' | 'delete'
+
 export interface Database {
   settings: Settings
   custom: Executor[]
@@ -114,6 +127,7 @@ export interface Database {
   templateBindings: TemplateBinding[]
   hosts: Host[]
   projects: Project[]
+  terminalLibrary: TerminalLibraryEntry[]
   treeIgnores?: Record<string, string[]>
   sessions: Record<string, SavedTerm[]>
   activeTab: Record<string, string>
@@ -232,6 +246,7 @@ export interface HostTest {
 
 export interface PtyStateEvent {
   context?: TerminalContext | null
+  disconnected?: boolean
   type: 'state'
   id: string
   state: ProcState

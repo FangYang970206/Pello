@@ -1,3 +1,4 @@
+import { contextMenuPoint, isContextMenuKey } from './menu-interaction'
 import { t } from '../shared/i18n'
 import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { isDirty, type DocumentDraft } from './documents'
@@ -7,7 +8,7 @@ import { useContentZoom } from './usePreviewWheel'
 import { DocumentSearch, useDocumentSearch } from './DocumentSearch'
 import { clearSearchHighlights, highlightMatches, revealSearchRect } from './document-search'
 import type { SearchAdapter } from './search-types'
-import type { PaneLayoutOptions } from '../shared/api'
+import type { MenuPoint, PaneLayoutOptions } from '../shared/api'
 import type { SearchLocation } from '../shared/types'
 import { textMatches } from '../shared/search'
 import { StructuredSource } from './StructuredSource'
@@ -161,9 +162,9 @@ export function FilePane({ path, anchor, location, onNavigate, document, onEdit,
     }).catch((error) => { if (!stopped) setPreview({ error: String(error) }) })
     return () => { stopped = true }
   }, [html, visual, projectId, path, readonly, document?.version, document?.text, document?.draft, document?.replacing, document?.replacementId, document?.assetToken])
-  async function contextMenu() {
+  async function contextMenu(point: MenuPoint) {
     const command = await window.awb.documentMenu({ markdown, visual: (markdown || html) && visual,
-      undo: !!document?.past?.length, redo: !!document?.future?.length, editable: !readonly && !document?.replacing, json: structured === 'json', layout })
+      undo: !!document?.past?.length, redo: !!document?.future?.length, editable: !readonly && !document?.replacing, json: structured === 'json', layout }, point)
     if (command === 'mode') { setPreview({}); setVisual(!visual) }
     else if (command === 'save') onSave()
     else if (command === 'reload') onReload()
@@ -187,11 +188,11 @@ export function FilePane({ path, anchor, location, onNavigate, document, onEdit,
     {invalidJson !== null && invalidJson === document?.draft ? <div className="file-error" role="alert">{t("JSON 无效，请修正语法后重试。")}</div> : null}
     {document?.error ? <div className="file-error" role="alert">{document.error}</div> : null}
     <div className="file-content editor-surface" tabIndex={-1} ref={content} style={{ '--content-zoom': zoom } as React.CSSProperties}
-      onContextMenu={(event) => { event.preventDefault(); void contextMenu() }}
+      onContextMenu={(event) => { event.preventDefault(); void contextMenu(contextMenuPoint(event)) }}
       onCompositionStartCapture={(event) => { if (!(event.target as Element).closest('.document-search')) onCompose(true) }} onCompositionEndCapture={(event) => { if (!(event.target as Element).closest('.document-search')) onCompose(false) }}
       onKeyDownCapture={(event) => {
         if ((event.target as Element).closest('.document-search')) return
-        if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) { event.preventDefault(); void contextMenu(); return }
+        if (isContextMenuKey(event)) { event.preventDefault(); void contextMenu(contextMenuPoint(event)); return }
         if (event.nativeEvent.isComposing || !(event.ctrlKey || event.metaKey) || event.altKey) return
         const key = event.key.toLowerCase()
         if (key === 's' || key === 'z' || key === 'y') {
@@ -206,7 +207,7 @@ export function FilePane({ path, anchor, location, onNavigate, document, onEdit,
           assetToken={document.assetToken} tooBig={document.tooBig} onReload={onReload} />
       </Suspense> : readonly ? <div className="empty"><div className="in"><h2>{!document ? t("正在读取文件…") : document.missing ? t("文件不存在") : document.binary ? t("无法编辑二进制或非 UTF-8 文件") : t("文件超过 10 MB，请使用外部编辑器")}</h2></div></div>
         : html && visual ? preview.error ? <p className="file-error" role="alert">{preview.error}</p> : preview.url && preview.content === document.draft && preview.replacementId === document.replacementId ?
-          <div className="html-preview-viewport"><iframe ref={frame} key={preview.url} className="html-preview" title={t("HTML 预览")} sandbox="allow-scripts" src={`${preview.url}${preview.url.includes('?') ? '&' : '?'}workbenchWheel=1&workbenchView=${encodeURIComponent(viewId)}`} onLoad={() => frame.current?.contentWindow?.postMessage({ type: 'pello-preview-search', matches: search.open ? search.matches : [], current: search.open ? search.matches[search.active] : null, open: search.open }, '*')} style={{ zoom, width: `${100 / zoom}%`, height: `${100 / zoom}%` }} /></div> : null
+          <div className="html-preview-viewport"><iframe ref={frame} key={preview.url} className="html-preview" title={t("HTML 预览")} sandbox="allow-scripts" src={`${preview.url}${preview.url.includes('?') ? '&' : '?'}workbenchWheel=1&workbenchView=${encodeURIComponent(viewId)}`} onLoad={() => frame.current?.contentWindow?.postMessage({ type: 'pello-preview-search', matches: search.open ? search.matches : [], current: search.open ? search.matches[search.active] : null, open: search.open }, '*')} style={{ zoom }} /></div> : null
         : markdown && visual ? <Suspense fallback={null}>
           <MarkdownEditor value={document.draft} projectId={document.projectId} path={path} anchor={anchor} onNavigate={onNavigate} onChange={onEdit} formatRef={format} searchRef={richSearch} onSearchText={setRenderedText} />
         </Suspense> : structured ? <StructuredSource language={structured} value={document.draft} onEdit={onEdit} searchRef={structuredSearch} visible={visible} /> : <div className="file-editor">

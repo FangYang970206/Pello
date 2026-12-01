@@ -24,6 +24,14 @@ delete env.ELECTRON_RUN_AS_NODE
 const app = await electron.launch({ args: ['.'], env })
 const failures = [], baselines = new Map(), measurements = []
 try {
+  await app.evaluate(({ Menu }) => {
+    const popup = Menu.prototype.popup
+    Menu.prototype.popup = function (options) {
+      if (globalThis.__nativePlacement !== null) return popup.call(this, options)
+      globalThis.__nativePlacement = { x: options.x, y: options.y, commands: this.items.filter((item) => !!item.id).map((item) => item.id) }
+      options.callback?.()
+    }
+  })
   const page = await app.firstWindow()
   page.setDefaultTimeout(15000)
   await page.emulateMedia({ reducedMotion: 'reduce' })
@@ -51,7 +59,16 @@ try {
     }, selector)
   }
   async function measure(name, anchor, theme, width, alignSidebar = false) {
-    await page.locator(':popover-open').waitFor()
+    const menu = page.locator('.menu-surface:popover-open')
+    await menu.waitFor()
+    const surface = await menu.evaluate((element) => {
+      const container = getComputedStyle(element), item = getComputedStyle(element.querySelector('button'))
+      return [container.backgroundColor, container.borderTopColor, container.borderTopWidth, container.padding, container.borderRadius, item.minHeight, item.fontSize, container.fontSize]
+    })
+    assert.ok(Number.parseFloat(surface[2]) > 0 && Number.parseFloat(surface[2]) <= 1, 'The 1 CSS pixel border may snap to device pixels')
+    assert.equal(surface[3], '4px')
+    assert.equal(surface[5], '28px')
+    assert.equal(surface[6], surface[7])
     // Wait for layout/focus scroll events, rather than accepting initial inline coordinates.
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
     const g = await geometry(anchor, ':popover-open'), { anchor: a, menu: m, viewport: v } = g
@@ -68,6 +85,19 @@ try {
     await page.screenshot({ path: path.join(shots, `${name}-${theme}-${width}.png`) })
     await page.keyboard.press('Escape')
     assert.equal(await anchor.evaluate((node) => node === document.activeElement), true, `${label}: Escape returns focus`)
+  }
+  async function checkNative(name, owner, command, theme, width, sidebar = false) {
+    await app.evaluate(() => { globalThis.__nativePlacement = null })
+    await owner.press('Shift+F10')
+    const actual = await app.evaluate(async () => {
+      for (let attempt = 0; attempt < 60 && !globalThis.__nativePlacement; attempt++) await new Promise((resolve) => setTimeout(resolve, 25))
+      return globalThis.__nativePlacement
+    })
+    assert.ok(actual?.commands.includes(command), `${name} opens the native menu with ${command}`)
+    const expected = await owner.evaluate((node, sidebar) => ({ x: Math.round((sidebar ? node.closest('.plist') : node).getBoundingClientRect().left + 8), y: Math.min(innerHeight - 1, Math.round(node.getBoundingClientRect().bottom)) }), sidebar)
+    assert.deepEqual({ x: actual.x, y: actual.y }, expected)
+    assert.equal(await owner.evaluate((node) => node === document.activeElement), true)
+    measurements.push({ name, theme, width, native: actual })
   }
   for (const [width, height] of [[1024, 680], [1440, 900]]) {
     await page.evaluate(([w, h]) => window.awb.winResize(w, h), [width, height])
@@ -103,12 +133,15 @@ try {
       await page.locator('.dlg header [data-a=mclose]').click()
       await page.click('[data-a=back]')
       await page.locator('[data-a=tabs-menu]').click()
-      await compareSurface('all-tabs', '.pop', theme, width)
+      await compareSurface('all-tabs', '.tabs-popover', theme, width)
       await page.keyboard.press('Escape')
       const project = page.locator('[data-a=proj]')
-      await project.click({ button: 'right' }); await measure('project', project, theme, width, true)
+      await checkNative('project', project, 'pin', theme, width, true)
       const session = page.locator('[data-a=side-session]')
-      await session.focus(); await session.press('Shift+F10'); await measure('session', session, theme, width, true)
+      await checkNative('session', session, 'rename', theme, width, true)
+      await checkNative('file-tree', page.locator('[data-a=preview]').first(), 'rename', theme, width)
+      const machineFilter = page.locator('.temporary-group .sidebar-machine-filter')
+      await machineFilter.press('Enter'); await measure('machine', machineFilter, theme, width)
       const recent = page.locator('[data-a=agents-toggle]')
       await recent.click({ button: 'right' }); await measure('recent', recent, theme, width, true)
       await page.locator('[data-a=projects-toggle]').hover()

@@ -170,7 +170,7 @@ fi
 unset HISTFILE
 ${applyStartupEnvironment('linux')}
 ${withExecutorEnvironment('linux')}
-PS1='\\w\\$ '
+PS1='\\w\\$ \\[\\e]133;B\\a\\]'
 ${terminalContextShell()}
 __awb_prompt() {
   local c=$?
@@ -208,7 +208,7 @@ function prompt {
   if ($null -eq $ec) { $ec = 0 }
   $e = [char]27
   [Console]::Out.Write("$e]777;awb;prompt;$ec$([char]7)")
-  "PS $($executionContext.SessionState.Path.CurrentLocation)> "
+  "PS $($executionContext.SessionState.Path.CurrentLocation)> $e]133;B$([char]7)"
 }
 if ($env:AWB_CWD -and (Test-Path -LiteralPath $env:AWB_CWD)) {
   Set-Location -LiteralPath $env:AWB_CWD
@@ -257,7 +257,7 @@ function prompt {
   if ($null -eq $ec) { $ec = 0 }
   $e = [char]27
   [Console]::Out.Write("$e]777;awb;prompt;$ec$([char]7)")
-  "PS $($executionContext.SessionState.Path.CurrentLocation)> "
+  "PS $($executionContext.SessionState.Path.CurrentLocation)> $e]133;B$([char]7)"
 }
 if (Test-Path -LiteralPath ${psQuote(cwd)}) { Set-Location -LiteralPath ${psQuote(cwd)} }
 ${hasEnvironment ? receiveRemoteEnv(platform, true) : ''}

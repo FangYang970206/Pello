@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { _electron as electron } from 'playwright'
+import { installDocumentHarness } from './fixtures/document-harness.mjs'
 
 const root = path.resolve('.')
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'awb-session-restore-'))
@@ -102,8 +103,9 @@ try {
 
   // Pin lives in the project menu and orders the sidebar immediately.
   const pinMenu = page.getByLabel('打开项目 置顶项目', { exact: true })
+  await installDocumentHarness(app, page, false)
+  await app.evaluate(() => { globalThis.__documentMenuCommand = 'pin' })
   await pinMenu.click({ button: 'right' })
-  await page.getByRole('menuitem', { name: '置顶项目', exact: true }).click()
   await page.waitForFunction(() => document.querySelector('.sidebar-projects .proj')?.getAttribute('data-id') === 'p2')
   assert.equal(await page.locator('.sidebar-projects .project-pin').count(), 1)
 
