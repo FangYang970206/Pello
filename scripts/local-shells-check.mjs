@@ -33,6 +33,8 @@ const home = path.join(data, 'isolated-home')
 fs.mkdirSync(project); fs.mkdirSync(home)
 fs.writeFileSync(path.join(home, '.bashrc'), 'export AWB_BASHRC_FIXTURE=用户配置已加载\n')
 fs.writeFileSync(path.join(project, '中文 文件.txt'), '中文内容\n')
+fs.mkdirSync(path.join(project, 'Directory777'))
+fs.writeFileSync(path.join(project, 'Executable777.sh'), '#!/bin/bash\n', { mode: 0o755 })
 const initialShell = process.platform === 'win32' ? 'pwsh' : 'bash'
 fs.writeFileSync(path.join(data, 'workbench.json'), JSON.stringify({
   settings: { defShell: initialShell, defAgent: 'shell', restore: true, confirmKill: false, theme: 'dark' },
@@ -42,7 +44,66 @@ fs.writeFileSync(path.join(data, 'workbench.json'), JSON.stringify({
 const env = { ...process.env, AWB_USER_DATA: data, HOME: home }
 delete env.ELECTRON_RUN_AS_NODE
 let app
-const launch = async () => { app = await electron.launch({ args: [root], cwd: root, env }); const page = await app.firstWindow(); page.setDefaultTimeout(15000); return page }
+const dpi = Number(process.env.AWB_TEST_DPI || 1)
+const launch = async () => { app = await electron.launch({ args: [root, `--force-device-scale-factor=${dpi}`], cwd: root, env }); const page = await app.firstWindow(); page.setDefaultTimeout(15000); return page }
+
+async function checkBashColors(page, id, shots) {
+  // Git Bash may map NTFS directories to 755. Use the same ANSI pair for di
+  // as for the GNU dircolors ow entry, so the rendered output is identical.
+  const command = "chmod 777 Directory777 Executable777.sh; LS_COLORS='di=34;42:ow=34;42:ex=01;32' command ls --color=always -1d -- Directory777 Executable777.sh\r"
+  const screen = page.locator(`[data-term="${id}"] .xterm-screen`)
+  const captures = path.join(shots, `${dpi * 100}dpi`)
+  fs.mkdirSync(captures, { recursive: true })
+  const themes = ['dark', 'light', 'nord', 'dracula', 'catppuccin', 'solarized-light']
+  for (const [index, theme] of themes.entries()) {
+    const size = index % 2 ? [1024, 680] : [1440, 900]
+    await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(...size), size)
+    await page.click('[data-a=settings]')
+    await page.click('[data-a=sec][data-id=look]')
+    await page.click(`[data-a=theme][data-id=${theme}]`)
+    await page.click('[data-a=back]')
+    if (index === 0) await page.evaluate(({ id, command }) => window.awb.ptyWrite(id, command), { id, command })
+    // Inspect the same scrollback cells after each live theme change.
+    await page.waitForFunction((id) => window.__awbGeometry(id)?.visibleText.includes('Directory777\nExecutable777.sh'), id)
+    const { cols, rows, visibleText } = await page.evaluate((id) => window.__awbGeometry(id), id)
+    const { x, y, width, height } = await screen.boundingBox()
+    const lines = visibleText.split('\n')
+    for (const [name, background] of [['Directory777', 'green'], ['Executable777.sh', 'panel']]) {
+      const top = y + lines.indexOf(name) * height / rows
+      const clip = { x: Math.ceil(x), y: Math.ceil(top) + 1, width: Math.floor(name.length * width / cols) - 1, height: Math.floor(height / rows) - 2 }
+      const png = await page.screenshot({ clip, scale: 'device', path: path.join(captures, `${theme}-${name}.png`) })
+      const { matching, ratio } = await page.evaluate(async ({ png, background }) => {
+        const hex = getComputedStyle(document.documentElement).getPropertyValue(`--${background}`).trim()
+        const rgb = hex.slice(1).match(/../g).map((value) => parseInt(value, 16))
+        const luminance = (rgb) => rgb.map((value) => value / 255)
+          .map((value) => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4)
+          .reduce((sum, value, index) => sum + value * [.2126, .7152, .0722][index], 0)
+        const image = new Image()
+        image.src = `data:image/png;base64,${png}`
+        await image.decode()
+        const canvas = document.createElement('canvas')
+        canvas.width = image.width
+        canvas.height = image.height
+        const context = canvas.getContext('2d')
+        context.drawImage(image, 0, 0)
+        const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data
+        const bg = luminance(rgb)
+        let matching = 0
+        let ratio = 1
+        for (let offset = 0; offset < pixels.length; offset += 4) {
+          const pixel = Array.from(pixels.subarray(offset, offset + 3))
+          if (pixel.every((value, index) => value === rgb[index])) matching++
+          const fg = luminance(pixel)
+          ratio = Math.max(ratio, (Math.max(fg, bg) + .05) / (Math.min(fg, bg) + .05))
+        }
+        return { matching: matching / (pixels.length / 4), ratio }
+      }, { png: png.toString('base64'), background })
+      assert.ok(matching > .4, `${theme} ${name} must retain its ${background} background`)
+      assert.ok(ratio >= 4.5, `${theme} ${name} rendered at ${ratio.toFixed(2)}:1, expected at least 4.5:1`)
+    }
+  }
+  console.log(`PASS Bash ls colors retain their backgrounds and meet 4.5:1 across six themes at ${dpi * 100}% DPI`)
+}
 try {
   let page = await launch()
   await page.waitForFunction(() => window.__awbBuffer?.('original')?.includes('>') || window.__awbBuffer?.('original')?.includes('$'))
@@ -84,7 +145,9 @@ try {
   const shots = path.join(root, 'output/playwright/local-shells')
   fs.mkdirSync(shots, { recursive: true })
   await page.screenshot({ path: path.join(shots, 'git-bash.png') })
+  await checkBashColors(page, id, shots)
   await page.click('[data-a=settings]')
+  await page.click('[data-a=sec][data-id=general]')
   await page.getByLabel('默认 Shell', { exact: true }).selectOption(initialShell)
   await page.click('[data-a=back]')
   assert.ok((await page.evaluate((id) => window.__awbBuffer(id), id)).includes('AWB_BASH_OK:'))

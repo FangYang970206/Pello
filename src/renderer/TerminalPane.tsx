@@ -24,7 +24,7 @@ export function TerminalPane({
   fontFamily,
   theme,
   shell,
-  shellSyntax,
+  shellMode,
   visible,
   focused = visible,
   groupId,
@@ -38,7 +38,7 @@ export function TerminalPane({
   fontFamily?: string
   theme: ThemeName
   shell: ShellKind
-  shellSyntax: boolean
+  shellMode: boolean
   visible: boolean
   focused?: boolean
   groupId?: string
@@ -47,6 +47,7 @@ export function TerminalPane({
   onAppKey: (key: string) => void
   onVisible?: (id: string) => void
 }) {
+  const shellSyntax = shellMode && !onDisconnectEnter
   const hostRef = useRef<HTMLDivElement>(null)
   const rootRef = useRef<HTMLDivElement>(null)
   const termRef = useRef<Terminal | null>(null)
@@ -194,6 +195,12 @@ export function TerminalPane({
     }
     // The terminal instance is created once per tab id.
   }, [id])
+
+  useEffect(() => {
+    // Bash ls can put blue text on a green background for writable directories.
+    // Let xterm adjust the foreground while retaining the ANSI background.
+    if (termRef.current) termRef.current.options.minimumContrastRatio = shell === 'bash' && shellMode ? 4.5 : 1
+  }, [id, shell, shellMode])
 
   useEffect(() => { syntaxRef.current?.paint() }, [shell, shellSyntax, theme, visible])
 

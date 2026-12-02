@@ -260,7 +260,7 @@ export function Workspace({
                     onMouseDownCapture={() => { if (!focus) onSelect(tab.id) }}
                   >
 
-                    {tab.type === 'term' ? <TerminalPane id={tab.id} groupId={tile?.id} fontSize={fontSize} fontFamily={fontFamily} theme={theme} shell={tab.shell} shellSyntax={!activeAgentKind(tab) && !tab.disconnected} visible={workspaceVisible && visible} focused={workspaceVisible && focus} onDisconnectEnter={tab.disconnected ? onReconnect : undefined} onInterrupt={onInterrupt} onAppKey={onAppKey} />
+                    {tab.type === 'term' ? <TerminalPane id={tab.id} groupId={tile?.id} fontSize={fontSize} fontFamily={fontFamily} theme={theme} shell={tab.shell} shellMode={!activeAgentKind(tab)} visible={workspaceVisible && visible} focused={workspaceVisible && focus} onDisconnectEnter={tab.disconnected ? onReconnect : undefined} onInterrupt={onInterrupt} onAppKey={onAppKey} />
                       : visible && tab.type === 'diff' ? <DiffPane diff={diffs[key] || null} mode={diffModes[tab.id] || defaultDiffMode} onMode={(mode) => onDmode(tab.id, mode)} onDiscard={() => onDiscard(tab.id)}
                         document={documents[key] || null} baseline={baselines[key]?.draft} onBaseline={(text) => onBaseline(tab.id, text)} onBaselineHistory={(redo) => onBaselineHistory(tab.id, redo)}
                         onEdit={(text) => onEditFile(tab.id, text)} onSave={() => onSaveFile(tab.id)} onReload={() => onReloadFile(tab.id)} onCompose={(value) => onComposeFile(tab.id, value)} onHistory={(redo) => onHistoryFile(tab.id, redo)} />
