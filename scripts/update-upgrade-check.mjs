@@ -17,9 +17,10 @@ const root = path.resolve('.cache/update-upgrade-check')
 fs.mkdirSync(root, { recursive: true })
 const folder = fs.mkdtempSync(path.join(root, `${from}-to-${target}-`))
 const identity = randomUUID()
-const executableName = `PelloUG-${identity.slice(0, 8)}.exe`
+const fixtureName = `PelloUG-${identity.slice(0, 8)}`
+const executableName = `${fixtureName}.exe`
 // Keep the temporary extraction paths below NSIS's legacy MAX_PATH limit.
-const installation = path.join(folder, guided ? path.basename(executableName, '.exe') : 'Pello installed')
+const installation = path.join(folder, guided ? fixtureName : 'Pello installed')
 const shots = path.resolve('output/playwright/update-upgrade', path.basename(folder))
 fs.mkdirSync(shots, { recursive: true })
 const env = { ...process.env }
@@ -40,7 +41,9 @@ async function build(version, legacy) {
   const artifacts = path.join(folder, `artifacts-${version}`)
   await run(process.execPath, ['node_modules/electron-builder/out/cli/cli.js', '--win', 'nsis', '--x64', '--prepackaged', runtime, '--publish', 'never',
     `-c.appId=com.pello.upgradecheck.${identity}`, '-c.productName=PelloUpgradeCheck', `-c.directories.output=${artifacts}`,
-    `-c.win.executableName=${path.basename(executableName, '.exe')}`, `-c.extraMetadata.version=${version}`,
+    `-c.win.executableName=${fixtureName}`, `-c.extraMetadata.version=${version}`,
+    // NSIS can reuse an existing Start Menu link even when link creation is disabled.
+    `-c.nsis.shortcutName=${fixtureName}`,
     '-c.nsis.createDesktopShortcut=false', '-c.nsis.createStartMenuShortcut=false', `-c.nsis.runAfterFinish=${guided && !legacy}`,
     ...(legacy ? ['-c.nsis.include=scripts/fixtures/nsis-legacy-installer.nsh'] : [])], options)
   console.log(`Built isolated ${version} installer (${legacy ? 'legacy' : 'fixed'})`)
