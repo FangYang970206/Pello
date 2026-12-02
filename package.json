@@ -1,6 +1,6 @@
 {
   "name": "pello",
-  "version": "0.1.19",
+  "version": "0.1.20",
   "private": true,
   "description": "Local desktop workbench for code agent CLIs. No account, no cloud.",
   "license": "Apache-2.0",
