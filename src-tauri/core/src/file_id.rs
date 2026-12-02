@@ -52,7 +52,7 @@ fn stamp_of(path: &Path, _metadata: &fs::Metadata) -> std::io::Result<Stamp> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Foundation::FILETIME;
     use windows_sys::Win32::Storage::FileSystem::{
-        CreateFileW, GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
+        CreateFileW, GetFileInformationByHandle, GetFileInformationByHandleEx, FileBasicInfo, FILE_BASIC_INFO, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS,
         FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
         FILE_SHARE_WRITE, OPEN_EXISTING,
     };
@@ -70,15 +70,17 @@ fn stamp_of(path: &Path, _metadata: &fs::Metadata) -> std::io::Result<Stamp> {
         ftLastAccessTime: FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 }, ftLastWriteTime: FILETIME { dwLowDateTime: 0, dwHighDateTime: 0 },
         dwVolumeSerialNumber: 0, nFileSizeHigh: 0, nFileSizeLow: 0, nNumberOfLinks: 0, nFileIndexHigh: 0, nFileIndexLow: 0 };
     let ok = unsafe { GetFileInformationByHandle(handle, &mut information) };
+    let mut basic: FILE_BASIC_INFO = unsafe {std::mem::zeroed()};
+    let basic_ok = unsafe {GetFileInformationByHandleEx(handle,FileBasicInfo,&mut basic as *mut _ as *mut _,std::mem::size_of::<FILE_BASIC_INFO>() as u32)};
     unsafe { windows_sys::Win32::Foundation::CloseHandle(handle) };
-    if ok == 0 { return Err(std::io::Error::last_os_error()); }
+    if ok == 0 || basic_ok == 0 { return Err(std::io::Error::last_os_error()); }
     let ticks = |time: FILETIME| ((time.dwHighDateTime as i64) << 32 | time.dwLowDateTime as i64) as i128;
     Ok(Stamp {
         id: FileId(information.dwVolumeSerialNumber as u64, (information.nFileIndexHigh as u64) << 32 | information.nFileIndexLow as u64),
         size: ((information.nFileSizeHigh as u64) << 32) | information.nFileSizeLow as u64,
         // A tick is 100 ns since 1601, which is 11_644_473_600 s before 1970.
         modified: (ticks(information.ftLastWriteTime) - 116_444_736_000_000_000) * 100,
-        changed: (ticks(information.ftCreationTime) - 116_444_736_000_000_000) * 100,
+        changed: (basic.ChangeTime as i128 - 116_444_736_000_000_000) * 100,
     })
 }
 
@@ -89,7 +91,7 @@ fn stamp_of(path: &Path, _metadata: &fs::Metadata) -> std::io::Result<Stamp> {
     let mut stat: libc::stat = unsafe { std::mem::zeroed() };
     // `lstat` so that a link is stamped as the link itself.
     if unsafe { libc::lstat(name.as_ptr(), &mut stat) } != 0 { return Err(std::io::Error::last_os_error()); }
-    let seconds = |seconds: impl Into<i128>, nanos: impl Into<i128>| -> i128 { seconds.into() * 1_000_000_000 + nanos.into() };
+    let seconds = |seconds: i64, nanos: i64| -> i128 { seconds as i128 * 1_000_000_000 + nanos as i128 };
     #[cfg(target_os = "linux")]
     let (modified, changed) = (seconds(stat.st_mtime as i64, stat.st_mtime_nsec as i64), seconds(stat.st_ctime as i64, stat.st_ctime_nsec as i64));
     #[cfg(not(target_os = "linux"))]

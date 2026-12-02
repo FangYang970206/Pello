@@ -116,7 +116,7 @@ enum Source {
     Remote { data: PathBuf, host: Value, root: String },
 }
 
-struct Project { token: String, source: Source, drafts: HashMap<String, Draft>, language: String }
+struct Project { project_id: String, token: String, source: Source, drafts: HashMap<String, Draft>, language: String }
 
 struct Diagrams {
     generation: AtomicU64,
@@ -148,34 +148,46 @@ impl Service {
 
     pub fn url(&self, project_id: &str, root: &Path, rel: &str, draft: Option<&str>, language: &str) -> Result<String, String> {
         let relative = normalize_rel(rel, language)?;
-        let _ = read_asset(root, &relative, language)?;
+        self.url_asset(project_id,root,rel,draft,None,language)
+    }
+
+    pub fn url_asset(&self, project_id: &str, root: &Path, rel: &str, draft: Option<&str>, asset: Option<&str>, language: &str) -> Result<String,String> {
+        let relative = normalize_rel(rel, language)?;
+        let identity=crate::asset_snapshots::local(root);
+        let bytes=match crate::asset_snapshots::take(&identity,&relative,asset,true) {Some(bytes)=>bytes,None=>read_asset(root,&relative,language)?};
         if let Some(draft) = draft {
             if !is_html(&relative) || draft.len() > DRAFT_LIMIT { return Err(translate(language, "预览草稿必须为 10 MB 以内的 HTML", &[] as &[String])); }
         }
-        self.publish(project_id, &format!("{project_id}:{}", root.display()), Source::Local(root.to_path_buf()), &relative, draft, language)
+        self.publish(project_id, &format!("{project_id}:{}", root.display()), Source::Local(root.to_path_buf()), &relative, draft, bytes, language)
     }
 
     /// Remote HTML and assets are read over SSH into the same loopback server. The draft stays in memory.
     pub fn url_remote(&self, project_id: &str, data: &Path, host: &Value, root: &str, rel: &str, draft: Option<&str>, language: &str) -> Result<String, String> {
         let relative = normalize_rel(rel, language)?;
-        let _ = read_remote_asset(data, host, root, &relative, language)?;
+        self.url_remote_asset(project_id,data,host,root,rel,draft,None,language)
+    }
+
+    pub fn url_remote_asset(&self, project_id: &str, data: &Path, host: &Value, root: &str, rel: &str, draft: Option<&str>, asset: Option<&str>, language: &str) -> Result<String,String> {
+        let relative = normalize_rel(rel, language)?;
+        let identity=crate::asset_snapshots::remote(host,root);
+        let bytes=match crate::asset_snapshots::take(&identity,&relative,asset,true) {Some(bytes)=>bytes,None=>read_remote_asset(data,host,root,&relative,language)?};
         if let Some(draft) = draft {
             if !is_html(&relative) || draft.len() > DRAFT_LIMIT { return Err(translate(language, "预览草稿必须为 10 MB 以内的 HTML", &[] as &[String])); }
         }
         let source = Source::Remote { data: data.to_path_buf(), host: host.clone(), root: root.to_string() };
         let identity = format!("{project_id}:{}:{root}", host["id"].as_str().unwrap_or(""));
-        self.publish(project_id, &identity, source, &relative, draft, language)
+        self.publish(project_id, &identity, source, &relative, draft, bytes, language)
     }
 
-    fn publish(&self, _project_id: &str, identity: &str, source: Source, relative: &str, draft: Option<&str>, language: &str) -> Result<String, String> {
+    fn publish(&self, project_id: &str, identity: &str, source: Source, relative: &str, draft: Option<&str>, bytes: Vec<u8>, language: &str) -> Result<String, String> {
         let port = self.ensure(language)?;
         let mut projects = self.inner.projects.lock().expect("preview");
-        let entry = projects.entry(identity.to_string()).or_insert_with(|| Project { token: random_id(), source: source.clone(), drafts: HashMap::new(), language: language.to_string() });
+        let entry = projects.entry(identity.to_string()).or_insert_with(|| Project { project_id: project_id.to_string(), token: random_id(), source: source.clone(), drafts: HashMap::new(), language: language.to_string() });
         entry.language = language.to_string();
         entry.source = source;
-        let mut query = String::new();
+        let mut query = format!("?asset={}",crate::asset_snapshots::stage(&source_identity(&entry.source),relative,bytes));
         if let Some(draft) = draft {
-            let token = random_id();
+            let token = entry.drafts.get(relative).filter(|entry|entry.text==draft).map(|entry|entry.token.clone()).unwrap_or_else(random_id);
             entry.drafts.insert(relative.to_string(), Draft { token: token.clone(), text: draft.to_string() });
             query = format!("?draft={token}");
         }
@@ -369,11 +381,16 @@ fn respond(mut stream: TcpStream, inner: &Inner) {
         let _ = write_response(&mut stream, 404, "text/plain; charset=utf-8", "missing".as_bytes(), &[], false);
         return;
     };
+    if project.project_id.starts_with("terminal:") && crate::terminal_context::target(&project.project_id).is_none() {
+        let _ = write_response(&mut stream, 404, "text/plain; charset=utf-8", b"closed SSH session", &[], false);
+        return;
+    }
     let language = project.language.clone();
     let source = project.source.clone();
     let draft = query_value(query, "draft").and_then(|token| project.drafts.get(&relative).filter(|draft| draft.token == token).map(|draft| draft.text.clone()));
     drop(projects);
-    let bytes = if let Some(draft) = draft { draft.into_bytes() } else {
+    let asset=crate::asset_snapshots::take(&source_identity(&source),&relative,query_value(query,"asset").as_deref(),method!="HEAD");
+    let bytes = if let Some(draft) = draft { draft.into_bytes() } else if let Some(bytes) = asset { bytes } else {
         match read_source(&source, &relative, &language) {
             Ok(bytes) => bytes,
             Err(_) => {
@@ -436,6 +453,10 @@ fn query_value(query: &str, key: &str) -> Option<String> {
         let (name, value) = pair.split_once('=')?;
         if name == key { Some(decode_component(value)) } else { None }
     })
+}
+
+fn source_identity(source:&Source)->String {
+    match source {Source::Local(root)=>crate::asset_snapshots::local(root),Source::Remote {host,root,..}=>crate::asset_snapshots::remote(host,root)}
 }
 
 fn read_source(source: &Source, relative: &str, language: &str) -> Result<Vec<u8>, String> {

@@ -160,6 +160,9 @@ pub fn read_local_stamped(root: &Path, rel: &str, known: Option<&str>, language:
         Some((_, Some(after))) if after == before => {
             let mut file = decode_file_limited(&relative, &bytes);
             file["fileStamp"] = json!(stamp);
+            if crate::asset_snapshots::media(&relative) {
+                file["assetToken"] = json!(crate::asset_snapshots::stage(&crate::asset_snapshots::local(root), &relative, bytes));
+            }
             Ok(Some(file))
         }
         _ => Err(translate(language, "读取版本期间文件已更改", &[] as &[String])),

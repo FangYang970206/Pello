@@ -8,6 +8,9 @@ use serde_json::Value;
 use std::sync::Arc;
 use tauri::{Emitter, Manager, State, WebviewWindow};
 
+#[derive(Default)]
+struct PopupSelection(std::sync::Mutex<Option<std::sync::mpsc::Sender<String>>>);
+
 #[tauri::command]
 async fn awb(window: WebviewWindow, state: State<'_, Arc<Workbench>>, channel: String, args: Vec<Value>) -> Result<Value, String> {
     match channel.as_str() {
@@ -26,7 +29,7 @@ async fn awb(window: WebviewWindow, state: State<'_, Arc<Workbench>>, channel: S
         "win:close" => {
             // Return before the processes exit so a create that arrives during
             // cleanup is rejected, matching Electron's closing window.
-            if state.begin_shutdown() {
+            if state.confirm_close() && state.begin_shutdown() {
                 let workbench = Arc::clone(&state);
                 let app = window.app_handle().clone();
                 std::thread::spawn(move || {
@@ -70,18 +73,31 @@ async fn awb(window: WebviewWindow, state: State<'_, Arc<Workbench>>, channel: S
             }
             Ok(Value::Null)
         }
+        "app:update-install" => {
+            let workbench = Arc::clone(&state);
+            let installed = tauri::async_runtime::spawn_blocking(move || workbench.install_downloaded_update()).await.map_err(|error|error.to_string())??;
+            if installed {window.app_handle().exit(0);}
+            Ok(serde_json::json!(installed))
+        }
         "preview:menu" => {
             let template = off_runtime(Arc::clone(state.inner()), "menu:preview", Vec::new()).await?;
             popup_menu(&window, &template)
         }
-        "workspace:menu" | "file:menu" | "tree:menu" => {
+        "workspace:menu" | "file:menu" | "tree:menu" | "sidebar:menu" | "terminal-library:menu" => {
             let template_channel = match channel.as_str() {
                 "file:menu" => "menu:file",
                 "tree:menu" => "menu:tree",
-                _ => "workspace:menu",
+                _ => channel.as_str(),
+            };
+            let point = match channel.as_str() {
+                "tree:menu" => args.get(3).cloned(),
+                "file:menu" | "workspace:menu" => args.get(1).cloned(),
+                "sidebar:menu" => Some(serde_json::json!({"x": args.get(2), "y": args.get(3)})),
+                "terminal-library:menu" => Some(serde_json::json!({"x": args.get(1), "y": args.get(2)})),
+                _ => None,
             };
             let template = off_runtime(Arc::clone(state.inner()), template_channel, args).await?;
-            popup_menu(&window, &template)
+            popup_menu_at(&window, &template, point.as_ref())
         }
         _ => off_runtime(Arc::clone(state.inner()), &channel, args).await,
     }
@@ -154,16 +170,18 @@ fn append_menu_items<R: tauri::Runtime>(app: &tauri::AppHandle<R>, menu: &impl T
 }
 
 fn popup_menu(window: &WebviewWindow, template: &Value) -> Result<Value, String> {
+    popup_menu_at(window, template, None)
+}
+
+fn popup_menu_at(window: &WebviewWindow, template: &Value, point: Option<&Value>) -> Result<Value, String> {
     use tauri::menu::{ContextMenu, Menu};
-    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-    window.on_menu_event(move |_window, event| {
-        let _ = sender.send(event.id.0.clone());
-    });
+    let (sender, receiver) = std::sync::mpsc::channel();
     let app = window.app_handle();
     let menu = Menu::new(app).map_err(|error| error.to_string())?;
     append_menu_items(app, &menu, template)?;
     if let Ok(path) = std::env::var("AWB_MENU_FILE") {
         let _ = std::fs::write(format!("{path}.json"), template.to_string());
+        let _ = std::fs::write(format!("{path}.point.json"), point.unwrap_or(&Value::Null).to_string());
         let choice = std::fs::read_to_string(&path).unwrap_or_default();
         let choice = choice.trim().to_string();
         let _ = std::fs::write(&path, "");
@@ -174,7 +192,22 @@ fn popup_menu(window: &WebviewWindow, template: &Value) -> Result<Value, String>
         if choice.is_empty() { return Ok(Value::Null) }
         return Ok(if menu_choice_enabled(template, &choice) { chosen(window, template, &choice) } else { Value::Null });
     }
-    if menu.popup(window.as_ref().window()).is_err() {
+    let position = point.and_then(|point| Some((point["x"].as_f64()?, point["y"].as_f64()?)))
+        .filter(|(x, y)| x.is_finite() && y.is_finite())
+        .map(|(x, y)| {
+            let scale = window.scale_factor().unwrap_or(1.0);
+            let size = window.inner_size().ok();
+            let width = size.map(|size| size.width as f64 / scale).unwrap_or(1440.0);
+            let height = size.map(|size| size.height as f64 / scale).unwrap_or(900.0);
+            tauri::Position::Logical(tauri::LogicalPosition::new(x.round().clamp(0.0, (width - 1.0).max(0.0)), y.round().clamp(0.0, (height - 1.0).max(0.0))))
+        });
+    *app.state::<PopupSelection>().0.lock().expect("popup selection") = Some(sender);
+    let result = match position {
+        Some(position) => menu.popup_at(window.as_ref().window(), position),
+        None => menu.popup(window.as_ref().window()),
+    };
+    app.state::<PopupSelection>().0.lock().expect("popup selection").take();
+    if result.is_err() {
         return Ok(Value::Null);
     }
     match receiver.try_recv() {
@@ -197,7 +230,7 @@ fn chosen(window: &WebviewWindow, template: &Value, id: &str) -> Value {
 /// the menu too.
 fn menu_edit(template: &Value, id: &str) -> String {
     template.as_array().and_then(|items| items.iter().find_map(|item| {
-        if item["items"].is_array() { return Some(menu_edit(&item["items"], id)) }
+        if item["items"].is_array() { let found = menu_edit(&item["items"], id); return (!found.is_empty()).then_some(found) }
         (item["id"].as_str() == Some(id)).then(|| item["edit"].as_str().unwrap_or("").to_string())
     })).unwrap_or_default()
 }
@@ -223,6 +256,10 @@ fn install_app_menu(app: &tauri::App) -> Result<(), String> {
 
 pub fn run() {
     tauri::Builder::default()
+        .manage(PopupSelection::default())
+        .on_menu_event(|app, event| {
+            if let Some(sender) = app.state::<PopupSelection>().0.lock().expect("popup selection").as_ref() { let _ = sender.send(event.id.0.clone()); }
+        })
         .setup(|app| {
             let debug_dir = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
             let installation = if cfg!(debug_assertions) {
@@ -265,6 +302,17 @@ pub fn run() {
             app.manage(workbench);
             install_app_menu(app).map_err(|error| -> Box<dyn std::error::Error> { Box::new(std::io::Error::other(error)) })?;
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if window.label() != "main" {return}
+            if let tauri::WindowEvent::CloseRequested {api, ..} = event {
+                api.prevent_close();
+                let app = window.app_handle().clone();
+                let workbench = app.state::<Arc<Workbench>>().inner().clone();
+                std::thread::spawn(move || {
+                    if workbench.confirm_close() && workbench.begin_shutdown() {workbench.shutdown_sessions();app.exit(0);}
+                });
+            }
         })
         .invoke_handler(tauri::generate_handler![awb, diagram::diagram_result])
         .run(tauri::generate_context!())

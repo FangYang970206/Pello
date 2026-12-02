@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { launchWorkbench } from './fixtures/launch-workbench.mjs'
+import { _electron as electron } from 'playwright'
 
 const root = path.resolve('.')
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pello-diff-editor-'))
@@ -16,39 +16,38 @@ const after = before.replace('line 2 ', 'changed 2 ').replace('line 140 ', 'chan
 fs.writeFileSync(path.join(project, 'fixture.txt'), before)
 fs.writeFileSync(path.join(project, 'deleted.txt'), 'deleted original\n')
 git('add', '.')
-git('-c', 'commit.gpgsign=false', '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture')
+git('-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture')
 fs.writeFileSync(path.join(project, 'fixture.txt'), after)
 fs.unlinkSync(path.join(project, 'deleted.txt'))
+fs.writeFileSync(path.join(project, 'untracked.txt'), 'untracked contents\n')
 fs.writeFileSync(path.join(data, 'workbench.json'), JSON.stringify({
   settings: { layout: 'balanced', restore: false, theme: 'dark' },
   projects: [{ id: 'p', name: 'Diff fixture', path: project, host: 'local', agent: 'shell' }]
 }))
 const env = { ...process.env, AWB_USER_DATA: data }
 delete env.ELECTRON_RUN_AS_NODE
-const dpiArg = process.argv.find((arg) => arg.startsWith('--dpi='))?.slice(6)
-const app = await launchWorkbench({ args: [root], cwd: root, env, scale: dpiArg ? Number(dpiArg) : null })
+const dpi = Number(process.env.AWB_TEST_DPI || 1)
+const app = await electron.launch({ args: [root, `--force-device-scale-factor=${dpi}`], cwd: root, env })
 try {
   const page = await app.firstWindow()
   page.setDefaultTimeout(15000)
-  // WebView2's mouse hit-testing drifts from CSS geometry in a window whose
-  // page scale differs from the desktop's; a resize round-trip settles the
-  // view before pointer-driven assertions run.
-  await app.resize(1280, 800)
-  await app.resize(1440, 900)
+  await page.locator('[data-a=diff][data-id="untracked.txt"]').click()
+  await page.locator('.diff-actions [data-a=discard]').waitFor()
+  assert.equal(await page.locator('.diff-actions [data-a=discard]').getAttribute('aria-label'), '还原更改', 'An untracked diff uses the same Revert action as a tracked diff')
+  const revertIcon = await page.locator('.diff-actions [data-a=discard] svg path').getAttribute('d')
   await page.locator('[data-a=diff][data-id="fixture.txt"]').click()
   await page.locator('[data-a=dmode][data-id=split]').click()
+  assert.equal(await page.locator('.diff-actions [data-a=discard] svg path').getAttribute('d'), revertIcon)
+  assert.equal(await page.locator('.diff-actions button').count(), 4)
+  assert.ok((await page.locator('.diff-actions button').evaluateAll((nodes) => nodes.map((node) => ({
+    icon: !!node.querySelector('svg'), text: node.textContent.trim(), label: node.getAttribute('aria-label'), title: node.getAttribute('title')
+  })))).every((item) => item.icon && !item.text && item.label && item.title), 'Diff actions must use named, tooltip-equipped icons')
+  await page.locator('.diff-actions [data-a=discard]').click()
+  await page.locator('[data-a=confirm]').waitFor()
+  await page.keyboard.press('Escape')
+  assert.equal(fs.readFileSync(path.join(project, 'fixture.txt'), 'utf8'), after, 'Canceling the discard icon must keep file contents')
   assert.equal(await page.locator('.diff-split .cm-content[contenteditable=true]').count(), 2, 'both diff panes must be editable')
   const contents = page.locator('.diff-split .cm-content')
-  // A save is finished in the workbench, not by the click: the file is read
-  // once it holds what was saved, and a file that never does is reported.
-  const savedIs = async (name, text, message) => {
-    const file = path.join(project, name)
-    for (let waited = 0; waited < 10000; waited += 20) {
-      if (fs.existsSync(file) && fs.readFileSync(file, 'utf8') === text) return
-      await new Promise((resolve) => setTimeout(resolve, 20))
-    }
-    assert.equal(fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '<missing>', text, message)
-  }
   const checkChangedLineStyle = async () => {
     await page.waitForFunction(() => document.querySelectorAll('.diff-split .cm-changedText').length >= 2)
     const styles = await page.locator('.diff-split .cm-changedText').evaluateAll((nodes) => nodes.map((node) => {
@@ -82,17 +81,10 @@ try {
   await page.keyboard.press('ArrowLeft')
   assert.ok(await page.locator('.cm-merge-a').evaluate((node) => node.clientWidth) < originalWidth)
   const box = await divider.boundingBox()
-  // WebView2 can keep a stale mouse hit-test right after the divider takes
-  // keyboard focus: the first press lands beside it. Drag again when the
-  // ratio did not move, instead of taking the miss for a product failure.
-  for (let attempt = 0; attempt < 2; attempt++) {
-    await page.mouse.move(box.x + box.width / 2, box.y + 30)
-    await page.mouse.down()
-    await page.mouse.move(box.x + 70, box.y + 30)
-    await page.mouse.up()
-    await page.waitForTimeout(150)
-    if (await page.locator('.cm-merge-a').evaluate((node) => node.clientWidth) > originalWidth) break
-  }
+  await page.mouse.move(box.x + box.width / 2, box.y + 30)
+  await page.mouse.down()
+  await page.mouse.move(box.x + 70, box.y + 30)
+  await page.mouse.up()
   assert.ok(await page.locator('.cm-merge-a').evaluate((node) => node.clientWidth) > originalWidth)
   for (const side of [0, 1]) {
     await scrollers.nth(side).evaluate((node) => { node.scrollLeft = 100000 })
@@ -101,8 +93,9 @@ try {
     assert.ok(offsets[0] > 0 && Math.abs(offsets[0] - offsets[1]) < 2, `unequal panes must share horizontal range: ${offsets}`)
   }
   await contents.nth(1).fill('edited right\n')
-  await page.getByRole('button', { name: '保存文件', exact: true }).click()
-  await savedIs('fixture.txt', 'edited right\n', 'the working tree pane saves its edit')
+  await page.keyboard.press('Control+s')
+  await page.waitForFunction(() => !document.querySelector('.dot.unsaved'))
+  assert.equal(fs.readFileSync(path.join(project, 'fixture.txt'), 'utf8'), 'edited right\n')
   await contents.nth(0).fill('editable baseline\n')
   await page.evaluate(() => { window.__diffFontNodes = [...document.querySelectorAll('.diff-split .cm-content')] })
   for (const size of [10, 18, 24, 13]) {
@@ -126,8 +119,12 @@ try {
   assert.equal(git('show', 'HEAD:fixture.txt').toString(), before, 'editing baseline must not rewrite Git HEAD')
   await page.getByRole('button', { name: '还原此处更改', exact: true }).first().click()
   await page.waitForFunction(() => document.querySelector('.cm-merge-b .cm-content')?.textContent.includes('editable baseline'))
-  await page.getByRole('button', { name: '保存文件', exact: true }).click()
-  await savedIs('fixture.txt', 'editable baseline\n', 'a revert from the baseline pane saves to the working tree')
+  await page.locator('[data-a=dmode][data-id=unified]').click()
+  await page.locator('.diff-unified').focus()
+  await page.keyboard.press('Control+s')
+  await page.waitForFunction(() => !document.querySelector('.dot.unsaved'))
+  assert.equal(fs.readFileSync(path.join(project, 'fixture.txt'), 'utf8'), 'editable baseline\n')
+  await page.locator('[data-a=dmode][data-id=split]').click()
   // An external modification must be rejected by the usual version guard.
   await contents.nth(1).fill('unsaved conflict\n')
   // Git status can briefly hold a Windows file handle; wait for the external
@@ -155,26 +152,58 @@ try {
   await page.getByRole('button', { name: '保存文件', exact: true }).click()
   await page.waitForFunction(() => !document.querySelector('.dot.unsaved'))
   assert.equal(fs.readFileSync(path.join(project, 'deleted.txt'), 'utf8'), 'deleted original\n', 'hunk revert must recreate a deleted file')
+  await page.locator('[data-a=diff][data-id="untracked.txt"]').click()
+  await page.getByRole('button', { name: '还原更改', exact: true }).click()
+  await page.locator('[data-a=confirm]').waitFor()
+  assert.match(await page.locator('#modal').textContent(), /新文件将被移除/)
+  await page.keyboard.press('Escape')
+  assert.equal(fs.readFileSync(path.join(project, 'untracked.txt'), 'utf8'), 'untracked contents\n', 'Reverting an untracked file requires confirmation')
   await page.locator('[data-a=diff][data-id="fixture.txt"]').click()
-  for (const theme of ['dark', 'light']) for (const [width, height] of [[1024, 680], [1440, 900]]) {
+  for (const theme of ['dark', 'light']) for (const [width, height] of [[1024, 680], [1440, 900]]) for (const size of [12, 16]) {
     await page.locator('[data-a=settings]').click()
     await page.locator('[data-a=sec][data-id=look]').click()
     await page.locator(`[data-a=theme][data-id=${theme}]`).click()
+    await page.locator('[aria-label="界面字号"],[aria-label="Interface font size"]').selectOption(String(size))
+    await page.locator('[data-a=sec][data-id=general]').click()
+    await page.locator('[aria-label="应用语言"],[aria-label="Application language"]').selectOption(width === 1024 ? 'en' : 'zh-CN')
     await page.locator('[data-a=back]').click()
-    if (app.shell === 'tauri') await page.setViewportSize({ width, height })
-    else await app.browserWindow(page).then((win) => win.evaluate((win, size) => win.setSize(...size), [width, height]))
+    await page.evaluate(([width, height]) => window.awb.winResize(width, height), [width, height])
     await page.waitForTimeout(150)
     await checkChangedLineStyle()
+    const assertToolbar = async (compact) => {
+      const geometry = await page.locator('.pane').filter({ has: page.locator('.diffbar') }).evaluate((pane) => {
+        const box = pane.getBoundingClientRect(), bar = pane.querySelector('.diffbar').getBoundingClientRect()
+        return { width: box.width, height: box.height, barHeight: bar.height,
+          controls: [...pane.querySelectorAll('.diff-actions button')].map((node) => { const b = node.getBoundingClientRect(); return { left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height } }),
+          left: box.left, right: box.right, top: bar.top, bottom: bar.bottom }
+      })
+      assert.ok(geometry.controls.every((b) => b.width >= 28 && b.height >= 28 && b.left >= geometry.left && b.right <= geometry.right + 1 && b.top >= geometry.top && b.bottom <= geometry.bottom), JSON.stringify(geometry))
+      assert.ok(geometry.height - geometry.barHeight > 300, 'Diff text must retain visible reading space')
+      if (compact) assert.ok(geometry.width <= 321, `Exercise a real narrow container: ${JSON.stringify(geometry)}`)
+      await page.locator('[data-a=dmode][data-id=unified]').focus()
+      await page.keyboard.press('Space')
+      await page.locator('[data-a=dmode][data-id=split]').focus()
+      await page.keyboard.press('Space')
+      assert.equal(await page.locator('[data-a=dmode][data-id=split]').getAttribute('aria-checked'), 'true')
+    }
+    await assertToolbar(false)
     fs.mkdirSync(path.join(root, 'output/playwright/diff-editor'), { recursive: true })
-    await page.screenshot({ path: path.join(root, `output/playwright/diff-editor/${theme}-${width}.png`) })
+    await page.screenshot({ path: path.join(root, `output/playwright/diff-editor/${dpi}-${theme}-${width}-${size}.png`) })
+    if (width === 1024) {
+      for (let step = 0; step < 20; step++) await page.locator('.right-resize').press('ArrowLeft')
+      await assertToolbar(true)
+      await page.screenshot({ path: path.join(root, `output/playwright/diff-editor/${dpi}-${theme}-narrow-${size}.png`) })
+      for (let step = 0; step < 20; step++) await page.locator('.right-resize').press('ArrowRight')
+    }
   }
-  console.log(`PASS editable diff, live terminal font size (10/13/18/24px), independent source size, editor/draft/undo preservation, synchronized axes, resizing, hunk revert, guarded save (${data})`)
+  assert.ok(Math.abs(await page.evaluate(() => devicePixelRatio) - dpi) < .01)
+  console.log(`PASS ${dpi}x DPI: named action icons, Ctrl+S, discard cancellation, themes, windows, narrow containers, UI 12/16, Chinese/English, editable diff, font/draft/undo preservation, synchronized axes, resizing, hunk revert and guarded save (${data})`)
 } catch (error) {
   const page = await app.firstWindow()
   console.error(await page.evaluate(() => ({ scroll: [...document.querySelectorAll('.cm-scroller')].map(n => ({ width:n.clientWidth, total:n.scrollWidth, left:n.scrollLeft, content:n.querySelector('.cm-content')?.getBoundingClientRect().width, min:n.querySelector('.cm-content')?.style.minWidth, gutters:n.querySelector('.cm-gutters')?.getBoundingClientRect().width })), errors: [...document.querySelectorAll('.file-error')].map((node) => node.textContent), editors: [...document.querySelectorAll('.cm-content')].map((node) => node.textContent?.slice(0, 100)), tabs: [...document.querySelectorAll('.tabs .tab')].map((node) => node.textContent) })))
   throw error
 } finally {
   // Exercise normal cleanup even if a failed assertion leaves a dirty draft.
-  if (app.shell !== 'tauri') await app.evaluate(({ dialog }) => { dialog.showMessageBoxSync = () => 1 })
+  await app.evaluate(({ dialog }) => { dialog.showMessageBoxSync = () => 1 })
   await app.close()
 }

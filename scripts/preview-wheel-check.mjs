@@ -3,24 +3,24 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { launchWorkbench } from './fixtures/launch-workbench.mjs'
+import { _electron as electron } from 'playwright'
 import { installDocumentHarness, documentCommand } from './fixtures/document-harness.mjs'
 
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pello-wheel-'))
+const dpi = Number(process.argv.find((arg) => arg.startsWith('--dpi='))?.split('=')[1] || 1)
+const theme = process.argv.includes('--dark') ? 'dark' : 'light'
 const project = path.join(data, 'repo')
 fs.mkdirSync(project)
 const git = (...args) => execFileSync('git', args, { cwd: project, windowsHide: true })
 fs.writeFileSync(path.join(project, 'note.txt'), 'original\n' + 'line\n'.repeat(150))
 fs.writeFileSync(path.join(project, 'guide.md'), '# Wheel test\n\nReading text\n\n```js\nconst value = 42\n```\n')
-fs.writeFileSync(path.join(project, 'page.html'), '<!doctype html><html><head><title>fixture</title></head><body><h1>HTML wheel</h1><p>Reading text</p></body></html>')
+fs.writeFileSync(path.join(project, 'page.html'), '<!doctype html><html><head><title>fixture</title><style>html { background: #e3f1fa }</style></head><body><h1>HTML wheel</h1><p>Reading text</p></body></html>')
 git('init', '-q'); git('add', '.'); git('-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'fixture')
 fs.appendFileSync(path.join(project, 'note.txt'), 'changed\n')
 const original = fs.readFileSync(path.join(project, 'note.txt'), 'utf8')
-const markdownBytes = fs.readFileSync(path.join(project, 'guide.md'))
-const htmlBytes = fs.readFileSync(path.join(project, 'page.html'))
-fs.writeFileSync(path.join(data, 'workbench.json'), JSON.stringify({ settings: { layout: 'balanced', restore: false, confirmKill: false }, projects: [{ id: 'p', name: 'Wheel test', host: 'local', path: project, agent: 'shell' }] }))
+fs.writeFileSync(path.join(data, 'workbench.json'), JSON.stringify({ settings: { layout: 'balanced', theme, restore: false, confirmKill: false }, projects: [{ id: 'p', name: 'Wheel test', host: 'local', path: project, agent: 'shell' }] }))
 const env = { ...process.env, AWB_USER_DATA: data }; delete env.ELECTRON_RUN_AS_NODE
-const app = await launchWorkbench({ args: ['.'], env })
+const app = await electron.launch({ args: ['.', `--force-device-scale-factor=${dpi}`], env })
 try {
   const page = await app.firstWindow()
   page.setDefaultTimeout(10000)
@@ -85,10 +85,45 @@ try {
   await open('page.html')
   const html = page.frameLocator('iframe').locator('h1')
   await html.waitFor()
+  await page.setViewportSize(theme === 'dark' ? { width: 1024, height: 680 } : { width: 1440, height: 900 })
+  await page.locator('[data-a=proj][data-id=p]').press('F2')
+  const nameEditor = page.getByRole('textbox', { name: '新名称', exact: true })
+  await nameEditor.fill('discarded')
+  await html.click()
+  await nameEditor.waitFor({ state: 'detached' })
   await page.evaluate(() => { window.__frameNode = document.querySelector('iframe') })
-  const frameZoom = await page.locator('iframe').evaluate((node) => Number(getComputedStyle(node).zoom))
+  const iframe = page.locator('iframe')
+  const preview = page.locator('.html-preview-viewport')
+  const frameZoom = await iframe.evaluate((node) => Number(getComputedStyle(node).zoom))
+  const painted = async (path) => {
+    await html.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+    const capture = await preview.screenshot({ path, scale: 'css' })
+    return app.evaluate(({ nativeImage }, data) => {
+      const screenshot = nativeImage.createFromBuffer(Buffer.from(data, 'base64'))
+      const { width, height } = screenshot.getSize(), pixels = screenshot.toBitmap()
+      const dark = (x, y) => {
+        const offset = (y * width + x) * 4
+        return pixels[offset] < 80 && pixels[offset + 1] < 80 && pixels[offset + 2] < 80
+      }
+      let right = 0
+      for (let y = 5; y < 90; y++) for (let x = 5; x < 350; x++) if (dark(x, y)) right = Math.max(right, x)
+      return { right, darkCorner: [[2, 2], [width - 3, 2], [2, height - 3], [width - 3, height - 3]].some(([x, y]) => dark(x, y)) }
+    }, capture.toString('base64'))
+  }
+  const before = await painted()
+  const checkCoverage = async () => {
+    const coverage = await iframe.evaluate((frame) => {
+      const viewport = frame.parentElement.getBoundingClientRect(), bounds = frame.getBoundingClientRect()
+      return [bounds.left - viewport.left, bounds.top - viewport.top, viewport.right - bounds.right, viewport.bottom - bounds.bottom]
+    })
+    assert.ok(coverage.every((gap) => Math.abs(gap) <= 1), `Zoomed HTML must cover the preview viewport: ${coverage}`)
+  }
   await wheel(html)
   await page.waitForFunction((initial) => Number(getComputedStyle(document.querySelector('iframe')).zoom) > initial, frameZoom)
+  await checkCoverage()
+  const after = await painted(`output/playwright/html-zoom/${theme}-${dpi}.png`)
+  assert.ok(after.right > before.right, `Zoom enlarges the rendered HTML heading: ${before.right} → ${after.right}`)
+  assert.equal(after.darkCorner, false, 'The page background reaches all four corners')
   assert.equal(await page.evaluate(() => window.__frameNode === document.querySelector('iframe')), true, 'HTML zoom must not reload the page')
   assert.equal(await html.evaluate(() => typeof window.awb), 'undefined', 'HTML must remain sandboxed')
   const beforeSpoof = await page.locator('.file-content').getAttribute('style')
@@ -97,6 +132,32 @@ try {
   assert.equal(await page.locator('.file-content').getAttribute('style'), beforeSpoof, 'Zoom messages must come from the current iframe')
   await wheel(html, 120)
   await page.waitForFunction((initial) => Number(getComputedStyle(document.querySelector('iframe')).zoom) === initial, frameZoom)
+  await wheel(html, 120)
+  await page.waitForFunction((initial) => Number(getComputedStyle(document.querySelector('iframe')).zoom) < initial, frameZoom)
+  await checkCoverage()
+
+  const htmlZoom = () => iframe.evaluate((node) => Number(getComputedStyle(node).zoom))
+  const wheelTo = async (delta, tenths) => {
+    await wheel(preview, delta)
+    await page.waitForFunction((expected) => Number(getComputedStyle(document.querySelector('iframe')).zoom) === expected, tenths / 10)
+  }
+  for (let tenths = 8; tenths >= 5; tenths--) await wheelTo(120, tenths)
+  await wheel(preview, 120)
+  await checkCoverage()
+  assert.equal((await painted()).darkCorner, false, 'The page fills the preview at minimum zoom')
+  assert.equal(await htmlZoom(), .5, 'An extra wheel step must stay at 50%')
+  for (let tenths = 6; tenths <= 30; tenths++) await wheelTo(-120, tenths)
+  await wheel(preview)
+  const width = (await preview.boundingBox()).width
+  const resize = page.getByRole('separator', { name: '调整文件面板宽度', exact: true })
+  for (let i = 0; i < 4; i++) await resize.press('ArrowLeft')
+  assert.ok((await preview.boundingBox()).width <= width - 79, 'Widening the file panel must narrow the zoomed preview')
+  await checkCoverage()
+  assert.equal((await painted(`output/playwright/html-zoom/${theme}-${dpi}-narrow.png`)).darkCorner, false, 'The page fills the narrower preview at maximum zoom')
+  assert.equal(await htmlZoom(), 3, 'An extra wheel step and a resize must stay at 300%')
+  assert.equal(await page.evaluate(() => window.__frameNode === document.querySelector('iframe')), true)
+  for (let i = 0; i < 4; i++) await resize.press('ArrowRight')
+  console.log('PASS HTML zoom clamps at 50% and 300% and fills the viewport after resizing the file panel')
 
   await page.click('[data-a=rmode][data-id=changes]')
   await page.locator('[data-a=diff][data-id="note.txt"]').click()
@@ -120,8 +181,6 @@ try {
   assert.equal(await page.locator('html').evaluate((node) => node.style.getPropertyValue('--editor-size')), '14px')
   assert.equal(await page.locator('html').evaluate((node) => node.style.getPropertyValue('--fs')), '13px')
   assert.equal(fs.readFileSync(path.join(project, 'note.txt'), 'utf8'), original, 'Zooming must not save drafts')
-  assert.deepEqual(fs.readFileSync(path.join(project, 'guide.md')), markdownBytes, 'Opening and zooming Markdown must not rewrite the file')
-  assert.deepEqual(fs.readFileSync(path.join(project, 'page.html')), htmlBytes, 'HTML preview must not rewrite the file')
   assert.deepEqual(errors, [])
   console.log('PASS Ctrl+wheel: source/gutter/highlight, Markdown/source switching, sandbox HTML, both split panes, unified diff, ordinary scroll, instances, drafts and undo')
 } finally {

@@ -133,6 +133,11 @@ pub fn file_menu(language: &str, options: &Value) -> Value {
         role("pasteAndMatchStyle", "粘贴为纯文本", editable),
         role("selectAll", "全选", true),
     ];
+    if options["json"] == true {
+        template.push(json!({"type": "separator"}));
+        template.push(enabled("json-format", "格式化 JSON", editable));
+        template.push(enabled("json-compact", "压缩 JSON", editable));
+    }
     if options["markdown"].as_bool().unwrap_or(false) && options["visual"].as_bool().unwrap_or(false) && editable {
         template.push(json!({ "type": "separator" }));
         template.push(json!({ "id": "format", "label": said("格式"), "items": [
@@ -260,4 +265,34 @@ pub fn choose_open_paths(kind: &str, language: &str) -> Vec<String> {
 
 pub fn choose_open_path(kind: &str, language: &str) -> Value {
     choose_open_paths(kind, language).into_iter().next().map(|path| json!(path)).unwrap_or(Value::Null)
+}
+
+pub fn terminal_library_menu(language: &str, kind: &str) -> Value {
+    let item = |id: &str, text: &str| json!({"id": id, "label": translate(language, text, &[] as &[String])});
+    let mut items = match kind {
+        "text" => vec![item("rename", "重命名"), item("edit", "编辑常用文本")],
+        "root" | "category" => vec![item("add-category", "添加分类"), item("add-text", "添加常用文本")],
+        _ => return Value::Null,
+    };
+    if kind == "category" { items.push(json!({"type": "separator"})); items.push(item("rename", "重命名")); }
+    if kind != "root" { items.push(item("delete", "删除")); }
+    Value::Array(items)
+}
+
+pub fn sidebar_menu(language: &str, project: &Value, kind: &str) -> Value {
+    let item = |id: &str, text: &str| json!({"id": id, "label": translate(language, text, &[] as &[String])});
+    let items = match kind {
+        "project" => {
+            let mut items = Vec::new();
+            if project["host"] == "local" { items.push(item("reveal", "在资源管理器中打开")); }
+            items.extend([item("copy-full", "复制路径"), json!({"type": "separator"}),
+                item("pin", if project["pinned"] == true { "取消置顶" } else { "置顶项目" }),
+                item("rename", "重命名项目"), json!({"type": "separator"}), item("remove", "移除项目")]);
+            items
+        },
+        "session" => vec![item("rename", "重命名会话"), item("remove", "删除会话")],
+        "terminal" => vec![item("rename", "重命名终端"), item("remove", "删除终端")],
+        _ => return Value::Null,
+    };
+    Value::Array(items)
 }

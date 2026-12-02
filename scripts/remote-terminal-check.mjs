@@ -15,7 +15,7 @@ const quote = (value) => `'${value.replaceAll("'", "'\\''")}'`
 const failures = []
 const check = async (name, run) => {
   try { if (await run() !== false) console.log(`PASS ${name}`) }
-  catch (error) { failures.push(name); console.error(`FAIL ${name}: ${error.message}`) }
+  catch (error) { failures.push(name); console.error(`FAIL ${name}:`, error) }
 }
 
 await check('remote Bash loads user-installed commands before the first prompt', async () => {
@@ -58,6 +58,7 @@ let remoteSize = { cols: 80, rows: 24 }
 const unicode = '▀▄▌▐│─┌┐└┘ 中文 🐧'
 const stderrText = '错误边线 ┃ 🐧'
 let commandFailure = false
+let allowAuthentication = true
 async function writeBytes(output, text) {
   for (const byte of Buffer.from(text)) {
     if (output.destroyed) return
@@ -69,7 +70,7 @@ const server = new ssh2.Server({ hostKeys: [hostKey] }, (client) => {
   clients.add(client)
   client.on('error', () => {})
   client.once('close', () => clients.delete(client))
-  client.on('authentication', (context) => context.method === 'password' && context.password === 'fixture' ? context.accept() : context.reject())
+  client.on('authentication', (context) => allowAuthentication && context.method === 'password' && context.password === 'fixture' ? context.accept() : context.reject())
   client.on('ready', () => client.on('session', (accept) => {
     const session = accept()
     let tty = false
@@ -149,13 +150,46 @@ try {
       terminalStream.write('\x1b[?1049l')
     }
   })
+  await check('Enter reconnects the same SSH tab after a transport disconnect', async () => {
+    const original = terminalStream
+    await page.locator('.termhost:visible .xterm-helper-textarea').evaluate((node) => { window.__reconnectTextarea = node })
+    original.write('\r\nBEFORE_DISCONNECT\r\n')
+    await page.waitForFunction((id) => window.__awbBuffer(id).includes('BEFORE_DISCONNECT'), id)
+    for (const client of clients) client.end()
+    await page.waitForFunction((id) => window.__awbBuffer(id).includes('进程已退出'), id, { timeout: 4000 })
+    await page.locator('.termhost:visible .xterm-helper-textarea').press('Enter')
+    await page.waitForFunction((id) => window.__awbBuffer(id).split('REMOTE_READY').length >= 3, id, { timeout: 4000 })
+    assert.notEqual(terminalStream, original)
+    assert.equal(await page.locator('.tab.on [data-a=tab]').getAttribute('data-id'), id)
+    assert.equal(await page.locator('.termhost:visible .xterm-helper-textarea').evaluate((node) => node === window.__reconnectTextarea), true)
+    assert.ok(await page.evaluate((id) => window.__awbBuffer(id).includes('BEFORE_DISCONNECT'), id))
+  })
+  await check('a failed retry preserves the tab and its final alternate screen for a subsequent retry', async () => {
+    terminalStream.write('\x1b[?1049h\x1b[?2004h\x1b[2J\x1b[HALTERNATE_BEFORE_DISCONNECT')
+    await page.waitForFunction((id) => window.__awbGeometry(id)?.buffer === 'alternate' && window.__awbBuffer(id).includes('ALTERNATE_BEFORE_DISCONNECT'), id, { timeout: 4000 })
+    allowAuthentication = false
+    for (const client of clients) client.end()
+    await page.waitForFunction((id) => window.__awbBuffer(id).includes('按 Enter 重新连接'), id, { timeout: 4000 })
+    const textarea = page.locator('.termhost:visible .xterm-helper-textarea')
+    await textarea.press('Enter')
+    await page.waitForFunction((id) => window.__awbBuffer(id).includes('无法恢复会话'), id, { timeout: 5000 })
+    assert.equal(await page.locator('.tab.on [data-a=tab]').getAttribute('data-id'), id)
+    assert.ok(await page.evaluate((id) => ['ALTERNATE_BEFORE_DISCONNECT', 'BEFORE_DISCONNECT'].every((marker) => window.__awbBuffer(id).split('\n').includes(marker)), id))
+    allowAuthentication = true
+    await textarea.press('Enter')
+    await page.waitForFunction((id) => window.__awbBuffer(id).split('REMOTE_READY').length >= 4, id, { timeout: 4000 }).catch(async (error) => {
+      console.error(await page.evaluate((id) => window.__awbBuffer(id), id))
+      throw error
+    })
+    assert.ok(await page.evaluate((id) => window.__awbBuffer(id).includes('ALTERNATE_BEFORE_DISCONNECT'), id))
+  })
   await page.evaluate((id) => window.awb.ptyClose(id), id)
   const closed = app.waitForEvent('close')
   await page.getByRole('button', { name: '关闭窗口', exact: true }).click()
   await closed
 } finally {
   await app.close().catch(() => {})
-  for (const client of clients) client.destroy()
+  for (const client of clients) client.end()
   await new Promise((resolve) => server.close(resolve))
 }
 assert.deepEqual(failures, [], 'Remote terminal regressions failed')

@@ -103,6 +103,7 @@ async function addResize(app, page, scale) {
   // says nothing about it.
   const { inner, ratio } = await page.evaluate(() => ({ inner: innerWidth, ratio: devicePixelRatio }))
   const desktop = inner * ratio / 1440
+  app.scale = scale
   app.desktopScale = async () => desktop
   app.resize = async (width, height) => {
     const factor = scale / desktop
@@ -185,6 +186,9 @@ export async function launchWorkbench({ args = ['.'], env = process.env, cwd, sc
       })
     },
     async close() {
+      // This closes an isolated fixture after its assertions. Tests of the
+      // user's close confirmation invoke winClose themselves.
+      await page.evaluate(() => window.awb.setUnsavedChanges(false)).catch(() => {})
       try { await page.evaluate(() => window.awb.winClose()) } catch { /* The page can already be gone. */ }
       await new Promise((resolve) => {
         if (child.exitCode !== null || child.signalCode) { resolve(); return }
@@ -195,6 +199,7 @@ export async function launchWorkbench({ args = ['.'], env = process.env, cwd, sc
       fs.rmSync(menuFile, { force: true })
     },
   }
+  await addResize(app, page, scale)
   return app
 }
 
@@ -270,6 +275,9 @@ async function launchWebView2({ env, cwd, scale }) {
       })
     },
     async close() {
+      // This closes an isolated fixture after its assertions. Tests of the
+      // user's close confirmation invoke winClose themselves.
+      await page.evaluate(() => window.awb.setUnsavedChanges(false)).catch(() => {})
       try { await page.evaluate(() => window.awb.winClose()) } catch { /* The page can already be gone. */ }
       const deadline = Date.now() + 8000
       while (alive() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100))

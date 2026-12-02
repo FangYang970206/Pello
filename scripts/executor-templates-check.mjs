@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { launchWorkbench } from './fixtures/launch-workbench.mjs'
+import { _electron as electron } from 'playwright'
 
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pello-templates-'))
 const home = path.join(data, 'home')
@@ -17,18 +17,10 @@ const host = { id: 'fixture', name: 'Offline SSH fixture', addr: '127.0.0.1', us
 fs.writeFileSync(path.join(data, 'workbench.json'), JSON.stringify({ custom: [custom], hosts: [host], settings: { autoCheckUpdates: false } }))
 fs.writeFileSync(path.join(data, 'resource-targets.json'), JSON.stringify({ legacy: { mcpPath: path.join(data, 'old.json'), skillPath: path.join(data, 'old-skills'), format: 'codex' } }))
 const env = { ...process.env, AWB_USER_DATA: data, AWB_RESOURCE_HOME: home }; delete env.ELECTRON_RUN_AS_NODE
-// The native dialog has no handle on the Tauri build: the kernel reads the
-// choice from this file instead.
-const pickFile = path.join(data, 'pick.txt')
-if (process.env.AWB_SHELL === 'tauri') env.AWB_PICK_FILE = pickFile
-// Without an explicit DPI the page takes the desktop's own scale: a forced
-// factor below the desktop's leaves the window too few physical pixels for
-// the page sizes below, as `app.resize` refuses with the reason.
-const dpiArg = process.argv.find((arg) => arg.startsWith('--dpi='))?.slice(6)
-const dpi = dpiArg || '1'
+const dpi = process.argv.find((arg) => arg.startsWith('--dpi='))?.slice(6) || '1'
 const output = path.resolve('output/playwright/executor-templates', dpi)
 fs.mkdirSync(output, { recursive: true })
-const launch = () => launchWorkbench({ args: ['.'], env, scale: dpiArg ? Number(dpiArg) : null })
+const launch = () => electron.launch({ args: ['.', `--force-device-scale-factor=${dpi}`], env })
 let app
 try {
   app = await launch()
@@ -46,7 +38,7 @@ try {
 
   await page.click('[data-a=settings]')
   await page.click('[data-a=sec][data-id=agents]')
-  await app.resize(1440, 900)
+  await page.evaluate(() => window.awb.winResize(1440, 900))
   await page.waitForFunction(() => innerWidth === 1440)
   const themeControl = page.getByRole('button', { name: '切换深浅主题', exact: true })
   await themeControl.press('Enter')
@@ -75,12 +67,9 @@ try {
   let dialog = page.getByRole('dialog')
   await dialog.getByLabel('模板名称').fill('Team profile')
   const mcpPath = path.join(home, 'shared.jsonc'), skillPath = path.join(home, 'shared-skills')
-  if (app.shell === 'tauri') fs.writeFileSync(pickFile, skillPath)
-  else await app.evaluate(({ dialog }, source) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [source] }) }, skillPath)
+  await app.evaluate(({ dialog }, source) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [source] }) }, skillPath)
   await dialog.getByRole('button', { name: '浏览 Skill 目录', exact: true }).click()
-  // The native dialog answers through the stand-in file; the field takes the
-  // value only after that round trip has come back.
-  await dialog.getByLabel('Skill 目录', { exact: true }).waitForFunction((input, expected) => input.value === expected, skillPath)
+  assert.equal(await dialog.getByLabel('Skill 目录', { exact: true }).inputValue(), skillPath)
   await dialog.getByLabel('MCP 配置文件', { exact: true }).fill(mcpPath)
   await dialog.getByLabel('Skill 管理方式').selectOption('claude')
   await dialog.getByRole('button', { name: '添加变量' }).click()
@@ -133,11 +122,11 @@ try {
   console.log('PASS compatibility, path picker, scoped launch and test output redaction')
 
   for (const [language, theme, width, height, font] of [['en', 'dark', 1024, 680, 16], ['zh-CN', 'light', 1440, 900, 12]]) {
-    await page.evaluate(async ({ language, theme, font }) => {
+    await page.evaluate(async ({ language, theme, width, height, font }) => {
       const db = (await window.awb.getState()).db
       await window.awb.saveSettings({ ...db.settings, language, theme, uiFontSize: font })
-    }, { language, theme, font })
-    await app.resize(width, height)
+      await window.awb.winResize(width, height)
+    }, { language, theme, width, height, font })
     await page.reload()
     await page.click('[data-a=settings]'); await page.click('[data-a=sec][data-id=agents]')
     await page.evaluate(() => { document.querySelector('.scol').style.maxWidth = '380px' })

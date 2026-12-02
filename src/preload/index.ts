@@ -3,6 +3,7 @@ import type { PtyEvent } from '../shared/types'
 import type { WorkbenchApi } from '../shared/api'
 
 const api: WorkbenchApi = {
+  openHomepage: () => ipcRenderer.invoke('app:homepage'),
   appUpdateState: () => ipcRenderer.invoke('app:update-state'),
   checkAppUpdate: () => ipcRenderer.invoke('app:update-check'),
   downloadAppUpdate: () => ipcRenderer.invoke('app:update-download'),
@@ -13,6 +14,8 @@ const api: WorkbenchApi = {
     return () => { ipcRenderer.removeListener('app:update', listener) }
   },
   getState: () => ipcRenderer.invoke('db:get'),
+  updateTerminalLibrary: (change) => ipcRenderer.invoke('db:terminal-library', change),
+  terminalLibraryMenu: (kind, x, y) => ipcRenderer.invoke('terminal-library:menu', kind, x, y),
   localShells: () => ipcRenderer.invoke('shells:local'),
   saveSettings: (settings) => ipcRenderer.invoke('db:settings', settings),
   saveProjects: (projects) => ipcRenderer.invoke('db:projects', projects),
@@ -28,25 +31,25 @@ const api: WorkbenchApi = {
   openSkillFolder: (agent, item) => ipcRenderer.invoke('resources:skill-open', agent, item),
   deleteSkill: (agent, item) => ipcRenderer.invoke('resources:skill-delete', agent, item),
   addMcp: (name, config, agents) => ipcRenderer.invoke('resources:mcp', name, config, agents),
-  openSkillRecommendation: (id) => ipcRenderer.invoke('resources:open-recommendation', id),
   scanResources: (kind, source, hostId) => ipcRenderer.invoke('resources:scan', kind, source, hostId),
   importMcpConfig: (source, agents, ids, hostId) => ipcRenderer.invoke('resources:import-mcp', source, agents, ids, hostId),
   importSkills: (source, agents, names) => ipcRenderer.invoke('resources:skills', source, agents, names),
+  openSkillRecommendation: (id) => ipcRenderer.invoke('resources:open-recommendation', id),
   pickResource: (kind) => ipcRenderer.invoke('resources:pick', kind),
+  browseResources: (hostId, input, files) => ipcRenderer.invoke('resources:browse', hostId, input, files),
   saveSessions: (projectId, terms, activeId, groups, selected) => ipcRenderer.invoke('db:sessions', projectId, terms, activeId, groups, selected),
   saveBranch: (projectId, branch) => ipcRenderer.invoke('db:branch', projectId, branch),
   setUnsavedChanges: (dirty) => ipcRenderer.send('files:dirty', dirty),
   pickDirectory: () => ipcRenderer.invoke('dialog:directory'),
-  picker: (request) => ipcRenderer.invoke('dialog:picker', request),
-  temporaryDirectory: () => ipcRenderer.invoke('temporary:directory'),
-  configureTemporaryDirectory: (root) => ipcRenderer.invoke('temporary:configure', root),
-  createTemporarySession: (root) => ipcRenderer.invoke('temporary:create', root),
+  temporaryDirectory: (hostId) => ipcRenderer.invoke('temporary:directory', hostId),
+  configureTemporaryDirectory: (root, hostId) => ipcRenderer.invoke('temporary:configure', root, hostId),
+  createTemporarySession: (root, hostId) => ipcRenderer.invoke('temporary:create', root, hostId),
   checkPath: (hostId, input) => ipcRenderer.invoke('path:check', hostId, input),
   listDir: (hostId, input) => ipcRenderer.invoke('path:list', hostId, input),
-  browseResources: (hostId, input, files) => ipcRenderer.invoke('resources:browse', hostId, input, files),
   gitStatus: (projectId, rescan) => ipcRenderer.invoke('git:status', projectId, rescan),
   gitDiff: (projectId, rel, untracked) => ipcRenderer.invoke('git:diff', projectId, rel, untracked),
   gitDiscard: (projectId, rel, untracked) => ipcRenderer.invoke('git:discard', projectId, rel, untracked),
+  gitIgnore: (projectId, path, directory, repository) => ipcRenderer.invoke('git:ignore', projectId, path, directory, repository),
   gitTree: (projectId, rel) => ipcRenderer.invoke('git:tree', projectId, rel),
   treeIgnoreGet: (projectId) => ipcRenderer.invoke('tree:ignore-get', projectId),
   treeIgnoreSet: (projectId, rules) => ipcRenderer.invoke('tree:ignore-set', projectId, rules),
@@ -80,23 +83,24 @@ const api: WorkbenchApi = {
   contentSearchStart: (projectId, id, query, sensitive, regex, whole) => ipcRenderer.invoke('content:search-start', projectId, id, query, sensitive, regex, whole),
   contentSearchNext: (id) => ipcRenderer.invoke('content:search-next', id),
   contentSearchCancel: (id) => ipcRenderer.invoke('content:search-cancel', id),
-  gitRead: (projectId, rel) => ipcRenderer.invoke('git:read', projectId, rel),
   gitRefresh: (projectId, rel, stamp) => ipcRenderer.invoke('git:refresh', projectId, rel, stamp),
+  gitRead: (projectId, rel) => ipcRenderer.invoke('git:read', projectId, rel),
   gitWrite: (projectId, rel, text, version) => ipcRenderer.invoke('git:write', projectId, rel, text, version),
-  previewUrl: (projectId, rel, draft) => ipcRenderer.invoke('file:preview-url', projectId, rel, draft),
+  previewUrl: (projectId, rel, draft, assetToken) => ipcRenderer.invoke('file:preview-url', projectId, rel, draft, assetToken),
   renderMermaid: (source) => ipcRenderer.invoke('diagram:mermaid', source),
   cancelDiagrams: () => ipcRenderer.invoke('diagram:cancel'),
   openHtmlPreview: (projectId, rel) => ipcRenderer.invoke('file:open-html', projectId, rel),
-  treeMenu: (projectId, rel, directory) => ipcRenderer.invoke('tree:menu', projectId, rel, directory),
+  treeMenu: (projectId, rel, directory, point) => ipcRenderer.invoke('tree:menu', projectId, rel, directory, point),
+  sidebarMenu: (projectId, kind, x, y) => ipcRenderer.invoke('sidebar:menu', projectId, kind, x, y),
   treeAction: (projectId, rel, directory, action) => ipcRenderer.invoke('tree:action', projectId, rel, directory, action),
   treeReference: (projectId, rel, kind, shell) => ipcRenderer.invoke('tree:reference', projectId, rel, kind, shell),
-  documentMenu: (options) => ipcRenderer.invoke('file:menu', options),
+  documentMenu: (options, point) => ipcRenderer.invoke('file:menu', options, point),
   documentLink: (projectId, source, href) => ipcRenderer.invoke('file:link', projectId, source, href),
-  paneMenu: (options) => ipcRenderer.invoke('workspace:menu', options),
-  onPreviewSource: (cb) => {
-    const listener = (_event: Electron.IpcRendererEvent, url: string) => cb(url)
-    ipcRenderer.on('file:preview-source', listener)
-    return () => ipcRenderer.removeListener('file:preview-source', listener)
+  paneMenu: (options, point) => ipcRenderer.invoke('workspace:menu', options, point),
+  onPreviewCommand: (cb) => {
+    const listener = (_event: Electron.IpcRendererEvent, url: string, command: 'source' | 'reload') => cb(url, command)
+    ipcRenderer.on('file:preview-command', listener)
+    return () => ipcRenderer.removeListener('file:preview-command', listener)
   },
   ptyCreate: (req) => ipcRenderer.invoke('pty:create', req),
   ptyWrite: (id, data, binary) => ipcRenderer.send('pty:write', id, data, binary),
@@ -124,10 +128,14 @@ const api: WorkbenchApi = {
   winMin: () => ipcRenderer.invoke('win:min'),
   winMax: () => ipcRenderer.invoke('win:max'),
   winClose: () => ipcRenderer.invoke('win:close'),
+  onCloseTab: (cb) => {
+    const listener = () => cb()
+    ipcRenderer.on('app:close-tab', listener)
+    return () => { ipcRenderer.removeListener('app:close-tab', listener) }
+  },
   winResize: (width, height) => ipcRenderer.invoke('win:resize', width, height),
   shot: (name) => ipcRenderer.invoke('app:shot', name),
-  meta: () => ipcRenderer.invoke('app:meta'),
-  openHomepage: () => ipcRenderer.invoke('app:homepage')
+  meta: () => ipcRenderer.invoke('app:meta')
 }
 
 contextBridge.exposeInMainWorld('awb', api)

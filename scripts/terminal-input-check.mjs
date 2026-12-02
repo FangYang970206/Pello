@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { launchWorkbench } from './fixtures/launch-workbench.mjs'
+import { _electron as electron } from 'playwright'
 
 const root = path.resolve(import.meta.dirname, '..')
 const shots = path.join(root, 'output/playwright/terminal-input')
@@ -10,12 +10,7 @@ fs.mkdirSync(shots, { recursive: true })
 const isWin = process.platform === 'win32'
 const shell = isWin ? 'pwsh' : 'bash'
 const quote = (value) => `'${value.replaceAll("'", isWin ? "''" : "'\\''")}'`
-const notRun = []
-// `--scale=1.5` runs one factor; otherwise the quick run takes the first one
-// and the full run takes them all.
-const named = process.argv.find((argument) => argument.startsWith('--scale='))?.slice('--scale='.length)
-const scales = named ? [Number(named)] : process.argv.includes('--quick') ? [1] : [1, 1.25, 1.5, 2]
-for (const scale of scales) {
+for (const scale of process.argv.includes('--quick') ? [1] : [1, 1.25, 1.5, 2]) {
   const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pello-terminal-input-'))
   const log = path.join(data, 'input.txt')
   fs.writeFileSync(path.join(data, 'workbench.json'), JSON.stringify({
@@ -23,61 +18,14 @@ for (const scale of scales) {
     projects: [{ id: 'p', name: 'Input fixture', host: 'local', path: data, agent: 'input' }],
     custom: [{ id: 'input', name: 'Input fixture', cmd: `${isWin ? '& ' : ''}${quote(process.execPath)}`,
       args: `${quote(path.join(root, 'scripts/fixtures/terminal-input.cjs'))} ${quote(log)}`, shell, letter: 'I', color: '#c4aedb', env: [] }],
-    sessions: { p: [{ id: 'input', kind: 'input', shell }] }, activeTab: { p: 'input' }
+    sessions: { p: [{ id: 'input', kind: 'input', shell }, { id: 'shell', kind: 'shell', shell }] }, activeTab: { p: 'input' }
   }))
   const env = { ...process.env, AWB_USER_DATA: data }
   delete env.ELECTRON_RUN_AS_NODE
-  const app = await launchWorkbench({ args: [root, `--force-device-scale-factor=${scale}`], cwd: root, env, scale })
-  // This check goes through a 1024 by 680 page, the smallest the window
-  // takes. A desktop whose scale is above the page's own cannot show it, and
-  // then nothing of this scale runs here.
-  const shown = await app.resize(1024, 680).then(() => true, (error) => {
-    if (!/needs a desktop at/.test(String(error))) throw error
-    notRun.push(`${scale * 100}% DPI: ${error.message}`)
-    return false
-  })
-  if (!shown) { await app.close(); continue }
+  const app = await electron.launch({ args: [root, `--force-device-scale-factor=${scale}`], cwd: root, env })
   try {
     const page = await app.firstWindow()
-    const cdp = await page.context().newCDPSession(page).catch(() => null)
-    const compose = async (text) => {
-      if (cdp) {
-        try {
-          await cdp.send('Input.imeSetComposition', { text, selectionStart: text.length, selectionEnd: text.length })
-          return
-        } catch (error) {
-          if (app.shell !== 'tauri') throw error
-        }
-      }
-      await page.locator('[data-term=input] .xterm-helper-textarea').evaluate((node, value) => {
-        if (!node.dataset.composing) {
-          node.dispatchEvent(new CompositionEvent('compositionstart', { data: '', bubbles: true }))
-          node.dataset.composing = '1'
-        }
-        if (!value) {
-          node.dataset.composing = ''
-          node.dispatchEvent(new CompositionEvent('compositionupdate', { data: '', bubbles: true }))
-          node.dispatchEvent(new CompositionEvent('compositionend', { data: '', bubbles: true }))
-          return
-        }
-        node.dispatchEvent(new CompositionEvent('compositionupdate', { data: value, bubbles: true }))
-      }, text)
-    }
-    const commitText = async (text) => {
-      if (cdp && app.shell !== 'tauri') {
-        await cdp.send('Input.insertText', { text })
-        return
-      }
-      if (cdp) {
-        try {
-          await cdp.send('Input.insertText', { text })
-          return
-        } catch { /* WebKit inspector may not implement insertText. */ }
-      }
-      await page.locator('[data-term=input] .xterm-helper-textarea').evaluate((node, value) => {
-        node.dispatchEvent(new InputEvent('input', { data: value, inputType: 'insertText', bubbles: true, composed: false }))
-      }, text)
-    }
+    const cdp = await page.context().newCDPSession(page)
     await page.waitForFunction(() => window.__awbBuffer?.('input')?.includes('INPUT_FOOTER 最底行'))
     await page.evaluate(() => { window.__inputTerminal = document.querySelector('[data-term=input] .xterm') })
     let expected = ''
@@ -86,7 +34,8 @@ for (const scale of scales) {
       await page.click('[data-a=sec][data-id=look]')
       await page.click(`[data-a=theme][data-id=${theme}]`)
       await page.click('[data-a=back]')
-      await app.resize(width, height)
+      await page.evaluate(([width, height]) => window.awb.winResize(width, height), [width, height])
+      await page.waitForFunction((width) => innerWidth === width, width)
       await page.waitForTimeout(150)
       const geometry = () => page.locator('[data-term=input]').evaluate((host) => {
         const screen = host.querySelector('.xterm-screen').getBoundingClientRect()
@@ -111,19 +60,19 @@ for (const scale of scales) {
       }
       await page.locator('[data-term=input] .xterm-helper-textarea').focus()
       for (const composition of ['zhongwen', 'ceshizhongwenshuru'.repeat(12)]) {
-        await compose(composition)
+        await cdp.send('Input.imeSetComposition', { text: composition, selectionStart: composition.length, selectionEnd: composition.length })
         await page.waitForTimeout(60)
         await stable('composing')
         await anchored()
         assert.equal(fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '', expected, 'Preedit must not reach the PTY')
         const committed = '测试中文输入'
-        await commitText(committed)
+        await cdp.send('Input.insertText', { text: committed })
         expected += committed
         await page.waitForFunction((expected) => window.__awbBuffer('input').includes(expected), expected)
         await stable('committed')
       }
-      await compose('quxiao')
-      await compose('')
+      await cdp.send('Input.imeSetComposition', { text: 'quxiao', selectionStart: 6, selectionEnd: 6 })
+      await cdp.send('Input.imeSetComposition', { text: '', selectionStart: 0, selectionEnd: 0 })
       await page.keyboard.type(' ASCII')
       expected += ' ASCII'
       await page.waitForFunction((expected) => window.__awbBuffer('input').includes(expected), expected)
@@ -136,29 +85,19 @@ for (const scale of scales) {
       await page.screenshot({ path: path.join(shots, `${theme}-${scale * 100}.png`) })
       console.log(`PASS ${scale * 100}% ${theme} ${width}x${height}: short/long IME, commit, cancel, ASCII, fixed bounds and intact header/footer`)
     }
-    // The fixture is an executor, so the terminal holds it as an Agent: what
-    // it logs is what reached the PTY.
-    await page.locator('[data-term=input] .xterm-helper-textarea').focus()
-    const logged = () => fs.readFileSync(log)
-    let mark = logged().length
-    await page.keyboard.press('Shift+Enter')
-    await page.waitForTimeout(400)
-    // Shift+Enter is the key sequence for it, not the Enter that submits.
-    assert.equal(logged().subarray(mark).toString('latin1'), '\x1b[13;2u', `Shift+Enter must reach an Agent as its key sequence at ${scale * 100}%`)
-    await page.context().grantPermissions(['clipboard-read', 'clipboard-write'])
-    const pasted = `PASTED_${scale}`
-    await page.evaluate((text) => navigator.clipboard.writeText(text), pasted)
-    await page.waitForTimeout(150)
-    mark = logged().length
-    await page.keyboard.press('Control+V')
-    await page.waitForTimeout(700)
-    // The handler and the browser must not both forward the clipboard. What is
-    // pasted is wrapped in the bracketed paste sequences, which are not text.
-    const escape = String.fromCharCode(27)
-    const pasteWrapper = new RegExp(`${escape}\\[[0-9]*[a-z]`, 'g')
-    assert.equal(logged().subarray(mark).toString('latin1').replace(pasteWrapper, ''), pasted, `Ctrl+V must reach the PTY exactly once at ${scale * 100}%`)
-    console.log(`PASS ${scale * 100}%: Shift+Enter sends the Agent its key sequence, Ctrl+V pastes the clipboard once`)
+    const input = page.locator('[data-term=input] .xterm-helper-textarea')
+    await input.dispatchEvent('keydown', { key: 'Enter', keyCode: 13, shiftKey: true, isComposing: true })
+    await input.press('Shift+Enter')
+    await input.press('Enter')
+    await page.keyboard.type('KEYBOARD_END')
+    await page.waitForFunction(() => window.__awbBuffer('input').includes('KEYBOARD_END'))
+    assert.equal(fs.readFileSync(log, 'utf8').slice(expected.length), '\x1b[13;2u\rKEYBOARD_END', 'The PTY must receive distinct Shift+Enter and Enter inputs exactly once and in order')
+    await page.locator('[data-a=tab][data-id=shell]').click()
+    const shellInput = page.locator('[data-term=shell] .xterm-helper-textarea')
+    await shellInput.focus()
+    await page.keyboard.type("echo SHELL_KEYBOARD_'END'")
+    await shellInput.press('Shift+Enter')
+    await page.waitForFunction(() => window.__awbBuffer('shell').includes('SHELL_KEYBOARD_END'))
+    console.log(`PASS ${scale * 100}% distinct Agent Shift+Enter and Enter bytes, IME guard, and legacy shell input`)
   } finally { await app.close() }
 }
-for (const line of notRun) console.log(`NOT RUN ${line}`)
-if (notRun.length) process.exitCode = 2

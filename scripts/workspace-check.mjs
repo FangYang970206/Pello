@@ -62,16 +62,21 @@ try {
     })
     assert.ok(box.bottom <= box.limit + 1 && box.right <= box.rightLimit + 1, JSON.stringify(box))
   })
-  await check('legacy mouse clicks reach the terminal application', async () => {
+  await check('Alt-clicks reach the legacy terminal mouse protocol', async () => {
     const screen = await page.locator('.xterm-screen').boundingBox()
-    await page.mouse.click(screen.x + 50, screen.y + 10)
+    await page.keyboard.down('Alt')
+    try { await page.mouse.click(screen.x + 50, screen.y + 10) }
+    finally { await page.keyboard.up('Alt') }
     await page.waitForFunction(() => window.__awbBuffer?.('ui')?.includes('CLICK_COUNT=1'), {}, { timeout: 1200 })
   })
   await page.evaluate(() => window.awb.ptyWrite('ui', 's'))
-  await check('SGR mouse clicks reach the terminal application', async () => {
+  await check('Alt-clicks reach the SGR terminal mouse protocol', async () => {
     const screen = await page.locator('.xterm-screen').boundingBox()
-    await page.mouse.click(screen.x + 100, screen.y + 10)
-    await page.waitForFunction(() => /CLICK_COUNT=[1-9]/.test(window.__awbBuffer?.('ui') || ''), {}, { timeout: 1200 })
+    await page.waitForFunction(() => window.__awbGeometry('ui').mouse === 'vt200')
+    await page.keyboard.down('Alt')
+    try { await page.mouse.click(screen.x + 100, screen.y + 10) }
+    finally { await page.keyboard.up('Alt') }
+    await page.waitForFunction(() => window.__awbBuffer?.('ui')?.includes('CLICK_COUNT=2'), {}, { timeout: 1200 })
   })
   await page.evaluate(() => { window.__terminalNode = document.querySelector('.termhost .xterm') })
   await check('changing terminal fonts retains the terminal instance and screen', async () => {
@@ -258,12 +263,17 @@ try {
     await assert.rejects(page.evaluate(() => window.awb.treeRename('p', '', 'new-root', true)))
     await assert.rejects(page.evaluate(() => window.awb.treeRename('p', 'occupied.txt', '../bad', false)))
   })
-  if (process.platform === 'win32') await check('Windows project moves reject collisions and moving into descendants', async () => {
+  if (process.platform === 'win32') await check('Windows project moves preserve a cancelled collision and reject moving into descendants', async () => {
     fs.mkdirSync(path.join(projectDir, 'move-src', 'nested'), { recursive: true })
     fs.mkdirSync(path.join(projectDir, 'move-dst'))
     fs.writeFileSync(path.join(projectDir, 'move-src', 'item.txt'), 'source')
     fs.writeFileSync(path.join(projectDir, 'move-dst', 'item.txt'), 'destination')
-    await assert.rejects(page.evaluate(() => window.awb.treeMove('p', 'move-src/item.txt', 'move-dst', false)))
+    await app.evaluate(({ dialog }) => {
+      const original = dialog.showMessageBox
+      dialog.showMessageBox = (window, options) => options?.title === '覆盖同名对象？'
+        ? Promise.resolve({ response: 0, checkboxChecked: false }) : original.call(dialog, window, options)
+    })
+    assert.equal(await page.evaluate(() => window.awb.treeMove('p', 'move-src/item.txt', 'move-dst', false)), null)
     assert.equal(fs.readFileSync(path.join(projectDir, 'move-dst', 'item.txt'), 'utf8'), 'destination')
     await assert.rejects(page.evaluate(() => window.awb.treeMove('p', 'move-src', 'move-src/nested', true)))
     assert.equal(await page.evaluate(() => window.awb.treeMove('p', 'move-src/nested', 'move-dst', true)), 'move-dst/nested')
@@ -617,17 +627,38 @@ try {
   await check('directory menu creates and opens a file', async () => {
     await app.evaluate(() => { globalThis.__documentMenuCommand = 'create-file' })
     await page.getByRole('group', { name: '文件树', exact: true }).dispatchEvent('contextmenu')
-    const dialog = page.getByRole('dialog', { name: '新建文件' })
-    await dialog.getByLabel('名称').fill('note.txt')
-    await dialog.getByText('已存在同名文件或文件夹').waitFor()
-    assert.equal(await dialog.getByRole('button', { name: '创建', exact: true }).isDisabled(), true)
-    await dialog.getByLabel('名称').fill('bad/name')
-    await dialog.getByText('名称无效').waitFor()
-    await dialog.getByLabel('名称').fill('ui-create.txt')
-    await dialog.getByRole('button', { name: '创建', exact: true }).click()
-    await dialog.waitFor({ state: 'detached' })
+    const draft = page.locator('[data-inline-name=create]')
+    const name = draft.getByRole('textbox', { name: '新建文件', exact: true })
+    await name.fill('note.txt')
+    await draft.getByText('已存在同名文件或文件夹').waitFor()
+    await name.press('Enter')
+    assert.equal(await name.inputValue(), 'note.txt')
+    await name.fill('bad/name')
+    await draft.getByText('名称无效').waitFor()
+    await name.fill('ui-create.txt')
+    await name.press('Enter')
+    await draft.waitFor({ state: 'detached' })
     await page.getByRole('textbox', { name: '文件内容' }).waitFor()
     assert.equal(fs.readFileSync(path.join(projectDir, 'ui-create.txt'), 'utf8'), '')
+    const tree = page.getByRole('group', { name: '文件树', exact: true })
+    await app.evaluate(() => { globalThis.__documentMenuCommand = 'create-directory' })
+    await tree.press('Shift+F10')
+    const folderName = draft.getByRole('textbox', { name: '新建文件夹', exact: true })
+    await folderName.fill('ui-created-folder')
+    await folderName.press('Enter')
+    const folder = tree.locator('[data-a=tog][data-id="ui-created-folder"]')
+    await folder.waitFor()
+    assert.equal(fs.statSync(path.join(projectDir, 'ui-created-folder')).isDirectory(), true)
+    if (await folder.getAttribute('aria-expanded') === 'true') await folder.press('ArrowLeft')
+    await app.evaluate(() => { globalThis.__documentMenuCommand = 'create-file' })
+    await folder.press('Shift+F10')
+    await name.waitFor()
+    assert.equal(await folder.getAttribute('aria-expanded'), 'true')
+    assert.equal(await folder.evaluate((element) => element.parentElement.querySelector('input') === document.activeElement), true)
+    await name.fill('nested.txt')
+    await name.press('Enter')
+    await tree.locator('[data-a=preview][data-id="ui-created-folder/nested.txt"]').waitFor()
+    assert.equal(fs.readFileSync(path.join(projectDir, 'ui-created-folder', 'nested.txt'), 'utf8'), '')
   })
   await check('trash confirms unsaved drafts and prevents old-path autosave', async () => {
     await page.evaluate(() => { window.__autosaveDelay = 2500 })
@@ -665,10 +696,17 @@ try {
     }
   })
   await check('project menu copies that project path without creating entries or altering its record', async () => {
+    await app.evaluate(() => { globalThis.__documentMenuCommand = 'copy-full'; globalThis.__documentMenuIds = null })
     await page.locator('[data-a=proj][data-id=p2]').click({ button: 'right' })
-    assert.equal(await page.getByRole('menuitem', { name: '新建文件夹' }).count(), 0)
-    await page.getByRole('menuitem', { name: '复制路径', exact: true }).click()
-    assert.equal(await app.evaluate(({ clipboard }) => clipboard.readText()), projectDir)
+    const { commands, copied } = await app.evaluate(async ({ clipboard }, projectDir) => {
+      for (let attempt = 0; attempt < 60 && (!globalThis.__documentMenuIds || clipboard.readText() !== projectDir); attempt++) {
+        await new Promise((resolve) => setTimeout(resolve, 25))
+      }
+      return { commands: globalThis.__documentMenuIds, copied: clipboard.readText() }
+    }, projectDir)
+    assert.ok(commands?.includes('copy-full'))
+    assert.ok(!commands.includes('create-directory') && !commands.includes('create-file'))
+    assert.equal(copied, projectDir)
     assert.equal(JSON.parse(fs.readFileSync(path.join(data, 'workbench.json'), 'utf8')).projects.find((item) => item.id === 'p2').path, projectDir)
     await page.locator('[data-a=proj][data-id=p]').click()
   })

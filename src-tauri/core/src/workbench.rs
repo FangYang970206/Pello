@@ -133,12 +133,46 @@ impl Workbench {
     /// drew it, so one written over a later one would carry changes back.
     /// A save of the machines does not pass it: it tests connections first,
     /// as the Electron build does outside its `mutate`.
-    pub const SAVED_CHANNELS: [&'static str; 6] = ["db:settings", "db:projects", "db:custom", "templates:save", "templates:bind", "templates:delete"];
+    pub const SAVED_CHANNELS: [&'static str; 7] = ["db:terminal-library", "db:settings", "db:projects", "db:custom", "templates:save", "templates:bind", "templates:delete"];
 
     /// The window close handler calls this once. Later terminal creates fail
     /// while the existing sessions are still being closed.
     pub fn begin_shutdown(&self) -> bool {
         self.closing.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_ok()
+    }
+
+    pub fn confirm_close(&self) -> bool {
+        if !*self.dirty.lock().expect("dirty") { return true }
+        let language = self.language();
+        let said = |text| translate(&language, text, &[] as &[String]);
+        rfd::MessageDialog::new().set_title(said("文件尚未保存")).set_description(said("有尚未保存的文件更改。"))
+            .set_buttons(rfd::MessageButtons::OkCancelCustom(said("放弃更改并关闭"), said("继续编辑")))
+            .show() == rfd::MessageDialogResult::Custom(said("放弃更改并关闭"))
+    }
+
+    pub fn install_downloaded_update(&self) -> Result<bool, String> {
+        let path = {
+            let updates = self.updates.lock().expect("updates");
+            if updates.state()["phase"] != "downloaded" && !(updates.state()["phase"] == "error" && updates.state()["failed"] == "install") {return Ok(false)}
+            updates.installer()
+        };
+        let Some(path) = path else {return Ok(false)};
+        if !self.confirm_close() || !self.begin_shutdown() {return Ok(false)}
+        let started = self.updates.lock().expect("updates").install(&self.paths.data, false);
+        if !started {self.closing.store(false, Ordering::SeqCst);return Ok(false)}
+        (self.emit)(json!({"channel":"app:update","payload":self.updates.lock().expect("updates").state()}));
+        self.shutdown_sessions();
+        #[cfg(windows)]
+        let launched = std::process::Command::new(&path).args(self.updates.lock().expect("updates").installer_arguments(&self.paths.installation)).spawn().map(|_|()).map_err(|error|error.to_string());
+        #[cfg(not(windows))]
+        let launched: Result<(),String> = {let _ = path; Err("NSIS updates require Windows".into())};
+        if let Err(error) = launched {
+            self.closing.store(false,Ordering::SeqCst);
+            let mut updates=self.updates.lock().expect("updates");updates.fail_install();
+            (self.emit)(json!({"channel":"app:update","payload":updates.state()}));
+            return Err(error)
+        }
+        Ok(true)
     }
 
     pub fn shutdown_sessions(&self) {
@@ -182,6 +216,20 @@ impl Workbench {
     pub fn dispatch(&self, channel: &str, args: &[Value]) -> Result<Value, String> {
         let language = self.language();
         match channel {
+            "db:terminal-library" => {
+                let mut db = self.db.lock().expect("db");
+                let entries = crate::terminal_library::update(&db["terminalLibrary"], args.first().unwrap_or(&Value::Null), &language)?;
+                let mut next = db.clone();
+                next["terminalLibrary"] = entries.clone();
+                store::save_database(&self.database_path(), &next)?;
+                *db = next;
+                Ok(entries)
+            }
+            "terminal-library:menu" => Ok(menu::terminal_library_menu(&language, str_arg(args, 0))),
+            "sidebar:menu" => {
+                let project = self.project(str_arg(args, 0), &language)?;
+                Ok(menu::sidebar_menu(&language, &project, str_arg(args, 1)))
+            }
             "db:get" => Ok(json!({ "db": self.public_database(), "installed": installed_agents() })),
             "shells:local" => Ok(Value::Array(shells::discover().into_iter().map(|shell| json!({ "id": shell.id, "label": shell.label, "path": shell.path.display().to_string() })).collect())),
             "db:settings" => self.save_settings(args.first().cloned().unwrap_or(json!({}))),
@@ -194,14 +242,19 @@ impl Workbench {
             "db:sessions" => self.save_sessions(args),
             "db:branch" => self.save_branch(str_arg(args, 0), str_arg(args, 1)),
             "files:dirty" => { *self.dirty.lock().expect("dirty") = args.first().and_then(|value| value.as_bool()).unwrap_or(false); Ok(Value::Null) }
-            "temporary:directory" => Ok(temporary::read_directory(&self.paths.config_file).map(|path| json!(path.display().to_string())).unwrap_or(Value::Null)),
-            "temporary:configure" => temporary::write_directory(&self.paths.config_file, Path::new(str_arg(args, 0).trim()), &language).map(|path| json!(path.display().to_string())),
-            "temporary:create" => self.create_temporary(args.first().and_then(|value| value.as_str())),
+            "temporary:directory" => {
+                let host = self.temporary_host(args.first(), &language)?;
+                Ok(temporary::read_host_directory(&self.paths.config_file, &host).map(Value::String).unwrap_or(Value::Null))
+            }
+            "temporary:configure" => {
+                let host = self.temporary_host(args.get(1), &language)?;
+                temporary::write_host_directory(&self.paths.config_file, &self.paths.data, &host, str_arg(args, 0), &language).map(Value::String)
+            }
+            "temporary:create" => self.create_temporary(args.first().and_then(Value::as_str), args.get(1), &language),
             "path:check" => self.path_check(str_arg(args, 0), str_arg(args, 1), &language),
             "path:list" => self.path_list(str_arg(args, 0), str_arg(args, 1), &language),
-            "git:status" => self.git_status(&str_arg(args, 0), &language),
-            "git:diff" => self.git_diff_command(args, &language),
-            "git:discard" => self.git_discard_command(args, &language),
+            "git:status" => self.git_status(&str_arg(args, 0), args.get(1).and_then(Value::as_bool).unwrap_or(false), &language),
+            "git:diff" | "git:discard" | "git:ignore" => self.git_command(channel, args, &language),
             "git:tree" => self.git_tree(&str_arg(args, 0), str_arg(args, 1), &language),
             "git:read" => self.git_read(&str_arg(args, 0), str_arg(args, 1), &language),
             "git:refresh" => Ok(self.git_refresh(&str_arg(args, 0), str_arg(args, 1), args.get(2).and_then(|value| value.as_str()), &language)?.unwrap_or(Value::Null)),
@@ -247,7 +300,7 @@ impl Workbench {
                 Ok(Value::Null)
             }            "pty:restart" => self.pty_restart(str_arg(args, 0), &language),
             "terminal:history" => Ok(json!(pty::load_history(&self.paths.data, str_arg(args, 0)))),
-            "terminal:history-save" => pty::save_history(&self.paths.data, str_arg(args, 0), str_arg(args, 1)).map(|_| Value::Null),
+            "terminal:history-save" => pty::save_history(&self.paths.data, str_arg(args, 0), &self.pty.redact(str_arg(args,0),str_arg(args,1))).map(|_| Value::Null),
             "terminal:export" => self.export_terminal(str_arg(args, 0), args.get(1).and_then(|value| value.as_str()).unwrap_or(""), &language),
             "terminal:history-flushed" => {
                 *self.history_flushed.lock().expect("flush") = true;
@@ -366,31 +419,21 @@ impl Workbench {
         let id = str_arg(args, 0).to_string();
         let draft = args.get(2).and_then(|value| value.as_str());
         if let Some((host, path)) = self.remote_place(&id, language)? {
-            return self.preview.url_remote(&id, &self.paths.data, &host, &path, str_arg(args, 1), draft, language).map(|url| json!(url));
+            return self.preview.url_remote_asset(&id, &self.paths.data, &host, &path, str_arg(args, 1), draft, args.get(3).and_then(Value::as_str), language).map(|url| json!(url));
         }
         let root = self.local_root(&id, language)?;
-        self.preview.url(&id, &root, str_arg(args, 1), draft, language).map(|url| json!(url))
+        self.preview.url_asset(&id, &root, str_arg(args, 1), draft, args.get(3).and_then(Value::as_str), language).map(|url| json!(url))
     }
 
-    fn git_diff_command(&self, args: &[Value], language: &str) -> Result<Value, String> {
-        let id = str_arg(args, 0);
-        let relative = str_arg(args, 1);
-        let untracked = args.get(2).and_then(|value| value.as_bool()).unwrap_or(false);
-        if let Some((host, path)) = self.remote_place(id, language)? {
-            return git::diff_remote(&self.paths.data, &host, &path, relative, untracked, language);
+    fn git_command(&self, channel: &str, args: &[Value], language: &str) -> Result<Value, String> {
+        let (project, host) = self.project_target(str_arg(args, 0), language)?;
+        let target = crate::git_actions::Target { data: &self.paths.data, host: host.as_ref(), root: project["path"].as_str().unwrap_or("").to_string(), language };
+        match channel {
+            "git:diff" => target.diff(str_arg(args, 1), bool_arg(args, 2)?),
+            "git:discard" => { target.discard(str_arg(args, 1), bool_arg(args, 2)?)?; Ok(json!(true)) },
+            "git:ignore" => { target.ignore(str_arg(args, 1), bool_arg(args, 2)?, str_arg(args, 3))?; Ok(Value::Null) },
+            _ => unreachable!(),
         }
-        self.with_local(id, language, |root| git::diff(root, relative, untracked, language))
-    }
-
-    fn git_discard_command(&self, args: &[Value], language: &str) -> Result<Value, String> {
-        let id = str_arg(args, 0);
-        let relative = str_arg(args, 1);
-        let untracked = args.get(2).and_then(|value| value.as_bool()).unwrap_or(false);
-        if let Some((host, path)) = self.remote_place(id, language)? {
-            git::discard_remote(&self.paths.data, &host, &path, relative, untracked, language)?;
-            return Ok(json!(true));
-        }
-        self.with_local(id, language, |root| git::discard(root, relative, untracked, language).map(|_| json!(true)))
     }
 
     /// Writes the database as it is at this moment. The file is written
@@ -400,6 +443,15 @@ impl Workbench {
         let db = self.db.lock().expect("db");
         store::save_database(&self.database_path(), &db)?;
         Ok(db.clone())
+    }
+
+    fn edit_database(&self, edit: impl FnOnce(&mut Value) -> Result<(), String>) -> Result<Value, String> {
+        let mut current = self.db.lock().expect("db");
+        let mut next = current.clone();
+        edit(&mut next)?;
+        store::save_database(&self.database_path(), &next)?;
+        *current = next.clone();
+        Ok(next)
     }
 
     fn save_settings(&self, settings: Value) -> Result<Value, String> {
@@ -440,7 +492,10 @@ impl Workbench {
         let started = self.updates.lock().expect("updates").begin_download();
         if started["phase"] != "downloading" { return Ok(started); }
         (self.emit)(json!({ "channel": "app:update", "payload": started }));
-        let finished = self.updates.lock().expect("updates").finish_download(&self.paths.data);
+        let version = started["version"].clone();
+        let finished = self.updates.lock().expect("updates").finish_download_with(&self.paths.data, |percent| {
+            (self.emit)(json!({"channel":"app:update", "payload":{"phase":"downloading","version":version,"percent":percent}}));
+        });
         if finished["phase"] == "downloaded" {
             (self.emit)(json!({ "channel": "app:update", "payload": { "phase": "downloading", "version": finished["version"], "percent": 100 } }));
         }
@@ -475,20 +530,21 @@ impl Workbench {
     }
 
     fn save_projects(&self, projects: Value) -> Result<Value, String> {
-        let mut db = self.db.lock().expect("db");
-        db["projects"] = projects.clone();
-        if let Some(ignores) = db.get_mut("treeIgnores").and_then(|value| value.as_object_mut()) {
-            let ids: Vec<String> = projects.as_array().map(|list| list.iter().filter_map(|project| project["id"].as_str().map(|id| id.to_string())).collect()).unwrap_or_default();
-            ignores.retain(|id, _| ids.iter().any(|kept| kept == id));
-        }
-        drop(db);
-        self.persist()
+        self.edit_database(|db| {
+            db["projects"] = projects.clone();
+            if let Some(ignores) = db.get_mut("treeIgnores").and_then(Value::as_object_mut) {
+                let ids: Vec<String> = projects.as_array().into_iter().flatten().filter_map(|project|project["id"].as_str().map(str::to_string)).collect();
+                ignores.retain(|id, _| ids.contains(id));
+            }
+            Ok(())
+        })
     }
 
     fn save_custom(&self, custom: Value, bindings: Value, language: &str) -> Result<Value, String> {
         // Each executor's own paths and session arguments are taken as the
         // settings dialog drew them, before anything of the database changes.
-        let mut next = self.db.lock().expect("db").clone();
+        let mut current = self.db.lock().expect("db");
+        let mut next = current.clone();
         next["custom"] = custom.clone();
         let local = templates::machine(&next, "local", false, language)?.clone();
         for executor in custom.as_array().cloned().unwrap_or_default() {
@@ -505,35 +561,40 @@ impl Workbench {
             }
             templates::bind(&mut next, &binding, binding["templateId"].as_str().unwrap_or(""), language)?;
         }
-        self.replace(next)
+        store::save_database(&self.database_path(), &next)?;
+        *current = next.clone();
+        Ok(next)
     }
 
     fn save_template(&self, template: Value, language: &str) -> Result<Value, String> {
-        let mut next = self.db.lock().expect("db").clone();
+        let mut current = self.db.lock().expect("db");
+        let mut next = current.clone();
         templates::put(&mut next, &template, language)?;
-        self.replace(next)
+        store::save_database(&self.database_path(), &next)?;
+        *current = next.clone();
+        Ok(next)
     }
 
     fn bind_template(&self, scope: Value, template_id: &str, language: &str) -> Result<Value, String> {
-        let mut next = self.db.lock().expect("db").clone();
+        let mut current = self.db.lock().expect("db");
+        let mut next = current.clone();
         templates::bind(&mut next, &scope, template_id, language)?;
-        self.replace(next)
+        store::save_database(&self.database_path(), &next)?;
+        *current = next.clone();
+        Ok(next)
     }
 
     fn delete_template(&self, id: &str, language: &str) -> Result<Value, String> {
-        let mut next = self.db.lock().expect("db").clone();
+        let mut current = self.db.lock().expect("db");
+        let mut next = current.clone();
         templates::delete(&mut next, id, language)?;
-        self.replace(next)
+        store::save_database(&self.database_path(), &next)?;
+        *current = next.clone();
+        Ok(next)
     }
 
     /// Writes a whole database as it would be, and only then makes it the
     /// one in memory: a write that fails leaves nothing changed.
-    fn replace(&self, next: Value) -> Result<Value, String> {
-        store::save_database(&self.database_path(), &next)?;
-        *self.db.lock().expect("db") = next.clone();
-        Ok(next)
-    }
-
     fn save_hosts(&self, hosts: Value) -> Result<Value, String> {
         let language = self.language();
         let current = self.db.lock().expect("db").clone();
@@ -564,7 +625,8 @@ impl Workbench {
         }
         // Templates of a machine that is gone go with it, and so does every
         // executor's launch on that machine.
-        let mut db = self.db.lock().expect("db").clone();
+        let mut current = self.db.lock().expect("db");
+        let mut db = current.clone();
         db["hosts"] = Value::Array(next);
         templates::prune(&mut db);
         let kept: Vec<String> = db["hosts"].as_array().map(|hosts| hosts.iter().filter_map(|host| host["id"].as_str().map(str::to_string)).collect()).unwrap_or_default();
@@ -575,7 +637,9 @@ impl Workbench {
                 }
             }
         }
-        self.replace(db)
+        store::save_database(&self.database_path(), &db)?;
+        *current = db.clone();
+        Ok(db)
     }
 
     fn save_sessions(&self, args: &[Value]) -> Result<Value, String> {
@@ -586,53 +650,66 @@ impl Workbench {
             Some(value) => Some(value.as_str().unwrap_or("").to_string()),
         };
         let selected = args.get(4).and_then(|value| value.as_str());
-        let mut db = self.db.lock().expect("db");
+        let mut current = self.db.lock().expect("db");
+        let mut db = current.clone();
         let draft = db.as_object_mut().expect("database");
         store::write_sessions(draft, &project_id, args.get(1).unwrap_or(&json!([])), active.as_deref(), args.get(3), selected);
-        drop(db);
-        self.persist()
+        store::save_database(&self.database_path(), &db)?;
+        *current = db.clone();
+        Ok(db)
     }
 
     fn save_branch(&self, project_id: &str, branch: &str) -> Result<Value, String> {
-        let mut db = self.db.lock().expect("db");
+        let mut current = self.db.lock().expect("db");
+        let mut db = current.clone();
         if let Some(projects) = db["projects"].as_array_mut() {
             if let Some(project) = projects.iter_mut().find(|project| project["id"] == project_id) {
                 project["branch"] = json!(branch);
             }
         }
-        drop(db);
-        self.persist()
+        store::save_database(&self.database_path(), &db)?;
+        *current = db.clone();
+        Ok(db)
     }
 
-    fn create_temporary(&self, root: Option<&str>) -> Result<Value, String> {
-        let language = self.language();
+    fn temporary_host(&self, id: Option<&Value>, language: &str) -> Result<Value, String> {
+        let id = id.and_then(Value::as_str).unwrap_or("local");
+        self.db.lock().expect("db")["hosts"].as_array().and_then(|hosts| hosts.iter().find(|host| host["id"] == id)).cloned()
+            .ok_or_else(|| translate(language, "环境不存在", &[] as &[String]))
+    }
+
+    fn create_temporary(&self, root: Option<&str>, host_id: Option<&Value>, language: &str) -> Result<Value, String> {
+        let host = self.temporary_host(host_id, language)?;
         let base = if let Some(root) = root {
-            temporary::write_directory(&self.paths.config_file, Path::new(root.trim()), &language)?
+            temporary::write_host_directory(&self.paths.config_file, &self.paths.data, &host, root, language)?
         } else {
-            temporary::resolve_directory(temporary::read_directory(&self.paths.config_file).as_deref(), &language)?
+            let configured = temporary::read_host_directory(&self.paths.config_file, &host)
+                .ok_or_else(|| translate(language, "请选择临时会话的绝对目录", &[] as &[String]))?;
+            temporary::prepare_host_directory(&self.paths.data, &host, &configured, None, language)?
         };
         let id = random_id();
-        let directory = base.join(&id);
-        fs::create_dir(&directory).map_err(|error| error.to_string())?;
-        fs::OpenOptions::new().write(true).create_new(true).open(directory.join("AGENTS.md")).map_err(|error| error.to_string())?;
-        fs::write(directory.join("AGENTS.md"), temporary::agents_markdown(&directory)).map_err(|error| error.to_string())?;
-        fs::OpenOptions::new().write(true).create_new(true).open(directory.join("CLAUDE.md")).map_err(|error| error.to_string())?;
-        fs::write(directory.join("CLAUDE.md"), "@AGENTS.md\n").map_err(|error| error.to_string())?;
+        let directory = temporary::prepare_host_directory(&self.paths.data, &host, &base, Some(&id), language)?;
         let mut db = self.db.lock().expect("db");
-        let count = db["projects"].as_array().map(|list| list.iter().filter(|project| project["temporary"] == true).count()).unwrap_or(0) + 1;
-        let agent = db["settings"]["defAgent"].as_str().unwrap_or("claude").to_string();
-        let name = translate(&language, "临时会话 {{0}}", &[count.to_string()]);
-        db["projects"].as_array_mut().expect("projects").push(json!({
-            "id": id, "name": name, "host": "local", "path": directory.display().to_string(), "branch": "", "agent": agent, "temporary": true
+        let mut next = db.clone();
+        let count = next["projects"].as_array().map(|list| list.iter().filter(|project| project["temporary"] == true).count()).unwrap_or(0) + 1;
+        let agent = next["settings"]["defAgent"].as_str().unwrap_or("claude").to_string();
+        let name = translate(language, "临时会话 {{0}}", &[count.to_string()]);
+        next["projects"].as_array_mut().expect("projects").push(json!({
+            "id": id, "name": name, "host": host["id"], "path": directory, "branch": "", "agent": agent, "temporary": true
         }));
-        drop(db);
-        let database = self.persist()?;
-        Ok(json!({ "database": database, "projectId": id }))
+        store::save_database(&self.database_path(), &next)?;
+        *db = next.clone();
+        Ok(json!({ "database": next, "projectId": id }))
     }
 
     fn project(&self, id: &str, language: &str) -> Result<Value, String> {
-        self.db.lock().expect("db")["projects"].as_array().and_then(|list| list.iter().find(|project| project["id"] == id).cloned())
-            .ok_or_else(|| translate(language, "项目不存在", &[] as &[String]))
+        let context = crate::terminal_context::target(id);
+        if id.starts_with("terminal:") && context.is_none() { return Err(translate(language, "此文件所属的 SSH 会话已结束，请重新登录后打开文件。", &[] as &[String])) }
+        let owner = context.as_ref().map(|context| context.project_id.as_str()).unwrap_or(id);
+        let mut project = self.db.lock().expect("db")["projects"].as_array().and_then(|list| list.iter().find(|project| project["id"] == owner).cloned())
+            .ok_or_else(|| translate(language, "项目不存在", &[] as &[String]))?;
+        if let Some(context) = context { project["id"] = json!(id); project["path"] = json!(context.cwd); }
+        Ok(project)
     }
 
     fn local_root(&self, id: &str, language: &str) -> Result<std::path::PathBuf, String> {
@@ -656,22 +733,24 @@ impl Workbench {
         for rule in rules.as_array().cloned().unwrap_or_default() {
             if !unique.contains(&rule) { unique.push(rule); }
         }
-        let mut db = self.db.lock().expect("db");
+        let mut current = self.db.lock().expect("db");
+        let mut db = current.clone();
         if !db["treeIgnores"].is_object() { db["treeIgnores"] = json!({}); }
         db["treeIgnores"][project_id] = Value::Array(unique);
-        drop(db);
-        self.persist().map(|_| Value::Null)
+        store::save_database(&self.database_path(), &db)?;
+        *current = db;
+        Ok(Value::Null)
     }
 
-    fn git_status(&self, project_id: &str, language: &str) -> Result<Value, String> {
+    fn git_status(&self, project_id: &str, rescan: bool, language: &str) -> Result<Value, String> {
         if let Some((host, path)) = self.remote_place(project_id, language)? {
-            let mut panel = git::status_remote(&self.paths.data, &host, &path, language)?;
+            let mut panel = git::status_remote_rescan(&self.paths.data, &host, &path, rescan, language)?;
             self.remember_branch(project_id, &panel);
             if panel.get("untracked").is_none() { panel["untracked"] = json!({}); }
             return Ok(panel);
         }
         let root = self.local_root(project_id, language)?;
-        let mut panel = git::status(&root, language)?;
+        let mut panel = git::status_rescan(&root, rescan, language)?;
         if panel["isRepo"] == true {
             let branch = panel["branch"].as_str().unwrap_or("").to_string();
             if !branch.is_empty() {
@@ -849,6 +928,8 @@ impl Workbench {
 
     fn pty_create_inner(&self, request: Value, id: &str, language: &str) -> Result<Value, String> {
         let project = self.project(request["projectId"].as_str().unwrap_or(""), language)?;
+        let rows=self.launch_env_rows(project["host"].as_str().unwrap_or("local"),request["kind"].as_str().unwrap_or("shell"));
+        self.pty.set_secrets(id,rows.iter().filter(|row|row["secret"]==true).filter_map(|row|row["v"].as_str().map(str::to_string)).collect());
         if let Some(host) = self.optional_host(project["host"].as_str().unwrap_or("local"), language)? {
         if host["on"] == false {
             return Err(translate(language, "这台机器未连接", &[] as &[String]));
@@ -857,9 +938,10 @@ impl Workbench {
         let shell = request["shell"].as_str().unwrap_or("bash");
         let requested = request["agentSessionId"].as_str().filter(|value| !value.is_empty());
         let session = self.resolve_legacy(id, kind, project["path"].as_str().unwrap_or(""), requested, true, language)?;
+        let session = if kind=="codex" && session.is_none() {Some(crate::codex_session::create_thread(&self.paths.data,project["path"].as_str().unwrap_or(""),Some(&host),&self.launch_env(host["id"].as_str().unwrap_or(""),kind),rows.iter().filter(|row|row["secret"]==true).filter_map(|row|row["v"].as_str().map(str::to_string)).collect(),language)?)} else {session};
         let (command, session, shell) = self.resume_launch(id, kind, shell, session.as_deref(), host["id"].as_str().unwrap_or("local"), language)?;
         let restore = self.db.lock().expect("db")["settings"]["restore"] != false;
-        let mut info = self.pty.create_remote(&self.paths.data, id, project["path"].as_str().unwrap_or(""), kind, &shell, &command, session.as_deref(), restore, &host, language, self.emit.clone())?;
+        let mut info = self.pty.create_remote(&self.paths.data, id, project["path"].as_str().unwrap_or(""), kind, &shell, &command, session.as_deref(), restore, &host, language, self.emit.clone(), project["id"].as_str().unwrap_or(""), &self.launch_env(host["id"].as_str().unwrap_or(""), kind))?;
         info.as_object_mut().expect("session").remove("type");
         if info.get("launchCommand").and_then(|value| value.as_str()).unwrap_or("").is_empty() {
             info["launchCommand"] = json!(command);
@@ -870,6 +952,7 @@ impl Workbench {
     let shell = request["shell"].as_str().unwrap_or("bash");
     let requested = request["agentSessionId"].as_str().filter(|value| !value.is_empty());
     let session = self.resolve_legacy(id, kind, project["path"].as_str().unwrap_or(""), requested, false, language)?;
+    let session = if kind=="codex" && session.is_none() {Some(crate::codex_session::create_thread(&self.paths.data,project["path"].as_str().unwrap_or(""),None,&self.launch_env("local",kind),rows.iter().filter(|row|row["secret"]==true).filter_map(|row|row["v"].as_str().map(str::to_string)).collect(),language)?)} else {session};
     let (command, session, shell) = self.resume_launch(id, kind, shell, session.as_deref(), "local", language)?;
     let restore = self.db.lock().expect("db")["settings"]["restore"] != false;
     let env = self.launch_env("local", kind);
@@ -895,11 +978,14 @@ impl Workbench {
 
     /// The environment a terminal of an executor is given on a machine: the
     /// template lent to it there, else nothing beyond the shell's own.
+    fn launch_env_rows(&self,host_id:&str,kind:&str)->Vec<Value> {
+        let db=self.db.lock().expect("db");
+        templates::executor_template(&db,host_id,kind).map(|template|template["env"].as_array().cloned().unwrap_or_default())
+            .unwrap_or_else(||db["custom"].as_array().into_iter().flatten().find(|executor|executor["id"]==kind).and_then(|executor|executor["env"].as_array()).cloned().unwrap_or_default())
+    }
     fn launch_env(&self, host_id: &str, kind: &str) -> Vec<(String, String)> {
-        let db = self.db.lock().expect("db").clone();
-        templates::executor_template(&db, host_id, kind).map(|template| template["env"].as_array().cloned().unwrap_or_default()).unwrap_or_default().iter()
-            .filter_map(|row| Some((row["k"].as_str()?.to_string(), row["v"].as_str().unwrap_or("").to_string())))
-            .filter(|(key, _)| !key.is_empty()).collect()
+        self.launch_env_rows(host_id,kind).iter().filter_map(|row|Some((row["k"].as_str()?.to_string(),row["v"].as_str().unwrap_or("").to_string())))
+            .filter(|(key,value)| {let mut chars=key.chars();chars.next().is_some_and(|c|c.is_ascii_alphabetic()||c=='_')&&chars.all(|c|c.is_ascii_alphanumeric()||c=='_')&&!value.contains('\0')}).collect()
     }
 
     /// What a terminal of an executor runs: a built-in executor's own
@@ -912,6 +998,11 @@ impl Workbench {
         let Some(executor) = db["custom"].as_array().and_then(|list| list.iter().find(|item| item["id"] == kind)) else {
             let base = agent_command(kind, &db);
             let directory = self.paths.data.join("agent-sessions").join(pty::history_name(id));
+            if host_id!="local" && (kind=="pi" || kind=="omp") && requested.is_none_or(|id|id.starts_with("pello:")) {
+                let windows=db["hosts"].as_array().into_iter().flatten().find(|host|host["id"]==host_id).is_some_and(|host|host["platform"]=="windows");
+                let remote_directory=if windows {format!("(Join-Path $HOME '.pello/sessions/{}')",pty::history_name(id))}else{format!("\"$HOME/.local/state/pello/sessions/{}\"",pty::history_name(id))};
+                return Ok((format!("{base} --session-dir {remote_directory} --continue"),Some(requested.unwrap_or("pello:directory").into()),shell.into()));
+            }
             let launch = pty::resume_command(kind, &base, requested, &directory, shell);
             if launch.0.contains("--session-dir") {
                 let _ = fs::create_dir_all(&directory);
@@ -919,6 +1010,7 @@ impl Workbench {
             return Ok((launch.0, launch.1, shell.to_string()));
         };
         let config = templates::effective_executor(executor, host_id, templates::executor_template(&db, host_id, kind));
+        if requested.is_some() && config.get("session").is_none_or(Value::is_null) {return Err(translate(language,"当前执行器模板缺少会话恢复参数，已保留终端历史",&[] as &[String]))}
         let effective_shell = config["shell"].as_str().filter(|value| !value.is_empty()).unwrap_or(shell).to_string();
         let quote = |text: &str| if effective_shell == "pwsh" || effective_shell == "cmd" { ssh::ps_quote(text) } else { ssh::bash_quote(text) };
         let launch = templates::custom_resume_command(&templates::command_line(&config), requested, config.get("session"), &quote, language)?;
@@ -1035,7 +1127,7 @@ impl Workbench {
         let info = if local {
             self.pty.create(&self.paths.data, &id, &cwd, TEST_KIND, shell, &command, None, false, language, emit.clone(), &env)?
         } else {
-            self.pty.create_remote(&self.paths.data, &id, &cwd.display().to_string(), TEST_KIND, shell, &command, None, false, &host.expect("a remote host"), language, emit.clone())?
+            self.pty.create_remote(&self.paths.data, &id, &cwd.display().to_string(), TEST_KIND, shell, &command, None, false, &host.expect("a remote host"), language, emit.clone(), "", &env)?
         };
         let _ = info;
         let deadline = Instant::now() + TEST_WATCH;
@@ -1216,6 +1308,11 @@ impl Workbench {
         if host.as_ref().is_some_and(|host| host["on"] == false) {
             return Err(translate(language, "这台机器未连接", &[] as &[String]));
         }
+        let host = if let Some(context) = crate::terminal_context::target(project_id) {
+            let mut original = context.host;
+            original["platform"] = json!("linux"); original["terminalRoute"] = context.route;
+            Some(original)
+        } else { host };
         Ok((project, host))
     }
 

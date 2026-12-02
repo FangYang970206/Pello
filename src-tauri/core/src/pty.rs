@@ -2,6 +2,7 @@
 //! Process liveness, Enter, and silence do not mark an agent idle. OSC 7501 wins over OSC 9;4.
 
 use crate::i18n::translate;
+use base64::Engine;
 use crate::shells;
 use crate::ssh;
 use portable_pty::{CommandBuilder, PtySize};
@@ -34,6 +35,8 @@ struct Activity {
     text: String,
     reports: Vec<Report>,
     queries: usize,
+    environment_ready: bool,
+    environment_applied: bool,
 }
 
 struct ProgramStatus {
@@ -46,7 +49,9 @@ impl ProgramStatus {
         let mut text = String::new();
         let mut reports = Vec::new();
         let mut queries = 0;
-        let prefixes = ["\u{1b}]7501;", "\u{1b}]9;4;"];
+        let mut environment_ready = false;
+        let mut environment_applied = false;
+        let prefixes = ["\u{1b}]7501;", "\u{1b}]9;4;", "\u{1b}]777;awb;environment"];
         while !self.pending.is_empty() {
             let Some(at) = self.pending.find("\u{1b}]") else {
                 let hold = if self.pending.ends_with('\u{1b}') { 1 } else { 0 };
@@ -78,7 +83,9 @@ impl ProgramStatus {
             let marker = if bel == Some(end) { 1 } else { 2 };
             let sequence = self.pending[..end].to_string();
             self.pending = self.pending[end + marker..].to_string();
-            if let Some(payload) = sequence.strip_prefix(prefixes[0]) {
+            if sequence == prefixes[2] { environment_ready = true; }
+            else if sequence == format!("{}-applied",prefixes[2]) { environment_applied = true; }
+            else if let Some(payload) = sequence.strip_prefix(prefixes[0]) {
                 if payload == "?" { queries += 1; continue }
                 let mut fields = std::collections::HashMap::<String, String>::new();
                 for pair in payload.split(':') {
@@ -99,7 +106,7 @@ impl ProgramStatus {
                 else if state == "0" || state == "2" || state == "4" { reports.push(Report { state: "waiting", app: None, session: None, protocol: Protocol::Progress }); }
             }
         }
-        Activity { text, reports, queries }
+        Activity { text, reports, queries, environment_ready, environment_applied }
     }
 }
 
@@ -147,6 +154,10 @@ struct Live {
     /// What runs in the terminal was ended to start it again: the command is
     /// typed again once the terminal shows its prompt, or a moment later.
     restart_pending: bool,
+    context: Option<crate::terminal_context::Tracker>,
+    redactor: crate::redactor::Redactor,
+    environment: Option<String>,
+    environment_applied: bool,
 }
 
 /// What a restart of a terminal comes to.
@@ -162,6 +173,7 @@ pub enum Restart {
 
 pub struct Manager {
     sessions: Mutex<HashMap<String, Session>>,
+    secrets: Mutex<HashMap<String,Vec<String>>>,
 }
 
 struct Session {
@@ -176,7 +188,9 @@ struct Session {
 }
 
 impl Manager {
-    pub fn new() -> Self { Self { sessions: Mutex::new(HashMap::new()) } }
+    pub fn new() -> Self { Self { sessions: Mutex::new(HashMap::new()), secrets: Mutex::new(HashMap::new()) } }
+    pub fn set_secrets(&self,id:&str,values:Vec<String>) {self.secrets.lock().expect("log secrets").insert(id.into(),values);}
+    pub fn redact(&self,id:&str,text:&str)->String {self.sessions.lock().expect("pty").get(id).map(|session|session.live.lock().expect("live").redactor.complete(text)).unwrap_or_else(||text.into())}
 
     /// A terminal on this machine. `extra` is environment of the executor
     /// that runs in it, as the settings dialog gives one.
@@ -208,6 +222,8 @@ impl Manager {
         builder.env("PI_PROGRAM_STATUS", "1");
         if cfg!(windows) { builder.env("PI_HARDWARE_CURSOR", "1"); }
         for (key, value) in extra { builder.env(key, value); }
+        if !extra.is_empty() && shell_id != "cmd" { builder.env("PELLO_STARTUP_ENV", packed_environment(extra)); }
+        if shell_id == "cmd" { builder.env("PROMPT",format!("{}$E]133;B$E\\",std::env::var("PROMPT").unwrap_or_else(|_|"$P$G".into()))); }
         builder.cwd(cwd);
         let child = pair.slave.spawn_command(builder).map_err(|error| error.to_string())?;
         let root_pid = child.process_id().unwrap_or(0);
@@ -220,18 +236,35 @@ impl Manager {
         let resize_master = master.clone();
         let stop: Box<dyn FnOnce() + Send> = Box::new(move || { let _ = killer.kill(); });
         let resize: Box<dyn Fn(u16, u16) + Send + Sync> = Box::new(move |cols, rows| { let _ = resize_master.lock().expect("master").resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }); });
-        self.start_session(data, id, cwd, kind, &shell_id, command, agent_session, restore, language, emit, reader, writer, stop, resize, root_pid, true, Some(child), extra)
+        self.start_session(data, id, cwd, kind, &shell_id, command, agent_session, restore, language, emit, reader, writer, stop, resize, root_pid, true, Some(child), extra, None)
     }
-    pub fn create_remote(&self, data: &Path, id: &str, cwd: &str, kind: &str, shell: &str, command: &str, agent_session: Option<&str>, restore: bool, host: &Value, language: &str, emit: Emit) -> Result<Value, String> {
+    pub fn create_remote(&self, data: &Path, id: &str, cwd: &str, kind: &str, shell: &str, command: &str, agent_session: Option<&str>, restore: bool, host: &Value, language: &str, emit: Emit, project_id: &str, extra: &[(String, String)]) -> Result<Value, String> {
         if kind != "shell" && agent_session.unwrap_or("").is_empty() && !load_history(data, id).is_empty() {
             return Err(translate(language, "无法唯一定位旧 Agent 对话，原终端历史已保留；未创建空白对话", &[] as &[String]));
         }
         let shell_id = shells::shell_for_host(host["platform"].as_str().unwrap_or("linux"), shell);
-        let remote = ssh::open_shell(data, host, cwd, language)?;
-        self.start_session(data, id, Path::new(cwd), kind, shell_id, command, agent_session, restore, language, emit, remote.output, remote.input, remote.stop, Box::new(|_, _| {}), 0, false, None, &[])
+        let context = (host["platform"] == "linux").then(|| crate::terminal_context::Tracker::new(id, project_id, host, cwd));
+        let bootstrap = ssh::shell_bootstrap(host, cwd, shell_id, context.as_ref().map(|tracker| tracker.token.as_str()), extra);
+        if host["auth"] != "password" {
+            let pair = portable_pty::native_pty_system().openpty(PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 }).map_err(|error| error.to_string())?;
+            let mut builder = CommandBuilder::new(ssh::ssh_program());
+            let args: Vec<String> = ssh::ssh_batch_args(host).into_iter().filter(|arg| arg != "-T").collect();
+            builder.arg("-tt"); builder.args(args); builder.arg(bootstrap);
+            builder.env("TERM", "xterm-256color"); builder.env("COLORTERM", "truecolor");
+            let child = pair.slave.spawn_command(builder).map_err(|error| error.to_string())?;
+            let root_pid = child.process_id().unwrap_or(0);
+            let mut killer = child.clone_killer();
+            let reader = pair.master.try_clone_reader().map_err(|error| error.to_string())?;
+            let writer = pair.master.take_writer().map_err(|error| error.to_string())?;
+            let master = Arc::new(Mutex::new(pair.master));
+            let resize = Box::new(move |cols, rows| { let _ = master.lock().expect("remote master").resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 }); });
+            return self.start_session(data, id, Path::new(cwd), kind, shell_id, command, agent_session, restore, language, emit, reader, writer, Box::new(move || {let _ = killer.kill();}), resize, root_pid, false, Some(child), extra, context);
+        }
+        let remote = ssh::open_shell_command(data, host, &bootstrap, language)?;
+        self.start_session(data, id, Path::new(cwd), kind, shell_id, command, agent_session, restore, language, emit, remote.output, remote.input, remote.stop, remote.resize, 0, false, None, extra, context)
     }
 
-    fn start_session(&self, data: &Path, id: &str, cwd: &Path, kind: &str, shell: &str, command: &str, agent_session: Option<&str>, restore: bool, language: &str, emit: Emit, reader: Box<dyn Read + Send>, writer: Box<dyn Write + Send>, stop: Box<dyn FnOnce() + Send>, resize: Box<dyn Fn(u16, u16) + Send + Sync>, root_pid: u32, local: bool, child: Option<Box<dyn portable_pty::Child + Send + Sync>>, env: &[(String, String)]) -> Result<Value, String> {
+    fn start_session(&self, data: &Path, id: &str, cwd: &Path, kind: &str, shell: &str, command: &str, agent_session: Option<&str>, restore: bool, language: &str, emit: Emit, reader: Box<dyn Read + Send>, writer: Box<dyn Write + Send>, stop: Box<dyn FnOnce() + Send>, resize: Box<dyn Fn(u16, u16) + Send + Sync>, root_pid: u32, local: bool, child: Option<Box<dyn portable_pty::Child + Send + Sync>>, env: &[(String, String)], context: Option<crate::terminal_context::Tracker>) -> Result<Value, String> {
         let history = if restore { load_history(data, id) } else { String::new() };
         let replay = if restore { restore_history_text(&history, language) } else { String::new() };
         let (hook_stop, listener, hook_token) = start_hook();
@@ -264,6 +297,10 @@ impl Manager {
             pending_end: None,
             closing: false,
             restart_pending: false,
+            context,
+            redactor: crate::redactor::Redactor::new(self.secrets.lock().expect("log secrets").remove(id).unwrap_or_default()),
+            environment: (!local && !env.is_empty()).then(||packed_environment(env)),
+            environment_applied: local || env.is_empty(),
         }));
         let writer = Arc::new(Mutex::new(writer));
         let hook_live = live.clone();
@@ -537,7 +574,7 @@ impl Manager {
 
     pub fn close(&self, id: &str) {
         let Some(session) = self.sessions.lock().expect("pty").remove(id) else { return };
-        session.live.lock().expect("pty live").closing = true;
+        {let mut live=session.live.lock().expect("pty live");flush_journal(id,&mut live);live.closing=true;}
         let root = session.root_pid;
         let rows = snapshot_table();
         let steps = windows_shutdown_plan(&rows, &[root], root != 0 && !rows.is_empty());
@@ -557,7 +594,7 @@ impl Manager {
             record_lifecycle("quit", None);
             return;
         }
-        for (_, session) in &sessions { session.live.lock().expect("pty live").closing = true; }
+        for (id, session) in &sessions { let mut live=session.live.lock().expect("pty live");flush_journal(id,&mut live);live.closing = true; }
         let rows = snapshot_table();
         let roots: Vec<u32> = sessions.iter().map(|(_, session)| session.root_pid).collect();
         let snapshot_ok = roots.iter().any(|root| *root != 0) && !rows.is_empty();
@@ -652,6 +689,8 @@ fn spawn_reader(id: String, mut reader: Box<dyn Read + Send>, live: Arc<Mutex<Li
 fn process_ended(id: &str, live: &Mutex<Live>, emit: &Emit, code: i32) {
     let mut live = live.lock().expect("pty live");
     if live.phase == Phase::Dead { return }
+    flush_journal(id,&mut live);
+    if let Some(context) = live.context.as_mut() {context.dispose();}
     live.phase = Phase::Dead;
     live.input_ready = false;
     live.native_working = false;
@@ -705,14 +744,27 @@ fn console_reply(root_pid: u32, queries: usize) -> Option<Box<dyn FnOnce() + Sen
 
 fn handle_chunk(id: &str, live: &Arc<Mutex<Live>>, writer: &Arc<Mutex<Box<dyn Write + Send>>>, chunk: &str, emit: &Emit) {
     let mut guard = live.lock().expect("pty live");
-    let activity = guard.program.push(chunk);
+    let (chunk, context_changed) = match guard.context.as_mut() {
+        Some(context) => context.push(chunk),
+        None => (chunk.to_string(), false),
+    };
+    let activity = guard.program.push(&chunk);
+    if activity.environment_ready {
+        if let Some(packed) = guard.environment.take() {
+            let payload=format!("{}\n.\n",packed.as_bytes().chunks(512).map(|bytes|std::str::from_utf8(bytes).unwrap()).collect::<Vec<_>>().join("\n"));
+            let _ = writer.lock().expect("writer").write_all(payload.as_bytes());
+        }
+    }
+    if activity.environment_applied { guard.environment_applied = true; }
     let queries = activity.queries;
-    let changed = !activity.reports.is_empty();
+    let changed = context_changed || !activity.reports.is_empty();
     apply_reports(&mut guard, &activity.reports);
     guard.pending.push_str(&activity.text);
     let (visible, prompts) = drain_prompts(&mut guard.pending);
-    let recorded_for_restore = guard.restore;
-    let data = guard.data.clone();
+    if guard.restore && !guard.closing {
+        let record=guard.redactor.push(&chunk);
+        let _=append_ansi(&guard.data,id,&record);
+    }
     // The output of a terminal being closed is kept for its history, as the
     // Electron build keeps it, but the page is done with the terminal and is
     // told nothing more of it.
@@ -737,14 +789,14 @@ fn handle_chunk(id: &str, live: &Arc<Mutex<Live>>, writer: &Arc<Mutex<Box<dyn Wr
     // none, as one made to test an executor, leaves nothing behind. A
     // terminal being closed is recorded no further: the last of what it
     // showed is not written after its history is deleted.
-    if !chunk.is_empty() && recorded_for_restore && !closing { let _ = append_ansi(&data, id, chunk); }
+
     if !visible.is_empty() {
         emit(json!({ "channel": "pty:event", "payload": { "type": "data", "id": id, "data": visible } }));
     }
     if let Some(event) = state_event {
         emit(json!({ "channel": "pty:event", "payload": event }));
     }
-    if !prompts.is_empty() && !closing { arm(id, live, writer, emit, false, prompts.last().copied()); }
+    if (!prompts.is_empty() || activity.environment_applied) && !closing { arm(id, live, writer, emit, false, prompts.last().copied()); }
 }
 
 fn apply_reports(live: &mut Live, reports: &[Report]) {
@@ -836,6 +888,16 @@ pub fn resume_command(kind: &str, command: &str, session: Option<&str>, director
     }
 }
 
+fn packed_environment(env:&[(String,String)])->String {
+    let mut bytes=Vec::new();
+    for (key,value) in env {
+        let mut chars=key.chars();
+        if !chars.next().is_some_and(|c|c.is_ascii_alphabetic()||c=='_') || !chars.all(|c|c.is_ascii_alphanumeric()||c=='_') || value.contains('\0') {continue}
+        bytes.extend_from_slice(key.as_bytes());bytes.push(b'=');bytes.extend_from_slice(value.as_bytes());bytes.push(0);
+    }
+    base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
 fn valid_agent_session(value: &str) -> Option<String> {
     if value.is_empty() || value.len() > 512 { return None }
     if value.chars().all(|char| char.is_ascii_alphanumeric() || ":./@+-_".contains(char)) { Some(value.to_string()) } else { None }
@@ -882,7 +944,7 @@ fn begin_command(id: &str, live: &mut Live, writer: &Mutex<Box<dyn Write + Send>
 
 fn arm(id: &str, live: &Mutex<Live>, writer: &Mutex<Box<dyn Write + Send>>, emit: &Emit, from_timer: bool, prompt_code: Option<i32>) {
     let mut live = live.lock().expect("pty live");
-    if live.phase == Phase::Dead || live.closing { return }
+    if live.phase == Phase::Dead || live.closing || !live.environment_applied { return }
     if from_timer && live.phase != Phase::Starting { return }
     // A shell prompt after a foreground command means that command has exited.
     // Electron clears the native agent there even if the last report was working.
@@ -976,6 +1038,13 @@ fn drain_prompts(pending: &mut String) -> (String, Vec<i32>) {
         };
         visible.push_str(&pending[..start]);
         let rest = pending[start..].to_string();
+        let cmd_marker = "\u{1b}]133;B";
+        if marker.starts_with(&rest) || cmd_marker.starts_with(&rest) { *pending = rest; break; }
+        if rest.starts_with(cmd_marker) {
+            let end=rest.find('\u{7}').map(|end|(end,1)).or_else(||rest.find("\u{1b}\\").map(|end|(end,2)));
+            if let Some((end,len))=end {codes.push(0);*pending=rest[end+len..].to_string();continue;}
+            *pending=rest;break;
+        }
         if rest.starts_with(marker) {
             let Some(end) = rest.find('\u{7}') else {
                 if rest.len() > 80 { visible.push_str(&rest[..1]); *pending = rest[1..].to_string(); continue; }
@@ -1012,6 +1081,8 @@ fn snapshot(id: &str, live: &Live) -> Value {
         "exitCode": live.exit_code,
         "startedAt": live.started_at,
         "inputReady": live.input_ready,
+        "disconnected": !live.local && live.phase == Phase::Dead && !live.closing,
+        "context": live.context.as_ref().map(|context| context.current.clone()).unwrap_or(Value::Null),
         "shell": live.shell,
         "kind": live.kind,
         "agentKind": live.agent_kind,
@@ -1094,6 +1165,11 @@ pub fn save_history(data: &Path, id: &str, text: &str) -> Result<(), String> {
     std::fs::write(&temporary, text).map_err(|error| error.to_string())?;
     std::fs::rename(&temporary, &destination).map_err(|error| error.to_string())?;
     Ok(())
+}
+
+fn flush_journal(id:&str,live:&mut Live) {
+    let tail=live.redactor.flush();
+    if live.restore {let _=append_ansi(&live.data,id,&tail);}
 }
 
 fn append_ansi(data: &Path, id: &str, text: &str) -> Result<(), String> {
@@ -1352,4 +1428,15 @@ mod tests {
         assert_eq!(shift_enter_key(Some("claude"), true, false), b"\x1b[13;2u");
         assert_eq!(shift_enter_key(None, true, false), b"\r");
     }
+}
+
+#[cfg(test)]
+mod prompt_stream_tests {
+ use super::*;
+ #[test]fn prompt_and_environment_markers_survive_every_chunk_boundary(){
+  let input="before\x1b]777;awb;prompt;7\x07after";
+  for split in 0..input.len(){let mut pending=input[..split].to_string();let(a,mut codes)=drain_prompts(&mut pending);pending.push_str(&input[split..]);let(b,next)=drain_prompts(&mut pending);codes.extend(next);assert_eq!(format!("{a}{b}"),"beforeafter","split {split}");assert_eq!(codes,vec![7]);}
+  let mut p=ProgramStatus{pending:String::new()};assert!(!p.push("\x1b]777;awb;environ").environment_ready);assert!(p.push("ment\x07").environment_ready);assert!(p.push("\x1b]777;awb;environment-applied\x07").environment_applied);
+  let mut pending="\x1b]133;B\x1b\\".to_string();assert_eq!(drain_prompts(&mut pending),(String::new(),vec![0]));
+ }
 }

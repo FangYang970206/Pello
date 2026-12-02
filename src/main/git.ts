@@ -1,5 +1,6 @@
 import { t } from '../shared/i18n'
 import { mediaKind } from '../shared/media'
+import { MAX_DOCUMENT_BYTES } from '../shared/types'
 import { execFile } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
@@ -9,8 +10,11 @@ import { createHash, randomUUID } from 'node:crypto'
 import { isUtf8 } from 'node:buffer'
 import type { DirListing, FileContent, FileDiff, GitFile, GitPanel, Host, OsKind, PathCheck, TreeNode } from '../shared/types'
 import { bashQuote, hostPlatform, isAbsPath, joinPath, parentPath, psQuote, sshBatchArgs } from './platform'
-import { remoteCommand, runPasswordCommand } from './ssh'
+import { needsSshClient, remoteCommand, runPasswordCommand } from './ssh'
 import { LINUX_CREATE_SCRIPT, LINUX_RENAME_SCRIPT } from './linux-rename'
+import { remoteGitProgram } from './remote-git'
+import { readRemoteBytes, readRemoteEntry } from './remote-read'
+import { stageAsset } from './asset-snapshots'
 
 const exec = promisify(execFile)
 export const TREE_DEFAULT_IGNORE = ['.git', 'node_modules', 'dist', 'out', '.next', '__pycache__', '.cache']
@@ -43,7 +47,7 @@ async function run(target: Target, command: string, input?: string, maxBuffer = 
     target.platform === 'windows'
       ? ['powershell.exe', '-NoProfile', '-Command', command]
       : ['bash', '-lc', command]
-  if (target.host.auth === 'password') return runPasswordCommand(target.host, remoteCommand(target.host, remote), input, maxBuffer)
+  if (needsSshClient(target.host)) return runPasswordCommand(target.host, remoteCommand(target.host, remote), input, maxBuffer)
   const args = sshBatchArgs(target.host, [remoteCommand(target.host, remote)])
   const operation = exec('ssh', args, { timeout: 20000, maxBuffer, windowsHide: true })
   if (input !== undefined) operation.child.stdin?.end(input)
@@ -52,20 +56,18 @@ async function run(target: Target, command: string, input?: string, maxBuffer = 
 }
 
 function gitBin(target: Target, args: string[]): string {
+  if (target.platform === 'linux') return ['python3', '-c', remoteGitProgram(), target.cwd, ...args].map(bashQuote).join(' ')
   const quoted = args.map((a) => (target.platform === 'windows' ? psQuote(a) : bashQuote(a))).join(' ')
   const cwd = target.platform === 'windows' ? psQuote(target.cwd) : bashQuote(target.cwd)
-  return `${target.platform === 'windows' ? '[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); ' : ''}git -C ${cwd} -c core.quotepath=false ${quoted}`
+  return `${target.platform === 'windows' ? '[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); ' : ''}git --no-optional-locks -C ${cwd} -c core.quotepath=false -c diff.autoRefreshIndex=false ${quoted}`
 }
 
 async function git(target: Target, args: string[]): Promise<string> {
-  try {
-    return await run(target, gitBin(target, args))
-  } catch (err) {
-    const e = err as { stdout?: string; stderr?: string }
-    const stdout = e.stdout || ''
-    if (stdout) return stdout
-    throw err
+  if (!target.host || target.host.id === 'local') {
+    const { stdout } = await exec('git', ['--no-optional-locks', '-C', target.cwd, '-c', 'core.quotepath=false', '-c', 'diff.autoRefreshIndex=false', ...args], { timeout: 20000, maxBuffer: 12_000_000, windowsHide: true })
+    return stdout
   }
+  return run(target, gitBin(target, args))
 }
 
 function parseBranch(status: string): string {
@@ -77,8 +79,10 @@ function parseBranch(status: string): string {
   return body.split('...')[0].trim()
 }
 
-function parseStatus(text: string): { branch: string; files: { path: string; st: GitFile['st']; untracked: boolean }[] } {
-  const files: { path: string; st: GitFile['st']; untracked: boolean }[] = []
+type StatusEntry = { path: string; st: GitFile['st']; untracked: boolean; previousPath?: string; stagedAddition?: boolean }
+
+function parseStatus(text: string): { branch: string; files: StatusEntry[] } {
+  const files: StatusEntry[] = []
   const nul = text.includes('\0'), entries = nul ? text.split('\0') : text.split(/\r?\n/)
   for (let index = 0; index < entries.length; index++) {
     const line = entries[index]
@@ -86,12 +90,16 @@ function parseStatus(text: string): { branch: string; files: { path: string; st:
     if (line.length < 4) continue
     const xy = line.slice(0, 2)
     let file = line.slice(3)
-    if (nul && /[RC]/.test(xy)) index++ // In -z format the new name comes first, followed by the old name.
+    let previousPath: string | undefined
+    if (nul && /[RC]/.test(xy)) {
+      const oldPath = entries[++index] // In -z format the new name comes first.
+      if (xy.includes('R')) previousPath = oldPath
+    }
     if (!nul) { const arrow = file.indexOf(' -> '); if (arrow !== -1) file = file.slice(arrow + 4) }
     if (xy === '??') files.push({ path: file, st: 'A', untracked: true })
-    else if (xy.includes('D')) files.push({ path: file, st: 'D', untracked: false })
+    else if (xy.includes('D')) files.push({ path: file, st: 'D', untracked: false, stagedAddition: xy[0] === 'A' })
     else if (xy.includes('A')) files.push({ path: file, st: 'A', untracked: false })
-    else files.push({ path: file, st: 'M', untracked: false })
+    else files.push({ path: file, st: 'M', untracked: false, previousPath })
   }
   return { branch: parseBranch(text), files }
 }
@@ -111,18 +119,31 @@ function parseNumstat(text: string): Map<string, [number, number]> {
   return map
 }
 
-async function countLines(target: Target, rel: string): Promise<number> {
+const lineCounts = new Map<string, { stamp: string; lines: number }>()
+async function countLines(target: Target, rel: string, resolvedRoot?: string): Promise<number> {
   try {
     if (!target.host || target.host.id === 'local') {
-      const abs = path.resolve(target.cwd, rel)
-      if (!inside(target.cwd, abs)) return 0
-      const buf = fs.readFileSync(abs)
-      if (buf.includes(0)) return 0
-      if (buf.length === 0) return 0
-      let n = 0
-      for (const b of buf) if (b === 10) n++
-      if (buf[buf.length - 1] !== 10) n++
-      return n
+      const root = resolvedRoot ?? await fs.promises.realpath(target.cwd)
+      const candidate = path.resolve(root, cleanRelative(rel))
+      const abs = await fs.promises.realpath(candidate)
+      if (!inside(root, abs)) return 0
+      const stat = await fs.promises.lstat(candidate)
+      if (!stat.isFile()) return 0
+      const stamp = `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`
+      const cached = lineCounts.get(abs)
+      if (cached?.stamp === stamp) return cached.lines
+      let n = 0, last = -1
+      const chunks = stat.size <= 2_000_000 ? [await fs.promises.readFile(abs)] : fs.createReadStream(abs)
+      for await (const chunk of chunks) {
+        const bytes = chunk as Buffer
+        if (bytes.includes(0)) return 0
+        for (let index = bytes.indexOf(10); index !== -1; index = bytes.indexOf(10, index + 1)) n++
+        last = bytes[bytes.length - 1]
+      }
+      const lines = n + Number(last !== -1 && last !== 10)
+      if (lineCounts.size >= 10000) lineCounts.delete(lineCounts.keys().next().value!)
+      lineCounts.set(abs, { stamp, lines })
+      return lines
     }
     const abs = joinPath(target.platform, target.cwd, rel)
     const q = target.platform === 'windows' ? psQuote(abs) : bashQuote(abs)
@@ -138,7 +159,8 @@ async function singleGitStatus(target: Target): Promise<GitPanel & { flags: Reco
   let status: string
   try {
     status = await git(target, ['status', '--porcelain=v1', '-z', '-uall', '-b', '--', '.'])
-  } catch {
+  } catch (error) {
+    if (!String((error as { stderr?: string }).stderr).includes('not a git repository')) throw error
     return { isRepo: false, branch: '', files: [], flags: {} }
   }
   if (!status.trim() && !(await isRepo(target))) return { isRepo: false, branch: '', files: [], flags: {} }
@@ -157,13 +179,27 @@ async function singleGitStatus(target: Target): Promise<GitPanel & { flags: Reco
   }
   const flags: Record<string, boolean> = {}
   const files: GitFile[] = []
+  const counts = new Map<string, number>()
+  const untracked = parsed.files.filter((file) => file.untracked)
+  // Keep one physical root for this scan. Each candidate still resolves its
+  // current ancestors and checks the boundary before consulting line counts.
+  const resolvedRoot = untracked.length && (!target.host || target.host.id === 'local') ? await fs.promises.realpath(target.cwd).catch(() => undefined) : undefined
+  let next = 0
+  await Promise.all(Array.from({ length: Math.min(8, untracked.length) }, async () => {
+    while (next < untracked.length) {
+      const file = untracked[next++]
+      counts.set(file.path, await countLines(target, file.path, resolvedRoot))
+    }
+  }))
   for (const f of parsed.files) {
+    // A staged deletion followed by a new file at the same path remains a tracked change.
+    if (f.untracked && flags[f.path] === false) continue
     flags[f.path] = f.untracked
     let add = 0
     let del = 0
     const stat = nums.get(f.path)
     if (stat) [add, del] = stat
-    else if (f.untracked) add = await countLines(target, f.path)
+    else if (f.untracked) add = counts.get(f.path) || 0
     else if (f.st === 'D') del = stat?.[1] || 0
     files.push({ path: f.path, st: f.st, add, del })
   }
@@ -173,7 +209,7 @@ async function singleGitStatus(target: Target): Promise<GitPanel & { flags: Reco
 type Discovery = { roots: string[]; errors: string[] }
 const discoveries = new Map<string, { at: number; value: Promise<Discovery> }>()
 const statusRequests = new Map<string, Promise<GitPanel & { flags: Record<string, boolean> }>>()
-const targetKey = (target: Target) => `${target.host?.id || 'local'}:${target.platform}:${target.cwd}`
+const targetKey = (target: Target) => `${target.host?.id || 'local'}:${JSON.stringify(target.host?.terminalRoute || [])}:${target.platform}:${target.cwd}`
 
 async function discoverRepositories(target: Target): Promise<Discovery> {
   const key = targetKey(target), cached = discoveries.get(key)
@@ -215,9 +251,9 @@ async function discoverRepositories(target: Target): Promise<Discovery> {
 /** A workspace may be a repository or a directory containing independent repositories. */
 export async function gitStatus(target: Target, rescan = false): Promise<GitPanel & { flags: Record<string, boolean> }> {
   const key = targetKey(target)
-  if (rescan) { await statusRequests.get(key)?.catch(() => undefined); discoveries.delete(key) }
   const pending = statusRequests.get(key)
   if (pending) return pending
+  if (rescan) discoveries.delete(key)
   const request = (async () => {
     const root = await singleGitStatus(target)
     if (root.isRepo) return root
@@ -293,31 +329,49 @@ const versionOf = (buffer: Buffer) => createHash('sha256').update(buffer).digest
 const missingFile = (): FileContent => ({ text: '', binary: false, missing: true, version: null })
 function decodeFile(buf: Buffer): FileContent {
   const binary = looksBinary(buf) || !isUtf8(buf)
-  return { text: binary ? '' : buf.toString('utf8'), binary, missing: false, version: versionOf(buf), tooBig: buf.length > 2_000_000 }
+  return { text: binary ? '' : buf.toString('utf8'), binary, missing: false, version: versionOf(buf) }
 }
+
+async function readLocalBytes(cwd: string, rel: string, limit: number, knownStamp?: string) {
+  const abs = localPath(cwd, rel)
+  const handle = await fs.promises.open(abs, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0) | (fs.constants.O_NOFOLLOW || 0))
+  try {
+    const stat = await handle.stat({ bigint: true })
+    if (!stat.isFile()) throw new Error(t("不是安全的普通文件"))
+    const stampOf = (value: typeof stat) => `${value.dev}:${value.ino}:${value.size}:${value.mtimeNs}:${value.ctimeNs}`
+    const stamp = stampOf(stat)
+    if (stamp === knownStamp) return { stamp, unchanged: true }
+    if (stat.size > limit) return { stamp, tooBig: true }
+    const bytes = Buffer.alloc(Number(stat.size))
+    let offset = 0
+    while (offset < bytes.length) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset)
+      if (!bytesRead) break
+      offset += bytesRead
+    }
+    if (offset !== bytes.length || stampOf(await handle.stat({ bigint: true })) !== stamp) throw new Error(t("读取版本期间文件已更改"))
+    return { stamp, bytes }
+  } finally { await handle.close() }
+}
+
+const oversizedFile = (): FileContent => ({ text: '', binary: false, missing: false, version: null, tooBig: true })
 
 async function readLocal(cwd: string, rel: string): Promise<FileContent> {
   try {
-    return decodeFile(fs.readFileSync(localPath(cwd, rel)))
-  } catch {
-    return missingFile()
-  }
+    const result = await readLocalBytes(cwd, rel, 2_000_000)
+    return result.bytes ? decodeFile(result.bytes) : oversizedFile()
+  } catch { return missingFile() }
 }
 
 async function readRemote(target: Target, rel: string): Promise<FileContent> {
   rel = cleanRelative(rel)
-  const abs = joinPath(target.platform, target.cwd, rel)
-  const q = target.platform === 'windows' ? psQuote(abs) : bashQuote(abs)
   try {
-    const b64 =
-      target.platform === 'windows'
-        ? `[Convert]::ToBase64String([IO.File]::ReadAllBytes(${q}))`
-        : `base64 -w 0 ${q} 2>/dev/null || base64 ${q}`
-    const out = (await run(target, b64)).trim()
-    const buf = Buffer.from(out, 'base64')
-    return decodeFile(buf)
-  } catch {
-    return missingFile()
+    return decodeFile(await readRemoteBytes(target, rel, 2_000_000))
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code
+    if (code === 'ENOENT') return missingFile()
+    if (code === 'EFBIG') return oversizedFile()
+    throw error
   }
 }
 
@@ -339,7 +393,7 @@ export async function gitDiff(target: Target, rel: string, untracked: boolean): 
   const before = head
   const after = work.missing ? '' : work.text
   const fileSt: GitFile['st'] = work.missing && !untracked ? 'D' : untracked ? 'A' : 'M'
-  if (before.length + after.length > MAX_DIFF) {
+  if (work.tooBig || before.length + after.length > MAX_DIFF) {
     return { path: rel, st: fileSt, before: '', after: '', binary: false, tooBig: true }
   }
   return { path: rel, st: fileSt, before, after, binary: false, tooBig: false }
@@ -347,16 +401,83 @@ export async function gitDiff(target: Target, rel: string, untracked: boolean): 
 
 export async function gitDiscard(target: Target, rel: string, untracked: boolean): Promise<void> {
   const owner = await owningRepository(target, rel)
-  target = owner.target; rel = owner.relative
+  const literal = ['--literal-pathspecs']
+  const paths = [owner.relative]
+  const status = await git(owner.target, [...literal, 'status', '--porcelain=v1', '-z', '-uall', '-b', '--no-renames', '--', ...paths])
+  const entry = parseStatus(status).files.find((file) => file.path === owner.relative)
+  if (!entry || entry.untracked !== untracked) throw new Error(t("Git 状态已更改，请刷新后重试"))
   if (untracked) {
-    await git(target, ['clean', '-f', '--', rel])
+    if (!target.host || target.host.id === 'local') {
+      const root = fs.realpathSync.native(target.cwd)
+      const absolute = path.resolve(root, cleanRelative(rel))
+      if (!inside(root, fs.realpathSync.native(path.dirname(absolute)))) throw new Error(t("路径超出项目目录"))
+      await fs.promises.unlink(absolute)
+    } else await removeRemoteEntry(target, rel, false)
     return
   }
-  try {
-    await git(target, ['restore', '--source=HEAD', '--worktree', '--staged', '--', rel])
-  } catch {
-    await git(target, ['checkout', 'HEAD', '--', rel])
+  if (entry.st === 'A' || entry.stagedAddition) {
+    if (/^## (No commits yet on |Initial commit on )/.test(status)) {
+      await git(owner.target, [...literal, 'rm', '-f', '--', ...paths])
+      return
+    }
+    const renamed = parseStatus(await git(owner.target, ['status', '--porcelain=v1', '-z', '-uno', '--renames'])).files.find((file) => file.path === owner.relative)
+    if (renamed?.previousPath) {
+      const api = target.platform === 'windows' ? path.win32 : path.posix
+      const original = api.relative(target.cwd, api.resolve(owner.target.cwd, renamed.previousPath))
+      if (original === '..' || original.startsWith(`..${api.sep}`) || api.isAbsolute(original)) throw new Error(t("路径超出项目目录"))
+      paths.push(renamed.previousPath)
+    }
   }
+  await git(owner.target, [...literal, 'restore', '--source=HEAD', '--worktree', '--staged', '--', ...paths])
+}
+
+export async function prepareGitIgnore(target: Target, entry: string, directory: boolean, repository: string) {
+  const relativePath = cleanRelative(entry), repo = cleanRelative(repository)
+  if (!relativePath || /[\r\n]/.test(relativePath) || (repo && !relativePath.startsWith(`${repo}/`))) throw new Error(t("无法将此路径加入 .gitignore"))
+  const owner = await owningRepository(target, relativePath)
+  const api = target.platform === 'windows' ? path.win32 : path.posix
+  const scope = api.relative(owner.target.cwd, api.resolve(target.cwd, repo))
+  // When the workspace starts below the repository root, keep the rule inside the workspace.
+  if ((repo && scope) || scope === '..' || scope.startsWith(`..${api.sep}`) || api.isAbsolute(scope)) throw new Error(t("路径超出 Git 仓库"))
+  const relative = repo ? relativePath.slice(repo.length + 1) : relativePath
+  if (relative.toLowerCase() === '.gitignore') throw new Error(t("不能忽略用于写入规则的 .gitignore"))
+  const pattern = '/' + relative.replace(/[\\*?[\]]/g, '\\$&') + (directory ? '/' : '')
+  return { path: repo ? `${repo}/.gitignore` : '.gitignore', pattern, owner, directory }
+}
+
+export async function applyGitIgnore(target: Target, rule: Awaited<ReturnType<typeof prepareGitIgnore>>): Promise<void> {
+  const { owner, directory } = rule
+  const args = ['--cached', '--ignore-unmatch', ...(directory ? ['-r'] : []), '--', owner.relative]
+  // Check for staged content that exists neither on disk nor in HEAD before changing the ignore file.
+  await git(owner.target, ['--literal-pathspecs', 'rm', '--dry-run', ...args])
+  await appendGitIgnore(target, rule.path, rule.pattern)
+  try {
+    await git(owner.target, ['check-ignore', '--no-index', '--quiet', '--', './' + owner.relative + (directory ? '/' : '')])
+  } catch (error) {
+    throw new Error(t("已写入 .gitignore，但 Git 未应用此规则。请检查更靠近该路径的忽略规则。"), { cause: error })
+  }
+  try {
+    await git(owner.target, ['--literal-pathspecs', 'rm', ...args])
+  } catch (error) {
+    const detail = (error as { stderr?: string }).stderr?.trim()
+    throw new Error(t("已写入 .gitignore，但未能从索引移除，请重试。") + (detail ? ' ' + detail : ''), { cause: error })
+  }
+}
+
+export async function appendGitIgnore(target: Target, rel: string, pattern: string): Promise<FileContent> {
+  if (!target.host || target.host.id === 'local') {
+    const abs = path.resolve(fs.realpathSync.native(target.cwd), rel)
+    if (fs.lstatSync(abs, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(t("不支持链接目录"))
+  }
+  const current = await readFile(target, rel)
+  if (current.binary || current.tooBig) throw new Error(t("无法编辑 .gitignore，请确认它是可编辑的 UTF-8 文本"))
+  const text = current.text
+  const existing = text.replace(/^\uFEFF/, '')
+  const lines = existing.split(/\r?\n/)
+  const lastRule = lines.lastIndexOf(pattern)
+  if (lastRule >= 0 && !lines.slice(lastRule + 1).some((line) => line.startsWith('!'))) return current
+  const eol = text.includes('\r\n') ? '\r\n' : '\n'
+  return writeFile(target, rel, text + (existing && !existing.endsWith('\n') ? eol : '') + pattern + eol, current.version)
 }
 
 function sortNodes(nodes: TreeNode[]): TreeNode[] {
@@ -371,8 +492,8 @@ function cleanRelative(rel: string): string {
 }
 
 function localPath(cwd: string, rel: string): string {
-  const root = fs.realpathSync(cwd)
-  const abs = fs.realpathSync(path.resolve(root, cleanRelative(rel)))
+  const root = fs.realpathSync.native(cwd)
+  const abs = fs.realpathSync.native(path.resolve(root, cleanRelative(rel)))
   if (!inside(root, abs)) throw new Error(t("路径超出项目目录"))
   return abs
 }
@@ -423,15 +544,15 @@ export async function createTreeEntry(target: Target, parent: string, name: stri
 /** Rename without replacing an existing destination. */
 export async function renameTreeEntry(target: Target, rel: string, name: string, directory: boolean): Promise<string> {
   const clean = cleanRelative(rel)
-  return relocateTreeEntry(target, clean, clean.split('/').slice(0, -1).join('/'), name, directory)
+  return (await relocateTreeEntry(target, clean, clean.split('/').slice(0, -1).join('/'), name, directory, false)).path
 }
 
-export async function moveTreeEntry(target: Target, rel: string, destinationParent: string, directory: boolean): Promise<string> {
+export async function moveTreeEntry(target: Target, rel: string, destinationParent: string, directory: boolean) {
   const clean = cleanRelative(rel)
-  return relocateTreeEntry(target, clean, destinationParent, clean.split('/').pop() || '', directory)
+  return relocateTreeEntry(target, clean, destinationParent, clean.split('/').pop() || '', directory, true)
 }
 
-async function relocateTreeEntry(target: Target, rel: string, destinationParent: string, name: string, directory: boolean): Promise<string> {
+async function relocateTreeEntry(target: Target, rel: string, destinationParent: string, name: string, directory: boolean, detectConflict: boolean) {
   rel = cleanRelative(rel)
   if (!rel) throw new Error(t("不能重命名项目根目录"))
   destinationParent = cleanRelative(destinationParent)
@@ -441,18 +562,22 @@ async function relocateTreeEntry(target: Target, rel: string, destinationParent:
   const nextRel = [destinationParent, name].filter(Boolean).join('/')
   const comparable = (value: string) => target.platform === 'windows' ? value.toLowerCase() : value
   if (directory && (comparable(destinationParent) === comparable(rel) || comparable(destinationParent).startsWith(`${comparable(rel)}/`))) throw new Error(t("不能移入自身或子目录"))
-  if (rel === nextRel) return rel
+  if (comparable(rel).startsWith(`${comparable(nextRel)}/`)) throw new Error(t("不能覆盖包含来源的目录"))
+  if (rel === nextRel) return { path: rel, conflict: false }
   if (target.platform === 'linux') {
-    await run(target, `python3 -c ${bashQuote(LINUX_RENAME_SCRIPT())} ${bashQuote(target.cwd)} ${bashQuote(rel)} ${bashQuote(name)} ${directory ? '1' : '0'} ${bashQuote(destinationParent)}`)
-    return nextRel
+    const output = await run(target, `python3 -c ${bashQuote(LINUX_RENAME_SCRIPT())} ${bashQuote(target.cwd)} ${bashQuote(rel)} ${bashQuote(name)} ${directory ? '1' : '0'} ${bashQuote(destinationParent)}${detectConflict ? ' conflict' : ''}`)
+    return { path: nextRel, conflict: output.trim() === 'PELLO_MOVE_CONFLICT' }
   }
   const walk = [...parts, oldName].map((part) => `$walk=Join-Path $walk ${psQuote(part)}; $item=Get-Item -LiteralPath $walk -Force -ErrorAction Stop; if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw ${psQuote(t("不支持通过符号链接重命名"))} }`).join('; ')
   const targetWalk = destinationParent ? destinationParent.split('/').map((part) => `$parent=Join-Path $parent ${psQuote(part)}; $parentItem=Get-Item -LiteralPath $parent -Force -ErrorAction Stop; if (($parentItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not $parentItem.PSIsContainer) { throw ${psQuote(t("目标不是安全目录"))} }`).join('; ') : ''
   const move = directory ? '[IO.Directory]::Move' : '[IO.File]::Move'
   const temporary = `.awb-rename-${randomUUID()}`
-  const command = `$ErrorActionPreference='Stop'; $root=(Resolve-Path -LiteralPath ${psQuote(target.cwd)} -ErrorAction Stop).Path; $walk=$root; ${walk}; if ($item.PSIsContainer -ne $${directory ? 'true' : 'false'}) { throw ${psQuote(t("文件类型已更改"))} }; $parent=$root; ${targetWalk ? `${targetWalk}; ` : ''}$dest=Join-Path $parent ${psQuote(name)}; if ([String]::Equals($walk,$dest,[StringComparison]::OrdinalIgnoreCase)) { $temp=Join-Path $parent ${psQuote(temporary)}; ${move}($walk,$temp); try { ${move}($temp,$dest) } catch { try { ${move}($temp,$walk) } catch { throw (${psQuote(t("重命名失败，原对象保留于 "))}+$temp) }; throw } } else { ${move}($walk,$dest) }`
-  await run(target, command)
-  return nextRel
+  const moveAcross = detectConflict
+    ? `try { ${move}($walk,$dest) } catch { if (Test-Path -LiteralPath $dest) { 'PELLO_MOVE_CONFLICT' } else { throw } }`
+    : `${move}($walk,$dest)`
+  const command = `$ErrorActionPreference='Stop'; $root=(Resolve-Path -LiteralPath ${psQuote(target.cwd)} -ErrorAction Stop).Path; $walk=$root; ${walk}; if ($item.PSIsContainer -ne $${directory ? 'true' : 'false'}) { throw ${psQuote(t("文件类型已更改"))} }; $parent=$root; ${targetWalk ? `${targetWalk}; ` : ''}$dest=Join-Path $parent ${psQuote(name)}; if ([String]::Equals($walk,$dest,[StringComparison]::OrdinalIgnoreCase)) { $temp=Join-Path $parent ${psQuote(temporary)}; ${move}($walk,$temp); try { ${move}($temp,$dest) } catch { try { ${move}($temp,$walk) } catch { throw (${psQuote(t("重命名失败，原对象保留于 "))}+$temp) }; throw } } else { ${moveAcross} }`
+  const output = await run(target, command)
+  return { path: nextRel, conflict: output.trim() === 'PELLO_MOVE_CONFLICT' }
 }
 
 /** Permanently remove a remote descendant after checking every path component. */
@@ -474,11 +599,11 @@ export async function removeRemoteEntry(target: Target, rel: string, directory: 
 }
 
 /** List one level on demand. Directory depth no longer truncates the tree. */
-export async function fileTree(target: Target, rel = '', ignored: ReadonlySet<string> = IGNORE): Promise<TreeNode[]> {
+export async function fileTree(target: Target, rel = '', ignored: ReadonlySet<string> = IGNORE, sorted = true): Promise<TreeNode[]> {
   rel = cleanRelative(rel)
   let entries: { name: string; dir: boolean }[]
   if (!target.host || target.host.id === 'local') {
-    entries = fs.readdirSync(localPath(target.cwd, rel), { withFileTypes: true })
+    entries = (await fs.promises.readdir(localPath(target.cwd, rel), { withFileTypes: true }))
       .filter((entry) => entry.isDirectory() || entry.isFile())
       .map((entry) => ({ name: entry.name, dir: entry.isDirectory() }))
   } else {
@@ -493,20 +618,31 @@ export async function fileTree(target: Target, rel = '', ignored: ReadonlySet<st
       entries = text.split('\0').filter(Boolean).map((entry) => ({ name: entry.slice(1), dir: entry[0] === 'd' }))
     }
   }
-  return sortNodes(entries.filter((entry) => !entry.dir || !ignored.has(entry.name)).map((entry) => ({
+  const nodes = entries.filter((entry) => !entry.dir || !ignored.has(entry.name)).map((entry) => ({
     name: entry.name, dir: entry.dir, path: rel ? `${rel}/${entry.name}` : entry.name
-  })))
+  }))
+  return sorted ? sortNodes(nodes) : nodes
 }
 
-export async function readFile(target: Target, rel: string): Promise<FileContent> {
-  if (mediaKind(rel)) {
-    try {
-      const bytes = await readAsset(target, rel)
-      return { text: '', binary: true, missing: false, version: versionOf(bytes) }
-    } catch { return missingFile() }
+export function readFile(target: Target, rel: string): Promise<FileContent>
+export function readFile(target: Target, rel: string, stamp: string | undefined): Promise<FileContent | null>
+export async function readFile(target: Target, rel: string, stamp?: string): Promise<FileContent | null> {
+  rel = cleanRelative(rel)
+  const media = mediaKind(rel)
+  const limit = media ? 12_000_000 : MAX_DOCUMENT_BYTES
+  try {
+    const result = !target.host || target.host.id === 'local'
+      ? await readLocalBytes(target.cwd, rel, limit, stamp)
+      : await readRemoteEntry(target, rel, limit, stamp)
+    if (result.unchanged) return null
+    if (!result.bytes || result.tooBig) return { ...oversizedFile(), fileStamp: result.stamp }
+    const bytes = result.bytes
+    if (media) return { text: '', binary: true, missing: false, version: versionOf(bytes), fileStamp: result.stamp, assetToken: stageAsset(target, rel, bytes) }
+    return { ...decodeFile(bytes), fileStamp: result.stamp, assetToken: /\.html?$/i.test(rel) ? stageAsset(target, rel, bytes) : undefined }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return missingFile()
+    throw error
   }
-  if (!target.host || target.host.id === 'local') return readLocal(target.cwd, rel)
-  return readRemote(target, rel)
 }
 
 /** Read preview assets through the same project boundary as the editor. */
@@ -514,18 +650,15 @@ export async function readAsset(target: Target, rel: string): Promise<Buffer> {
   rel = cleanRelative(rel)
   if (!rel) throw new Error(t("文件路径不能为空"))
   if (!target.host || target.host.id === 'local') {
-    const abs = localPath(target.cwd, rel)
-    if (fs.statSync(abs).size > 12_000_000) throw new Error(t("预览资源超过 12 MB"))
-    return fs.readFileSync(abs)
+    const result = await readLocalBytes(target.cwd, rel, 12_000_000)
+    if (!result.bytes) throw new Error(t("预览资源超过 12 MB"))
+    return result.bytes
   }
-  const abs = joinPath(target.platform, target.cwd, rel)
-  const q = target.platform === 'windows' ? psQuote(abs) : bashQuote(abs)
-  const command = target.platform === 'windows'
-    ? `$ErrorActionPreference='Stop'; $root=(Resolve-Path -LiteralPath ${psQuote(target.cwd)} -ErrorAction Stop).Path.TrimEnd('\\')+'\\'; $file=[IO.Path]::GetFullPath(${q}); if (-not $file.StartsWith($root,[StringComparison]::OrdinalIgnoreCase)) { throw ${psQuote(t("非法路径"))} }; $walk=$root; foreach ($part in $file.Substring($root.Length).Split('\\')) { $walk=Join-Path $walk $part; if ((Get-Item -LiteralPath $walk -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw ${psQuote(t("符号链接不可预览"))} } }; if ((Get-Item -LiteralPath $file).Length -gt 12000000) { throw ${psQuote(t("预览资源超过 12 MB"))} }; [Convert]::ToBase64String([IO.File]::ReadAllBytes($file))`
-    : `root=$(cd -P -- ${bashQuote(target.cwd)} && pwd); file=${q}; [ ! -L "$file" ] || exit 1; parent=$(cd -P -- "$(dirname -- "$file")" && pwd) || exit 1; root=\${root%/}; case "$parent/" in "$root/"*) if [ "$(wc -c < "$file")" -gt 12000000 ]; then printf '%s' ${bashQuote(t("预览资源超过 12 MB"))} >&2; exit 1; fi; base64 "$file" ;; *) exit 1;; esac`
-  const bytes = Buffer.from((await run(target, command, undefined, 17_000_000)).trim(), 'base64')
-  if (bytes.length > 12_000_000) throw new Error(t("预览资源超过 12 MB"))
-  return bytes
+  try { return await readRemoteBytes(target, rel) }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EFBIG') throw new Error(t('预览资源超过 12 MB'), { cause: error })
+    throw error
+  }
 }
 
 async function createMissingFile(target: Target, rel: string, bytes: Buffer): Promise<FileContent> {
@@ -540,7 +673,7 @@ async function createMissingFile(target: Target, rel: string, bytes: Buffer): Pr
       // replace another writer's newly created file on POSIX, link() cannot.
       fs.linkSync(temporary, destination)
     } finally { if (fs.existsSync(temporary)) fs.unlinkSync(temporary) }
-    return readLocal(target.cwd, rel)
+    return decodeFile(bytes)
   }
   if (target.platform === 'windows') {
     const command = `$ErrorActionPreference='Stop'
@@ -571,32 +704,33 @@ finally:
 `
     await run(target, `python3 -c ${bashQuote(program)} ${bashQuote(target.cwd)} ${bashQuote(parent)} ${bashQuote(name)}`, bytes.toString('base64'))
   }
-  return readRemote(target, rel)
+  return decodeFile(bytes)
 }
 
 export async function writeFile(target: Target, rel: string, text: string, version: string | null): Promise<FileContent> {
   rel = cleanRelative(rel)
   if (!rel || (version !== null && !/^[a-f0-9]{64}$/.test(version))) throw new Error(t("请先读取文件再保存"))
   const bytes = Buffer.from(text, 'utf8')
-  if (bytes.length > 2_000_000) throw new Error(t("文件超过 2 MB，无法在内置编辑器中保存"))
+  if (bytes.length > MAX_DOCUMENT_BYTES) throw new Error(t("文件超过 10 MB，无法在内置编辑器中保存"))
   if (version === null) return createMissingFile(target, rel, bytes)
   const conflict = () => new Error(t("文件已被其他程序修改，请重新读取后合并更改"))
   if (!target.host || target.host.id === 'local') {
     const abs = localPath(target.cwd, rel)
-    const current = fs.readFileSync(abs)
-    if (versionOf(current) !== version) throw conflict()
+    const { bytes: current } = await readLocalBytes(target.cwd, rel, MAX_DOCUMENT_BYTES)
+    if (!current || versionOf(current) !== version) throw conflict()
     if (looksBinary(current) || !isUtf8(current)) throw new Error(t("只能编辑 UTF-8 文本文件"))
     const temp = `${abs}.awb-${randomUUID()}.tmp`
     try {
-      fs.writeFileSync(temp, bytes, { flag: 'wx', mode: fs.statSync(abs).mode })
-      if (versionOf(fs.readFileSync(abs)) !== version) throw conflict()
-      fs.renameSync(temp, abs)
+      await fs.promises.writeFile(temp, bytes, { flag: 'wx', mode: (await fs.promises.stat(abs)).mode })
+      const { bytes: latest } = await readLocalBytes(target.cwd, rel, MAX_DOCUMENT_BYTES)
+      if (!latest || localPath(target.cwd, rel) !== abs || versionOf(latest) !== version) throw conflict()
+      await fs.promises.rename(temp, abs)
     } finally {
-      if (fs.existsSync(temp)) fs.unlinkSync(temp)
+      await fs.promises.unlink(temp).catch((error: NodeJS.ErrnoException) => { if (error.code !== 'ENOENT') throw error })
     }
-    return readLocal(target.cwd, rel)
+    return decodeFile(bytes)
   }
-  const before = await readRemote(target, rel)
+  const before = await readFile(target, rel)
   if (before.missing) throw new Error(t("文件不存在"))
   if (before.version !== version) throw conflict()
   if (before.binary) throw new Error(t("只能编辑 UTF-8 文本文件"))
@@ -647,7 +781,7 @@ printf saved`
     if (detail.includes('AWB_UNSAFE_PATH')) throw new Error(t("无法保存项目目录外的文件或符号链接"), { cause: error })
     throw error
   }
-  return readRemote(target, rel)
+  return decodeFile(bytes)
 }
 
 export async function checkPath(target: Target, input: string): Promise<PathCheck> {
@@ -727,3 +861,27 @@ export function targetFor(cwd: string, host: Host | null): Target {
 }
 
 export type { Target }
+
+/** Git's index avoids re-reading every directory for each filename keystroke.
+ * No gitignore rules are applied: Pello's editable ignore list owns this search.
+ * Results are candidates only; callers still verify current file type/boundary.
+ */
+export async function localFileNameCandidates(target: Target, query: string, ignored: Set<string>, signal: AbortSignal): Promise<string[] | null> {
+  if (target.host && target.host.id !== 'local') return null
+  try {
+    const exclusions = ['**/.*/**', ...[...ignored].map((name) => `**/${name.replace(/[\\*?[\]]/g, '\\$&')}/**`)]
+    const options = { timeout: 20000, maxBuffer: 12_000_000, windowsHide: true, signal }
+    const [names, staged] = await Promise.all([
+      exec('git', ['-C', target.cwd, 'ls-files', '--cached', '--others', '-z', ...exclusions.map((rule) => `--exclude=${rule}`), '--', '.'], options),
+      exec('git', ['-C', target.cwd, 'ls-files', '--stage', '-z', '--', '.'], options)
+    ])
+    const paths = names.stdout.split('\0')
+    // The parent index lists a gitlink/embedded repository as one directory.
+    // Fall back to traversal so its actual files remain searchable as before.
+    if (paths.some((rel) => rel.endsWith('/')) || staged.stdout.split('\0').some((entry) => entry.startsWith('160000 '))) return null
+    return [...new Set(paths.filter((rel) => {
+      if (!rel || !rel.toLocaleLowerCase().includes(query)) return false
+      return !rel.split('/').slice(0, -1).some((part) => part.startsWith('.') || ignored.has(part))
+    }))]
+  } catch { return signal.aborted ? [] : null }
+}

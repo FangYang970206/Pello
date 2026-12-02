@@ -1,32 +1,46 @@
 import './app-paths'
+import { APP_AUTHOR, APP_HOMEPAGE } from '../shared/app-info'
 import { createAppUpdates } from './app-updates'
 import { ContentSearch } from './content-search'
 import { UpdateScheduler } from './update-scheduler'
 import { t } from '../shared/i18n'
-import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeTheme, shell, type MenuItemConstructorOptions } from 'electron'
+import { validateCustomSession } from './agent-resume'
+import type { MenuPoint, PaneLayoutOptions } from '../shared/api'
+import { app, BrowserWindow, clipboard, dialog, ipcMain, nativeTheme, shell, type MenuItemConstructorOptions } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
-import { PRESETS, type Executor, type Host, type Project, type SavedTerm, type Settings, type ShellKind, type ResourceTarget, type WorkSession } from '../shared/types'
+import { PRESETS, type Executor, type ExecutorTemplate, type Host, type Project, type SavedTerm, type Settings, type ShellKind, type ResourceScope, type TemplateBinding, type TestExecRequest, type WorkSession } from '../shared/types'
 import { hostColor } from '../shared/host-colors'
-import { ResourceManager, validateResourcePaths } from './resources'
+import { bindTemplate, deleteTemplate, machine, pruneTemplateBindings, putTemplate, resourcePath, validateResourcePaths } from './executor-templates'
+import { ScopedResources, scopeOf, type ResourceKind } from './resource-scopes'
+import { browseRemoteResources } from './remote-resources'
 import { db, mutate, saveSettings, validTreeIgnores, writeSessions } from './store'
+import { updateTerminalLibrary } from './terminal-library'
+import { nativeMenuAction, popupNativeMenu } from './native-context-menu'
 import { bashQuote, commandExists, osLabel, psQuote } from './platform'
 import { workbenchTheme } from '../shared/themes'
-import { checkPath, createTreeEntry, fileTree, gitDiff, gitDiscard, gitStatus, listDir, moveTreeEntry, readFile, removeRemoteEntry, renameTreeEntry, targetFor, treePath, TREE_DEFAULT_IGNORE, validateEntryName, writeFile } from './git'
+import { applyGitIgnore, checkPath, createTreeEntry, fileTree, gitDiff, gitDiscard, gitStatus, listDir, localFileNameCandidates, moveTreeEntry, prepareGitIgnore, readFile, removeRemoteEntry, renameTreeEntry, targetFor, treePath, TREE_DEFAULT_IGNORE, validateEntryName, writeFile } from './git'
 import {
   closeAllSessions,
   closeSession,
   createSession,
   interruptSession,
   killSession,
+  redactTerminalHistory,
   resizeSession,
   restartSession,
   testExecutor,
-  writeSession
+  writeSession,
+  writeSessionShiftEnter
 } from './pty'
 import { sshBatchArgs } from './platform'
 import { publicHost, rememberPassword } from './credentials'
-import { runPasswordCommand } from './ssh'
+import { needsSshClient, runPasswordCommand } from './ssh'
+import { closeRemoteReaders } from './remote-read'
+import { clearAssetSnapshots } from './asset-snapshots'
+import { terminalTarget } from './terminal-context'
+import { SKILL_REPOSITORIES } from '../shared/skill-catalog'
+import { treeEntryVersion, replaceTreeMove } from './remote-replace'
 import { invalidatePreview, isPreviewUrl, openHtmlPreview, previewUrl } from './preview'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -42,7 +56,7 @@ import type { TransferSnapshot, ReplacementEvent } from '../shared/types'
 import { ConflictPolicy } from '../shared/file-conflicts'
 import { discoverLocalShells } from './local-shells'
 import { cancelDiagramRenderer, DiagramCancelled, disposeDiagramRenderer, renderMermaid } from './diagram-renderer'
-import { deleteTerminalHistory, loadTerminalHistory, pruneTerminalHistory, saveTerminalHistory, terminalRecording } from './terminal-history'
+import { deleteTerminalHistory, flushTerminalRecording, loadTerminalHistory, pruneTerminalHistory, saveTerminalHistory, terminalRecording } from './terminal-history'
 
 const execFileP = promisify(execFile)
 const windowsAppId = app.isPackaged ? 'com.pello.app' : 'com.pello.app.dev'
@@ -55,6 +69,7 @@ if (process.env.AWB_CAPTURE) {
 }
 
 let win: BrowserWindow | null = null
+let resourceListing: AbortController | undefined
 const appUpdates = createAppUpdates((state) => { if (win && !win.isDestroyed()) win.webContents.send('app:update', state) })
 const automaticUpdates = new UpdateScheduler(() => appUpdates.check())
 const transfers = new TransferManager((snapshot) => { if (win && !win.isDestroyed()) win.webContents.send('transfer:update', snapshot) }, guardReplacement)
@@ -74,7 +89,7 @@ const uploadHistory = new Map<string, { projectId: string; identity: string; ent
 let hasUnsavedChanges = false
 let allowWindowClose = false
 let closingWindow = false
-const treeSearches = new Map<string, { projectId: string; query: string; pending: string[]; cancelled: boolean; ignored: Set<string> }>()
+const treeSearches = new Map<string, { projectId: string; query: string; pending: string[]; cancelled: boolean; ignored: Set<string>; controller: AbortController; candidates: Promise<string[] | null>; paths?: string[] | null }>()
 const contentSearches = new Map<string, { projectId: string; identity: string; search: ContentSearch }>()
 const treeIgnored = (projectId: string) => new Set(db().treeIgnores?.[projectId] ?? TREE_DEFAULT_IGNORE)
 
@@ -107,7 +122,7 @@ async function guardReplacement(projectId: string, destination: string, operatio
   const { target, host } = projectTarget(projectId)
   const relative = host.id === 'local' ? path.relative(fs.realpathSync(target.cwd), fs.realpathSync(destination)).replaceAll('\\', '/') : destination
   const resolved = treePath(target, relative)
-  if (resolved.relative === '.' || (host.id === 'local' && !fs.lstatSync(destination).isFile())) throw new Error(t("不能覆盖项目根目录或不支持的对象"))
+  if (resolved.relative === '.' || (host.id === 'local' && !(directory ? fs.lstatSync(destination).isDirectory() : fs.lstatSync(destination).isFile()))) throw new Error(t("不能覆盖项目根目录或不支持的对象"))
   const key = fileWriteKey(target, resolved.relative)
   if (replacementBlocked(key, directory) || [...activeFileWrites].some((active) => active === key || (directory && withinWriteKey(active, key)))) throw new Error(t("文件正在保存或进行其他操作"))
   const targets = [{ projectId, path: resolved.relative }]
@@ -182,9 +197,15 @@ async function installedMap(): Promise<Record<string, boolean>> {
 function projectTarget(projectId: string) {
   if (closingWindow || quitting) throw new Error(t("工作台正在关闭"))
   const draft = db()
-  const project = draft.projects.find((p) => p.id === projectId)
+  const context = terminalTarget(projectId)
+  if (projectId.startsWith('terminal:') && !context) throw new Error(t('此文件所属的 SSH 会话已结束，请重新登录后打开文件。'))
+  const stored = draft.projects.find((p) => p.id === (context?.projectId || projectId))
+  const project = stored && context ? { ...stored, id: projectId, path: context.cwd } : stored
   if (!project) throw new Error(t("项目不存在"))
-  const host = draft.hosts.find((h) => h.id === project.host)
+  const configuredHost = draft.hosts.find((h) => h.id === project.host)
+  if (configuredHost && configuredHost.id !== 'local' && !configuredHost.on) throw new Error(t("这台机器未连接"))
+  const originalHost = configuredHost && (context?.host || configuredHost)
+  const host = context && originalHost ? { ...originalHost, platform: 'linux' as const, terminalRoute: context.route } : originalHost
   if (!host) throw new Error(t("机器已移除"))
   if (host.id !== 'local' && !host.on) throw new Error(t("这台机器未连接"))
   return { project, host, target: targetFor(project.path, host.id === 'local' ? null : host) }
@@ -200,7 +221,7 @@ function validateTransferTarget(id: string): void {
 }
 
 function uploadIdentity(target: ReturnType<typeof targetFor>, host: Host): string {
-  return JSON.stringify([target.cwd, target.platform, host.id, host.addr, host.port, host.user, host.auth])
+  return JSON.stringify([target.cwd, target.platform, host.id, host.addr, host.port, host.user, host.auth, host.terminalRoute])
 }
 
 function startRemoteUpload(projectId: string, parent: string, sources: string[], retryEntries?: UploadRetry[], keepBoth = false): string {
@@ -328,15 +349,23 @@ function createWindow(): void {
     })
   }
   win.once('ready-to-show', () => win?.show())
+  // Reserve close-tab before Electron's native Window > Close accelerator.
+  // Renderer preventDefault alone does not cover native key events in dialogs.
+  win.webContents.on('before-input-event', (event, input) => {
+    if (input.key.toLowerCase() !== 'w' || !(input.control || input.meta) || input.alt || input.shift) return
+    event.preventDefault()
+    if (input.type === 'keyDown' && !input.isAutoRepeat) win?.webContents.send('app:close-tab')
+  })
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   win.webContents.on('will-navigate', (event) => event.preventDefault())
   win.webContents.on('will-frame-navigate', (event) => { if (!event.isMainFrame && !isPreviewUrl(event.url)) event.preventDefault() })
   win.webContents.on('context-menu', (_event, params) => {
     if (!isPreviewUrl(params.frameURL)) return
-    Menu.buildFromTemplate([
-      { id: 'source', label: t("源码模式"), click: () => win?.webContents.send('file:preview-source') },
+    popupNativeMenu(win, [
+      { id: 'source', label: t("源码模式"), click: () => win?.webContents.send('file:preview-command', params.frameURL, 'source') },
+      { id: 'reload', label: t("刷新文件"), click: () => win?.webContents.send('file:preview-command', params.frameURL, 'reload') },
       { type: 'separator' }, { role: 'copy', label: t("复制") }, { role: 'selectAll', label: t("全选") }
-    ]).popup({ window: win! })
+    ], undefined, params)
   })
   const devUrl = process.env.ELECTRON_RENDERER_URL
   if (devUrl) {
@@ -363,6 +392,11 @@ function createWindow(): void {
     })
   })
   win.on('closed', () => {
+    resourceListing?.abort()
+    closeRemoteReaders()
+    clearAssetSnapshots()
+    for (const search of treeSearches.values()) { search.cancelled = true; search.controller.abort() }
+    treeSearches.clear()
     for (const value of contentSearches.values()) value.search.cancel()
     contentSearches.clear()
     disposeDiagramRenderer()
@@ -381,7 +415,7 @@ async function testHostConnection(host: Host): Promise<import('../shared/types')
   if (!host.addr || !host.user) return { ok: false, error: t("请填写用户和地址") }
   try {
     const probe = 'uname -s 2>/dev/null || ver'
-    const stdout = host.auth === 'password'
+    const stdout = needsSshClient(host)
       ? await runPasswordCommand(host, probe)
       : (await execFileP('ssh', sshBatchArgs(host, [probe]), { timeout: 12000, windowsHide: true })).stdout
     const text = stdout.trim()
@@ -429,17 +463,20 @@ function registerIpc(): void {
   ipcMain.handle('diagram:cancel', (event) => {
     if (event.sender === win?.webContents && event.senderFrame === win?.webContents.mainFrame) cancelDiagramRenderer()
   })
-  ipcMain.handle('temporary:directory', () => temporaryDirectory())
-  ipcMain.handle('temporary:configure', (_event, root: string) => {
+  ipcMain.handle('temporary:directory', (_event, hostId?: string) => temporaryDirectory(hostId))
+  ipcMain.handle('temporary:configure', (_event, root: string, hostId?: string) => {
     if (typeof root !== 'string') throw new Error(t("临时目录无效"))
-    return configureTemporaryDirectory(root)
+    return configureTemporaryDirectory(root, hostId)
   })
-  ipcMain.handle('temporary:create', (_event, root?: string) => {
+  ipcMain.handle('temporary:create', (_event, root?: string, hostId?: string) => {
     if (root !== undefined && typeof root !== 'string') throw new Error(t("临时目录无效"))
-    return createTemporarySession(root)
+    return createTemporarySession(root, hostId)
   })
   ipcMain.on('files:dirty', (_event, dirty: boolean) => { hasUnsavedChanges = !!dirty })
   ipcMain.handle('db:get', async () => ({ db: db(), installed: await installedMap() }))
+  ipcMain.handle('db:terminal-library', (_e, change: unknown) => mutate((draft) => {
+    draft.terminalLibrary = updateTerminalLibrary(draft.terminalLibrary, change)
+  }).terminalLibrary)
   ipcMain.handle('shells:local', () => discoverLocalShells())
   ipcMain.handle('db:settings', (_e, settings: Settings) => {
     const next = saveSettings(settings)
@@ -451,10 +488,18 @@ function registerIpc(): void {
     draft.projects = projects
     if (draft.treeIgnores) for (const id of Object.keys(draft.treeIgnores)) if (!projects.some((project) => project.id === id)) delete draft.treeIgnores[id]
   }))
-  ipcMain.handle('db:custom', (_e, custom: Executor[]) => mutate((draft) => {
-    for (const executor of custom) validateResourcePaths(executor.resources)
+  ipcMain.handle('db:custom', (_e, custom: Executor[], bindings: TemplateBinding[] = []) => mutate((draft) => {
+    for (const executor of custom) { validateResourcePaths(executor.resources, machine(draft, 'local').platform); validateCustomSession(executor.session) }
     draft.custom = custom
+    pruneTemplateBindings(draft)
+    for (const binding of bindings) {
+      if (!custom.some((executor) => executor.id === binding.executorId)) throw new Error(t("执行器不存在"))
+      bindTemplate(draft, binding, binding.templateId)
+    }
   }))
+  ipcMain.handle('templates:save', (_e, template: ExecutorTemplate) => mutate((draft) => { putTemplate(draft, template) }))
+  ipcMain.handle('templates:bind', (_e, scope: ResourceScope, templateId: string) => mutate((draft) => { bindTemplate(draft, scope, templateId) }))
+  ipcMain.handle('templates:delete', (_e, id: string) => mutate((draft) => { deleteTemplate(draft, id) }))
   ipcMain.handle('db:hosts', async (_e, hosts: Host[]) => {
     for (const host of hosts) {
       if (host.id === 'local') continue
@@ -467,6 +512,8 @@ function registerIpc(): void {
       }
     }
     return mutate((draft) => {
+      closeRemoteReaders()
+      clearAssetSnapshots()
       const local = hosts.find((h) => h.id === 'local')
       if (local) {
         local.on = true
@@ -476,30 +523,48 @@ function registerIpc(): void {
         rememberPassword(host)
         return publicHost({ ...host, color: hostColor(host.color) })
       })
+      pruneTemplateBindings(draft)
+      for (const executor of draft.custom) {
+        if (!executor.hosts) continue
+        executor.hosts = Object.fromEntries(Object.entries(executor.hosts).filter(([id]) => draft.hosts.some((host) => host.id === id)))
+      }
     })
   })
-  const resources = new ResourceManager(app.getPath('userData'))
-  const targets = () => resources.targets(db().custom)
-  ipcMain.handle('resources:targets', () => targets())
-  ipcMain.handle('resources:target', (_e, target: ResourceTarget) => resources.saveTarget(target, db().custom))
-  ipcMain.handle('resources:list', (_e, kind: 'mcp' | 'skills', agent: string, page: number, query: string) => resources.list(targets(), kind, agent, page, query))
-  ipcMain.handle('resources:toggle', (_e, kind, agent, item, enabled) => resources.toggle(targets(), kind, agent, item, enabled))
-  ipcMain.handle('resources:detail', (_e, kind, agent, item) => resources.detail(targets(), kind, agent, item))
+  const resources = new ScopedResources(app.getPath('userData'), db)
+  ipcMain.handle('resources:targets', (_e, hostId = 'local') => resources.targets(hostId))
+  ipcMain.handle('resources:open-recommendation', async (_e, id: string) => {
+    const item = SKILL_REPOSITORIES.find((entry) => entry.id === id)
+    if (!item) throw new Error(t("推荐仓库不存在"))
+    await shell.openExternal(`https://github.com/${item.repository}`)
+  })
+  ipcMain.handle('resources:list', async (_e, kind: ResourceKind, agent: ResourceScope | string, page: number, query: string) => {
+    resourceListing?.abort()
+    const controller = resourceListing = new AbortController()
+    try { return await resources.list(kind, scopeOf(agent), page, query, controller.signal) }
+    finally { if (resourceListing === controller) resourceListing = undefined }
+  })
+  ipcMain.handle('resources:toggle', (_e, kind, agent, item, enabled) => resources.toggle(kind, scopeOf(agent), item, enabled))
+  ipcMain.handle('resources:detail', (_e, kind, agent, item) => resources.detail(kind, scopeOf(agent), item))
   ipcMain.handle('resources:skill-open', async (_e, agent, item) => {
-    const error = await shell.openPath(resources.skillDirectory(targets(), agent, item))
+    const error = await shell.openPath(await resources.skillDirectory(scopeOf(agent), item))
     if (error) throw new Error(error)
   })
   ipcMain.handle('resources:skill-delete', async (_e, agent, item) => {
-    await shell.trashItem(resources.skillDirectory(targets(), agent, item, true))
+    await shell.trashItem(await resources.skillDirectory(scopeOf(agent), item, true))
   })
-  ipcMain.handle('resources:mcp', (_e, name: string, config: Record<string, unknown>, agents: string[]) => resources.addMcp(targets(), name, config, agents))
-  ipcMain.handle('resources:scan', (_e, kind: string, source: string) => kind === 'skills' ? resources.scanSkills(source).map((item) => ({ ...item, id: item.name })) : resources.scanMcp(source))
-  ipcMain.handle('resources:import-mcp', (_e, source: string, agents: string[], ids: string[]) => resources.importMcpConfig(targets(), source, agents, ids))
-  ipcMain.handle('resources:skills', (_e, source: string, agents: string[], names?: string[]) => resources.importSkills(targets(), source, agents, names))
+  ipcMain.handle('resources:mcp', (_e, name: string, config: Record<string, unknown>, agents: (ResourceScope | string)[]) => resources.addMcp(name, config, agents.map(scopeOf)))
+  ipcMain.handle('resources:scan', (_e, kind: ResourceKind, source: string, hostId?: string) => resources.scan(kind, source, hostId))
+  ipcMain.handle('resources:import-mcp', (_e, source: string, agents: (ResourceScope | string)[], ids: string[], hostId?: string) => resources.importMcp(source, agents.map(scopeOf), ids, hostId))
+  ipcMain.handle('resources:skills', (_e, source: string, agents: (ResourceScope | string)[], names?: string[]) => resources.importSkills(source, agents.map(scopeOf), names))
+  ipcMain.handle('resources:browse', async (_e, hostId: string, input: string, files: boolean) => {
+    const host = machine(db(), hostId, true)
+    if (host.id === 'local') throw new Error(t("请选择 SSH 机器"))
+    return browseRemoteResources(host, input ? resourcePath(input, host.platform) : '', files)
+  })
   ipcMain.handle('resources:pick', async (_e, kind: string) => {
     if (!win) return null
     const result = await dialog.showOpenDialog(win, { properties: [kind === 'folder' ? 'openDirectory' : 'openFile'],
-      filters: kind === 'folder' ? undefined : [{ name: kind === 'zip' ? t("ZIP 压缩包") : t("Agent 配置"), extensions: kind === 'zip' ? ['zip'] : ['json', 'jsonc', 'toml', 'yaml', 'yml'] }] })
+      filters: kind === 'folder' || kind === 'file' ? undefined : [{ name: kind === 'zip' ? t("ZIP 压缩包") : t("Agent 配置"), extensions: kind === 'zip' ? ['zip'] : ['json', 'jsonc', 'toml', 'yaml', 'yml'] }] })
     return result.canceled ? null : result.filePaths[0] || null
   })
   ipcMain.handle('db:sessions', (_e, projectId: string, terms: SavedTerm[], activeId?: string | null, groups?: WorkSession[], selected?: string) => mutate((draft) => {
@@ -531,7 +596,7 @@ function registerIpc(): void {
   })
   ipcMain.handle('path:list', async (_e, hostId: string, input: string) => {
     const draft = db()
-    const host = draft.hosts.find((h) => h.id === hostId) || draft.hosts[0]
+    const host = machine(draft, hostId, true)
     const target = targetFor(input || '/', host.id === 'local' ? null : host)
     return listDir(target, input)
   })
@@ -539,7 +604,7 @@ function registerIpc(): void {
   ipcMain.handle('git:status', async (_e, projectId: string, rescan?: boolean) => {
     const { project, target } = projectTarget(projectId)
     const panel = await gitStatus(target, rescan === true)
-    if (panel.isRepo && panel.branch && panel.branch !== project.branch) {
+    if (panel.isRepo && panel.branch && panel.branch !== project.branch && !terminalTarget(projectId)) {
       mutate((draft) => {
         const item = draft.projects.find((p) => p.id === projectId)
         if (item) item.branch = panel.branch
@@ -554,7 +619,17 @@ function registerIpc(): void {
   ipcMain.handle('git:discard', async (_e, projectId: string, rel: string, untracked: boolean) => {
     const { target } = projectTarget(projectId)
     await gitDiscard(target, rel, !!untracked)
+    invalidatePreview(projectId, rel)
     return true
+  })
+  ipcMain.handle('git:ignore', async (_e, projectId: string, entry: string, directory: boolean, repository: string) => {
+    if (typeof entry !== 'string' || typeof directory !== 'boolean' || typeof repository !== 'string') throw new Error(t("无法将此路径加入 .gitignore"))
+    const { target } = projectTarget(projectId)
+    const rule = await prepareGitIgnore(target, entry, directory, repository)
+    const key = fileWriteKey(target, rule.path, true)
+    if (replacementBlocked(key) || activeFileWrites.has(key)) throw new Error(t("文件正在进行其他写入操作"))
+    activeFileWrites.add(key)
+    try { await applyGitIgnore(target, rule) } finally { activeFileWrites.delete(key) }
   })
   ipcMain.handle('git:tree', async (_e, projectId: string, rel = '') => {
     const { target } = projectTarget(projectId)
@@ -581,9 +656,34 @@ function registerIpc(): void {
   })
   ipcMain.handle('tree:move', async (_e, projectId: string, rel: string, parent: string, directory: boolean) => {
     if (typeof rel !== 'string' || typeof parent !== 'string' || typeof directory !== 'boolean') throw new Error(t("移动参数无效"))
-    const next = await moveTreeEntry(projectTarget(projectId).target, rel, parent, directory)
-    invalidatePreview(projectId, rel.replace(/\\/g, '/'))
-    return next
+    const { target, host } = projectTarget(projectId)
+    const source = treePath(target, rel).relative
+    const key = fileWriteKey(target, source)
+    if (replacementBlocked(key, directory) || [...activeFileWrites].some((active) => active === key || (directory && withinWriteKey(active, key)))) throw new Error(t("文件正在保存或进行其他操作"))
+    replacementLocks.set(key, directory)
+    try {
+      const next = await moveTreeEntry(target, source, parent, directory)
+      if (next.conflict) {
+        const signal = new AbortController().signal
+        const [fromVersion, toVersion] = await Promise.all([treeEntryVersion(target, source, signal), treeEntryVersion(target, next.path, signal)])
+        const kind = directory ? 'd:' : 'f:'
+        if (!fromVersion.startsWith(kind) || !toVersion.startsWith(kind)) throw new Error(t("移动冲突：文件类型不同或对象已更改"))
+        const answer = await dialog.showMessageBox(win!, {
+          type: 'warning', title: t("覆盖同名对象？"),
+          message: t("目标已存在：{{0}}", next.path),
+          detail: directory ? t("覆盖将替换整个目标文件夹及其内容。") : t("覆盖将替换目标文件的内容。"),
+          buttons: [t("取消"), t("覆盖")], defaultId: 0, cancelId: 0, noLink: true
+        })
+        if (answer.response !== 1) return null
+        let warning: string | undefined
+        await guardReplacement(projectId, host.id === 'local' ? treePath(target, next.path).full : next.path, async () => {
+          warning = await replaceTreeMove(target, source, next.path, fromVersion, toVersion)
+        }, signal, directory)
+        if (warning) void dialog.showMessageBox(win!, { type: 'warning', message: warning })
+      }
+      invalidatePreview(projectId, source)
+      return next.path
+    } finally { replacementLocks.delete(key) }
   })
   ipcMain.handle('tree:trash', async (_e, projectId: string, rel: string, directory: boolean) => {
     if (typeof rel !== 'string' || typeof directory !== 'boolean') throw new Error(t("删除参数无效"))
@@ -625,7 +725,7 @@ function registerIpc(): void {
       if (choice.canceled || !choice.filePaths[0]) return null
       destination = choice.filePaths[0]
     } else {
-      const choice = await dialog.showSaveDialog(win, { title: t("下载文件（请选择新文件名）"), defaultPath: rel.split('/').pop(), properties: ['createDirectory'] })
+      const choice = await dialog.showSaveDialog(win, { title: t("下载文件"), defaultPath: rel.split('/').pop(), properties: ['createDirectory', 'showOverwriteConfirmation'] })
       if (choice.canceled || !choice.filePath) return null
       destination = choice.filePath
     }
@@ -694,13 +794,15 @@ function registerIpc(): void {
     } catch (error) { value.search.cancel(); if (contentSearches.get(id) === value) contentSearches.delete(id); throw error }
   })
   ipcMain.handle('tree:search-start', (_e, projectId: string, id: string, query: string) => {
-    projectTarget(projectId)
+    const { target } = projectTarget(projectId)
     if (!/^[\w-]{1,100}$/.test(id) || typeof query !== 'string' || !query.trim() || query.length > 500) throw new Error(t("搜索参数无效"))
-    treeSearches.set(id, { projectId, query: query.trim().toLocaleLowerCase(), pending: [''], cancelled: false, ignored: treeIgnored(projectId) })
+    for (const [key, search] of treeSearches) if (key === id || search.projectId === projectId) { search.cancelled = true; search.controller.abort(); treeSearches.delete(key) }
+    const normalized = query.trim().toLocaleLowerCase(), ignored = treeIgnored(projectId), controller = new AbortController()
+    treeSearches.set(id, { projectId, query: normalized, pending: [''], cancelled: false, ignored, controller, candidates: localFileNameCandidates(target, normalized, ignored, controller.signal) })
   })
   ipcMain.handle('tree:search-cancel', (_e, id: string) => {
     const search = treeSearches.get(id)
-    if (search) search.cancelled = true
+    if (search) { search.cancelled = true; search.controller.abort() }
     treeSearches.delete(id)
   })
   ipcMain.handle('tree:search-next', async (_e, id: string) => {
@@ -709,8 +811,24 @@ function registerIpc(): void {
     const { target } = projectTarget(search.projectId)
     const items = []
     try {
-      for (let count = 0; count < 8 && search.pending.length && !search.cancelled; count++) {
-        const nodes = await fileTree(target, search.pending.shift()!, search.ignored)
+      if (search.paths === undefined) search.paths = await search.candidates
+      if (search.paths !== null) {
+        const root = fs.realpathSync.native(target.cwd)
+        while (search.paths.length && items.length < 256 && !search.cancelled) {
+          const rel = search.paths.pop()!
+          try {
+            const full = treePath(target, rel).full
+            const expected = path.resolve(root, rel)
+            if (full === expected && fs.lstatSync(expected).isFile()) items.push({ name: path.basename(rel), path: rel, dir: false })
+          } catch { /* An index entry may have been removed or replaced by a link. */ }
+        }
+        const done = search.cancelled || !search.paths.length
+        if (done && treeSearches.get(id) === search) treeSearches.delete(id)
+        return { items: search.cancelled ? [] : items, done }
+      }
+      const started = Date.now()
+      for (let count = 0; count < 256 && search.pending.length && !search.cancelled && Date.now() - started < 25 && items.length < 256; count++) {
+        const nodes = await fileTree(target, search.pending.pop()!, search.ignored, false)
         if (search.cancelled) break
         for (const node of nodes) {
           // Hidden tooling and cache folders are never useful search targets.
@@ -719,14 +837,16 @@ function registerIpc(): void {
         }
       }
       const done = search.cancelled || !search.pending.length
-      if (done) treeSearches.delete(id)
+      if (done && treeSearches.get(id) === search) treeSearches.delete(id)
       return { items: search.cancelled ? [] : items, done }
-    } catch (error) { treeSearches.delete(id); throw error }
+    } catch (error) { if (treeSearches.get(id) === search) treeSearches.delete(id); throw error }
   })
   ipcMain.handle('git:read', async (_e, projectId: string, rel: string) => {
     const { target } = projectTarget(projectId)
     return readFile(target, rel)
   })
+  ipcMain.handle('git:refresh', (_e, projectId: string, rel: string, stamp?: string) =>
+    readFile(projectTarget(projectId).target, rel, typeof stamp === 'string' ? stamp : undefined))
   ipcMain.handle('git:write', async (_e, projectId: string, rel: string, text: string, version: string | null) => {
     const { target } = projectTarget(projectId)
     const key = fileWriteKey(target, rel, version === null)
@@ -735,20 +855,20 @@ function registerIpc(): void {
     try { return await writeFile(target, rel, text, version) } finally { activeFileWrites.delete(key) }
   })
   ipcMain.on('file:replacement-ready', (_e, id: string, allow: boolean) => { if (typeof allow === 'boolean') replacementAnswers.get(id)?.(allow) })
-  ipcMain.handle('file:preview-url', async (_e, projectId: string, rel: string, draft?: string) => previewUrl(projectId, projectTarget(projectId).target, rel, draft))
+  ipcMain.handle('file:preview-url', async (_e, projectId: string, rel: string, draft?: string, assetToken?: string) => previewUrl(projectId, projectTarget(projectId).target, rel, draft, assetToken))
   ipcMain.handle('file:open-html', async (_e, projectId: string, rel: string) => openHtmlPreview(projectId, projectTarget(projectId).target, rel))
-  ipcMain.handle('tree:menu', (_e, projectId: string, rel: string, directory: boolean) => new Promise<string | null>((resolve) => {
+  ipcMain.handle('tree:menu', (_e, projectId: string, rel: string, directory: boolean, point?: MenuPoint) => new Promise<string | null>((resolve) => {
     const { target, host } = projectTarget(projectId)
     const resolved = treePath(target, rel)
     if (host.id === 'local' && fs.statSync(resolved.full).isDirectory() !== directory) throw new Error(t("文件类型已更改，请刷新目录"))
-    const action = (label: string, id: string): MenuItemConstructorOptions => ({ id, label, click: () => resolve(id) })
+    const action = nativeMenuAction(resolve)
     const template: MenuItemConstructorOptions[] = []
     if (directory) {
       template.push(action(t("新建文件"), 'create-file'), action(t("新建文件夹"), 'create-directory'))
       template.push(action(host.id === 'local' ? t("导入文件…") : t("上传文件…"), 'import-files'), action(host.id === 'local' ? t("导入文件夹…") : t("上传文件夹…"), 'import-directory'))
       template.push({ type: 'separator' })
     }
-    if (!directory) template.push(action(t("打开"), 'open'), action(t("引用到当前终端"), 'reference'), { type: 'separator' })
+    if (!directory) template.push(action(t("打开"), 'open'), action(t("刷新文件"), 'reload'), action(t("引用到当前终端"), 'reference'), { type: 'separator' })
     if (resolved.relative !== '.') template.push(action(t("重命名"), 'rename'), action(t("移动到…"), 'move'))
     if (resolved.relative !== '.') template.push(action(t("删除"), 'trash'))
     template.push({ label: t("复制路径"), submenu: [action(t("复制完整路径"), 'copy-full'), action(t("复制项目相对路径"), 'copy-relative')] })
@@ -760,7 +880,31 @@ function registerIpc(): void {
       }
     }
     else if (resolved.relative !== '.') template.push(action(t("下载…"), 'download'))
-    Menu.buildFromTemplate(template).popup({ window: win!, callback: () => resolve(null) })
+    popupNativeMenu(win, template, () => resolve(null), point)
+  }))
+  ipcMain.handle('sidebar:menu', (_e, projectId: string, kind: string, x: number, y: number) => new Promise<string | null>((resolve) => {
+    const project = db().projects.find((item) => item.id === projectId)
+    if (!win || !project || !['project', 'session', 'terminal'].includes(kind)) { resolve(null); return }
+    const action = nativeMenuAction(resolve)
+    const separator = { type: 'separator' as const }
+    const items = kind === 'project' ? [
+      ...(project.host === 'local' ? [action(t("在资源管理器中打开"), 'reveal')] : []),
+      action(t("复制路径"), 'copy-full'), separator,
+      action(project.pinned ? t("取消置顶") : t("置顶项目"), 'pin'), action(t("重命名项目"), 'rename'),
+      separator, action(t("移除项目"), 'remove')
+    ] : kind === 'session' ? [action(t("重命名会话"), 'rename'), action(t("删除会话"), 'remove')]
+      : [action(t("重命名终端"), 'rename'), action(t("删除终端"), 'remove')]
+    popupNativeMenu(win, items, () => resolve(null), { x, y })
+  }))
+  ipcMain.handle('terminal-library:menu', (_e, kind: string, x: number, y: number) => new Promise<string | null>((resolve) => {
+    if (!win || !['root', 'category', 'text'].includes(kind)) { resolve(null); return }
+    const action = nativeMenuAction(resolve)
+    const items: MenuItemConstructorOptions[] = kind === 'text'
+      ? [action(t("重命名"), 'rename'), action(t("编辑常用文本"), 'edit')]
+      : [action(t("添加分类"), 'add-category'), action(t("添加常用文本"), 'add-text')]
+    if (kind === 'category') items.push({ type: 'separator' }, action(t("重命名"), 'rename'))
+    if (kind !== 'root') items.push(action(t("删除"), 'delete'))
+    popupNativeMenu(win, items, () => resolve(null), { x, y })
   }))
   ipcMain.handle('tree:action', async (_e, projectId: string, rel: string, directory: boolean, action: string) => {
     const { target, host } = projectTarget(projectId)
@@ -829,10 +973,14 @@ function registerIpc(): void {
     const relative = !link ? from : path.posix.normalize(link.startsWith('/') ? link.slice(1) : path.posix.join(path.posix.dirname(from), link))
     return { path: treePath(target, relative).relative, anchor }
   })
-  ipcMain.handle('file:menu', (_e, options: { markdown: boolean; visual: boolean; undo: boolean; redo: boolean; editable: boolean }) => new Promise<string | null>((resolve) => {
-    const action = (label: string, id: string, enabled = true): MenuItemConstructorOptions => ({ id, label, enabled, click: () => resolve(id) })
+  const layoutMenuItems = (options: PaneLayoutOptions, resolve: (command: string) => void): MenuItemConstructorOptions[] => {
+    const action = nativeMenuAction(resolve)
+    return [action(t("向左分栏"), 'split-left', options.horizontal), action(t("向右分栏"), 'split-right', options.horizontal), action(t("向上分栏"), 'split-up', options.vertical), action(t("向下分栏"), 'split-down', options.vertical), { type: 'separator' }, action(t("撤销分栏（合并）"), 'merge', options.merge)]
+  }
+  ipcMain.handle('file:menu', (_e, options: { markdown: boolean; visual: boolean; undo: boolean; redo: boolean; editable: boolean; json?: boolean; layout?: PaneLayoutOptions }, point?: MenuPoint) => new Promise<string | null>((resolve) => {
+    const action = nativeMenuAction(resolve)
     const template: MenuItemConstructorOptions[] = [
-      action(options.visual ? t("源码模式") : t("渲染模式"), 'mode'), { type: 'separator' },
+      ...(options.json ? [] : [action(options.visual ? t("源码模式") : t("渲染模式"), 'mode'), { type: 'separator' as const }]),
       action(t("撤销"), 'undo', options.undo), action(t("重做"), 'redo', options.redo),
       { type: 'separator' }, { role: 'cut', label: t("剪切"), enabled: options.editable }, { role: 'copy', label: t("复制") },
       { role: 'paste', label: t("粘贴"), enabled: options.editable }, { role: 'pasteAndMatchStyle', label: t("粘贴为纯文本"), enabled: options.editable },
@@ -841,20 +989,23 @@ function registerIpc(): void {
     if (options.markdown && options.visual && options.editable) template.push({ type: 'separator' },
       { label: t("格式"), submenu: [action(t("加粗"), 'bold'), action(t("斜体"), 'italic'), action(t("行内代码"), 'code')] },
       { label: t("段落"), submenu: [action(t("一级标题"), 'heading'), action(t("引用"), 'quote'), action(t("无序列表"), 'bullet'), action(t("有序列表"), 'ordered'), action(t("代码块"), 'codeblock'), action(t("插入表格"), 'table')] })
+    if (options.json && options.editable) template.push({ type: 'separator' }, action(t("格式化 JSON"), 'json-format'), action(t("压缩 JSON"), 'json-compact'))
     template.push({ type: 'separator' }, action(t("保存"), 'save', options.editable), action(t("重新读取"), 'reload'), action(t("切换文件面板"), 'panel'))
-    Menu.buildFromTemplate(template).popup({ window: win!, callback: () => resolve(null) })
+    if (options.layout) template.push({ type: 'separator' }, ...layoutMenuItems(options.layout, resolve))
+    popupNativeMenu(win, template, () => resolve(null), point)
   }))
 
-  ipcMain.handle('terminal:menu', (_e, options: { horizontal: boolean; vertical: boolean; merge: boolean; reconnect?: boolean }) => new Promise<string | null>((resolve) => {
-    const action = (label: string, id: string, enabled = true): MenuItemConstructorOptions => ({ id, label, enabled, click: () => resolve(id) })
-    Menu.buildFromTemplate([...(options.reconnect ? [action(t("重新连接会话"), 'reconnect'), { type: 'separator' as const }] : []), action(t("重命名终端"), 'rename'), action(t("导出完整终端记录"), 'export-history'), { type: 'separator' }, action(t("向左分栏"), 'split-left', options.horizontal), action(t("向右分栏"), 'split-right', options.horizontal), action(t("向上分栏"), 'split-up', options.vertical), action(t("向下分栏"), 'split-down', options.vertical), { type: 'separator' }, action(t("撤销分栏（合并）"), 'merge', options.merge)]).popup({ window: win!, callback: () => resolve(null) })
+  ipcMain.handle('workspace:menu', (_e, options: PaneLayoutOptions & { terminal: boolean; reconnect?: boolean }, point?: MenuPoint) => new Promise<string | null>((resolve) => {
+    const action = nativeMenuAction(resolve)
+    popupNativeMenu(win, [...(options.terminal ? [...(options.reconnect ? [action(t("重新连接会话"), 'reconnect'), { type: 'separator' as const }] : []), action(t("重命名终端"), 'rename'), action(t("导出完整终端记录"), 'export-history'), { type: 'separator' as const }] : [action(t("刷新文件"), 'reload'), { type: 'separator' as const }]), ...layoutMenuItems(options, resolve)], () => resolve(null), point)
   }))
   ipcMain.handle('terminal:export', async (_event, id: string) => {
     if (typeof id !== 'string' || !Object.values(db().sessions).flat().some((term) => term.id === id)) throw new Error(t("终端不存在"))
+    await flushTerminalRecording(id)
     const source = terminalRecording(id)
     if (!fs.existsSync(source)) throw new Error(t("此终端尚无完整记录"))
     const choice = await dialog.showSaveDialog(win!, { defaultPath: 'terminal-history.ansi', filters: [{ name: t("ANSI 终端记录"), extensions: ['ansi'] }] })
-    if (!choice.canceled && choice.filePath) await fs.promises.copyFile(source, choice.filePath)
+    if (!choice.canceled && choice.filePath) { await flushTerminalRecording(id); await fs.promises.copyFile(source, choice.filePath) }
   })
 
   ipcMain.handle('pty:create', (_e, req: { id: string; projectId: string; kind: string; shell: ShellKind; agentSessionId?: string }) => {
@@ -863,9 +1014,10 @@ function registerIpc(): void {
   })
   ipcMain.handle('terminal:history', (_e, id: string) => typeof id === 'string' && id ? loadTerminalHistory(id) : '')
   ipcMain.on('terminal:history-save', (_e, id: string, text: string) => {
-    if (typeof id === 'string' && id && typeof text === 'string') saveTerminalHistory(id, text)
+    if (typeof id === 'string' && id && typeof text === 'string') saveTerminalHistory(id, redactTerminalHistory(id, text))
   })
   ipcMain.on('pty:write', (_e, id: string, data: string, binary = false) => { if (!closingWindow && !quitting) writeSession(id, String(data), !!binary) })
+  ipcMain.on('pty:shift-enter', (_e, id: string) => { if (!closingWindow && !quitting) writeSessionShiftEnter(id) })
   ipcMain.on('pty:resize', (_e, id: string, cols: number, rows: number) => { if (!closingWindow && !quitting) resizeSession(id, cols, rows) })
   ipcMain.handle('pty:interrupt', (_e, id: string) => closingWindow || quitting ? 'signal' : interruptSession(id))
   ipcMain.handle('pty:kill', (_e, id: string) => { if (!closingWindow && !quitting) return killSession(id) })
@@ -876,17 +1028,19 @@ function registerIpc(): void {
   ipcMain.handle('pty:close', async (_e, id: string) => {
     if (closingWindow || quitting) return closeAllSessions()
     await closeSession(id)
-    deleteTerminalHistory(id)
+    await deleteTerminalHistory(id)
   })
 
-  ipcMain.handle('exec:test', async (_e, req: { cmd: string; args: string; shell: ShellKind; env: { k: string; v: string; secret: boolean }[]; cwd?: string }) => {
+  ipcMain.handle('exec:test', async (_e, req: TestExecRequest) => {
     if (closingWindow || quitting) throw new Error(t("工作台正在关闭"))
     return testExecutor({
       cmd: req.cmd || '',
       args: req.args || '',
       shell: req.shell || 'bash',
       env: Array.isArray(req.env) ? req.env : [],
-      cwd: req.cwd || ''
+      cwd: req.cwd || '',
+      hostId: req.hostId,
+      executorId: req.executorId
     })
   })
 
@@ -914,7 +1068,11 @@ function registerIpc(): void {
     fs.writeFileSync(path.join(dir, safe.endsWith('.png') ? safe : safe + '.png'), image.toPNG())
     return true
   })
+  ipcMain.handle('app:homepage', () => shell.openExternal(APP_HOMEPAGE))
   ipcMain.handle('app:meta', () => ({
+    version: app.getVersion(),
+    author: APP_AUTHOR[db().settings.language || 'zh-CN'],
+    homepage: APP_HOMEPAGE,
     capture: process.env.AWB_CAPTURE === '1',
     platform: process.platform,
     shots: !!process.env.AWB_SHOTS

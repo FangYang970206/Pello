@@ -3,6 +3,8 @@
 //! remote command on this machine so a test can observe what the workbench sent.
 //! The tests point `AWB_SSH_BIN` at it.
 
+#[cfg(unix)]
+use std::os::unix::fs::FileTypeExt;
 use std::io::Write;
 use std::path::PathBuf;
 
@@ -79,7 +81,9 @@ fn main() {
                 let mut child = remote.spawn().expect("start PowerShell");
                 if let Some(mut stdin) = child.stdin.take() { let _ = stdin.write_all(body.as_bytes()); }
                 let output = child.wait_with_output().expect("PowerShell ends");
-                use std::io::Write;
+                #[cfg(unix)]
+use std::os::unix::fs::FileTypeExt;
+use std::io::Write;
                 let _ = std::io::stdout().write_all(&output.stdout);
                 let _ = std::io::stderr().write_all(&output.stderr);
                 exit(output.status.code().unwrap_or(255));

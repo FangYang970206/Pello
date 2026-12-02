@@ -3,8 +3,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
+import { _electron as electron } from 'playwright'
 import { installDocumentHarness } from './fixtures/document-harness.mjs'
-import { launchWorkbench } from './fixtures/launch-workbench.mjs'
 import { loadTypeScript } from './fixtures/load-ts.mjs'
 
 const { reconcileGroups, splitGroup, moveGroupTab, mergeGroups, preferredGroupTab } = await loadTypeScript(new URL('../src/renderer/workspace-layout.ts', import.meta.url))
@@ -24,11 +24,7 @@ assert.equal(groups[0].width * groups[0].height, 4)
 console.log('PASS unique group ownership, local selection/new tabs, focus after close, moving and merge')
 
 const shots = path.resolve('output/playwright/editor-groups'); fs.mkdirSync(shots, { recursive: true })
-// The page is drawn at the scale the loop names: the desktop's own without
-// `--visual`, the four scales with it.
-const visual = process.argv.includes('--visual')
-const scales = visual ? [1, 1.25, 1.5, 2] : [null]
-for (const scale of scales) {
+for (const dpi of process.argv.includes('--visual') ? [1, 1.25, 1.5, 2] : [1]) {
   const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pello-editor-groups-'))
   const repo = path.join(data, 'repo'); fs.mkdirSync(repo)
   for (const name of ['alpha', 'beta', 'gamma']) fs.writeFileSync(path.join(repo, name + '.txt'), name + ' original\n')
@@ -39,9 +35,7 @@ for (const scale of scales) {
   const shell = process.platform === 'win32' ? 'pwsh' : 'bash'
   fs.writeFileSync(path.join(data, 'workbench.json'), JSON.stringify({ settings: { layout: 'balanced', restore: true, confirmKill: false, defShell: shell, defAgent: 'shell' }, projects: [{ id: 'p', name: 'Editor groups', path: repo, host: 'local', agent: 'shell' }], sessions: { p: [{ id: 'term', kind: 'shell', shell }] }, activeTab: { p: 'term' } }))
   const env = { ...process.env, AWB_USER_DATA: data }; delete env.ELECTRON_RUN_AS_NODE
-  const launch = () => launchWorkbench({ args: ['.'], env, cwd: path.resolve('.'), scale })
-  let app = await launch()
-  const dpi = app.scale
+  let app = await electron.launch({ args: ['.', `--force-device-scale-factor=${dpi}`], env })
   try {
     let page = await app.firstWindow(); page.setDefaultTimeout(15000)
     const errors = []; page.on('pageerror', (error) => errors.push(error.message))
@@ -51,21 +45,7 @@ for (const scale of scales) {
     const group = (id) => page.locator(`[data-a=editor-group]:has([data-a=tab][data-id="${id}"])`)
     const activeId = () => page.locator('[data-a=editor-group][data-focused=true] .tab.on [data-a=tab]').getAttribute('data-id')
     const count = (n) => page.waitForFunction((n) => document.querySelectorAll('[data-a=editor-group]').length === n && document.querySelectorAll('.pane:not([hidden])').length === n, n)
-    // A menu command is chosen without opening the menu: by a hook on the
-    // Electron build's menu, or by the file the Tauri build's shell reads the
-    // choice from and consumes.
-    const command = async (id, action) => {
-      if (app.menuFile) fs.writeFileSync(app.menuFile, action)
-      else await app.evaluate((_electron, value) => { globalThis.__documentMenuCommand = value }, action)
-      await tab(id).dispatchEvent('contextmenu')
-      if (!app.menuFile) return
-      const end = Date.now() + 5000
-      while (Date.now() < end) {
-        if (fs.readFileSync(app.menuFile, 'utf8').trim() !== action) return
-        await new Promise((resolve) => setTimeout(resolve, 20))
-      }
-      throw new Error(`tab menu command was not consumed: ${action}`)
-    }
+    const command = async (id, action) => { await app.evaluate((_electron, value) => { globalThis.__documentMenuCommand = value }, action); await tab(id).dispatchEvent('contextmenu') }
     const dragTab = async (id, target) => {
       await tab(id).click()
       await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
@@ -163,15 +143,14 @@ for (const scale of scales) {
     assert.equal(await page.evaluate(() => window.__editorGroupTerm === document.querySelector('[data-term=term] .xterm')), true)
     await command('term', 'split-right'); await count(2)
     const restored = await activeId()
-    // Once, on the last scale: the groups come back after a restart.
-    if (scale === scales.at(-1)) {
-      await app.close(); app = await launch(); page = await app.firstWindow(); page.setDefaultTimeout(15000)
+    if (dpi === 1) {
+      await app.close(); app = await electron.launch({ args: ['.'], env }); page = await app.firstWindow(); page.setDefaultTimeout(15000)
       await installDocumentHarness(app, page, false); await count(2)
       assert.notEqual(await group('term').getAttribute('data-group'), await group(restored).getAttribute('data-group'))
       await page.waitForFunction(() => window.__awbBuffer?.('term')?.includes('EDITOR_GROUP_CONTENT'))
     }
     assert.deepEqual(errors, [])
-    console.log(`PASS ${dpi * 100}% independent tab lists/content, group-local file/terminal opening, draft/undo, drag ownership, empty groups, four-way layout, merge and restart/history; eight fresh theme/size/font captures`)
+    console.log(`PASS ${dpi * 100}% independent tab lists/content, group-local file/terminal opening, draft/undo, drag ownership, empty groups, four-way layout, merge and ${dpi === 1 ? 'restart/history' : 'terminal instances'}; eight fresh theme/size/font captures`)
   } catch (error) {
     const page = await app.firstWindow(); await page.screenshot({ path: path.join(shots, `failure-${dpi}.png`) }); throw error
   } finally { await app.close() }

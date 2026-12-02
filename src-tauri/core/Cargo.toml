@@ -1,6 +1,6 @@
 [package]
 name = "pello-core"
-version = "0.1.12"
+version = "0.1.20"
 edition = "2021"
 publish = false
 description = "Pello workbench behavior shared by the Tauri shell"
@@ -16,6 +16,8 @@ getrandom = "0.2"
 libc = "0.2"
 portable-pty = "0.8"
 rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+semver = "1"
 # The system's own folder dialog, as the Electron build's `dialog` module
 # opens it: `IFileDialog` on Windows, the desktop's own on Linux and macOS.
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal", "common-controls-v6"] }
@@ -47,7 +49,7 @@ ssh-rsa = ["russh/rsa"]
 # Authorization gives private files an owner-only ACL. The shell opens files
 # and links with what the system opens them with, as Electron's `shell` does;
 # DataExchange, Memory and Ole are the clipboard a copied path is written to.
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_DataExchange", "Win32_System_IO", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Pipes", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging" ] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_Security_Authorization", "Win32_Security_Cryptography", "Win32_Storage_FileSystem", "Win32_System_DataExchange", "Win32_System_IO", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Pipes", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging" ] }
 
 # The stand-in CLI reads the Windows console the way a native TUI does.
 [target.'cfg(windows)'.dev-dependencies]

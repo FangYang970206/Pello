@@ -5,18 +5,18 @@ import { Icon } from './icons'
 import { isZoomWheel, usePreviewWheel } from './usePreviewWheel'
 import { DocumentSearch, useDocumentSearch } from './DocumentSearch'
 
-export default function MediaPreview({ projectId, path, version, tooBig, onReload }: {
-  projectId: string; path: string; version: string | null; tooBig?: boolean; onReload: () => void
+export default function MediaPreview({ projectId, path, version, assetToken, tooBig, onReload }: {
+  projectId: string; path: string; version: string | null; assetToken?: string; tooBig?: boolean; onReload: () => void
 }) {
   const [source, setSource] = useState<{ url?: string; error?: string }>({})
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     if (tooBig) return
     let stopped = false
-    void window.awb.previewUrl(projectId, path).then((url) => { if (!stopped) setSource({ url }) })
+    void window.awb.previewUrl(projectId, path, undefined, attempt ? undefined : assetToken).then((url) => { if (!stopped) setSource({ url }) })
       .catch((error) => { if (!stopped) setSource({ error: String(error) }) })
     return () => { stopped = true }
-  }, [projectId, path, version, attempt, tooBig])
+  }, [projectId, path, version, assetToken, attempt, tooBig])
   const retry = () => { setSource({}); setAttempt((value) => value + 1) }
   const error = tooBig ? t("预览资源超过 12 MB") : source.error
   return <section className="media-preview" aria-label={mediaKind(path) === 'pdf' ? t("PDF 预览") : t("图片预览")}>

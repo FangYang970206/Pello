@@ -5,7 +5,7 @@ import path from 'node:path'
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash, generateKeyPairSync } from 'node:crypto'
 import ssh2 from 'ssh2'
-import { launchWorkbench } from './fixtures/launch-workbench.mjs'
+import { _electron as electron } from 'playwright'
 import { installDocumentHarness } from './fixtures/document-harness.mjs'
 
 const linux = process.argv.includes('--linux') || process.platform !== 'win32'
@@ -33,20 +33,7 @@ fs.writeFileSync(path.join(source, 'big.bin'), binary)
 const digest = createHash('sha256').update(binary).digest('hex')
 const clients = new Set(), children = new Set()
 let pauseNext = false, paused = false, failCleanupNext = false, release = () => {}
-function ed25519HostKey() {
-  const u32 = (value) => { const bytes = Buffer.alloc(4); bytes.writeUInt32BE(value); return bytes }
-  const field = (value) => { const data = Buffer.isBuffer(value) ? value : Buffer.from(value); return Buffer.concat([u32(data.length), data]) }
-  const { publicKey, privateKey } = generateKeyPairSync('ed25519')
-  const pub = publicKey.export({ type: 'spki', format: 'der' }).subarray(-32)
-  const seed = privateKey.export({ type: 'pkcs8', format: 'der' }).subarray(-32)
-  const pubWire = Buffer.concat([field('ssh-ed25519'), field(pub)])
-  let secret = Buffer.concat([u32(0x01020304), u32(0x01020304), field('ssh-ed25519'), field(pub), field(Buffer.concat([seed, pub])), field('')])
-  const pad = (8 - (secret.length % 8)) % 8
-  if (pad) secret = Buffer.concat([secret, Buffer.from(Array.from({ length: pad }, (_, index) => index + 1))])
-  const blob = Buffer.concat([Buffer.from('openssh-key-v1\0'), field('none'), field('none'), field(''), u32(1), field(pubWire), field(secret)])
-  return `-----BEGIN OPENSSH PRIVATE KEY-----\n${blob.toString('base64').match(/.{1,70}/g).join('\n')}\n-----END OPENSSH PRIVATE KEY-----\n`
-}
-const server = new ssh2.Server({ hostKeys: [ed25519HostKey()] }, (client) => {
+const server = new ssh2.Server({ hostKeys: [generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs1', format: 'pem' })] }, (client) => {
   clients.add(client); client.on('error', () => {}); client.on('close', () => clients.delete(client))
   client.on('authentication', (context) => context.method === 'password' && context.password === 'fixture' ? context.accept() : context.reject())
   client.on('ready', () => client.on('session', (accept) => accept().on('exec', (accept, _reject, info) => {
@@ -59,36 +46,16 @@ const server = new ssh2.Server({ hostKeys: [ed25519HostKey()] }, (client) => {
     children.add(child); child.stdin.on('error', () => {})
     child.stdout.on('data', (chunk) => { if (!stream.destroyed) stream.write(chunk) })
     child.stderr.on('data', (chunk) => { if (!stream.destroyed) stream.stderr.write(chunk) })
-    // A Windows host receives the script on the channel's input. The script
-    // of a file that is written as it arrives is followed on the same input
-    // by the file's bytes, which are not text: they are passed on as they
-    // come, so that the upload is in flight while the input is still
-    // arriving, and pausing it after the first megabyte stops a real binary
-    // upload part way.
-    // The reader of a file's bytes says so on its command line, and it reads
-    // the script the same way the other loader does; it is told apart first.
-    const fileInput = !linux && decoded.includes('OpenStandardInput') && decoded.includes('ReadByte')
-    const scriptChunks = [], scriptInput = !linux && !fileInput && decoded.includes('ScriptBlock')
-    let arrived = 0
+    const scriptChunks = [], scriptInput = !linux && decoded.includes('ScriptBlock')
     stream.on('data', (chunk) => {
-      if (scriptInput) {
-        scriptChunks.push(chunk); arrived += chunk.length
-        if (pauseNext && arrived > 1024 * 1024) { pauseNext = false; paused = true; stream.pause(); release = () => { paused = false; stream.resume() } }
-        return
-      }
+      if (scriptInput) { scriptChunks.push(chunk); return }
       child.stdin.write(chunk)
-      arrived += chunk.length
-      if (pauseNext && fileInput && arrived > 1024 * 1024) { pauseNext = false; paused = true; stream.pause(); release = () => { paused = false; stream.resume() } }
       if (pauseNext && decoded.includes('传输未确认') && decoded.includes('big.bin')) { pauseNext = false; paused = true; stream.pause(); release = () => { paused = false; stream.resume() } }
     })
     stream.on('end', () => {
       if (!scriptInput) { child.stdin.end(); return }
       let body = Buffer.concat(scriptChunks).toString('utf8')
-      // The operation is named in the script, and the functions it is made of
-      // are in every script: the failure is injected into the publish only.
-      const publishing = /AWB_UPLOAD_OP publish\b/.test(body)
-      const injected = publishing && failCleanupNext && body.includes('Remove-AwbStage $backup;')
-      if (injected) { failCleanupNext = false; body = body.replace('Remove-AwbStage $backup;', "throw 'fixture cleanup failure';") }
+      if (failCleanupNext && body.includes('Remove-AwbStage $backup;')) { failCleanupNext = false; body = body.replace('Remove-AwbStage $backup;', "throw 'fixture cleanup failure';") }
       child.stdin.end(body)
     }); stream.on('close', () => child.stdin.end())
     client.once('close', () => child.stdin.end())
@@ -96,11 +63,9 @@ const server = new ssh2.Server({ hostKeys: [ed25519HostKey()] }, (client) => {
   })))
 })
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
-const saveLog = path.join(data, 'save-dialog.json')
-const confirmed = path.join(data, 'confirmed-download.txt')
-const env = { ...process.env, AWB_USER_DATA: data, AWB_SAVE_PATH: confirmed, AWB_SAVE_LOG: saveLog }; delete env.ELECTRON_RUN_AS_NODE
+const env = { ...process.env, AWB_USER_DATA: data }; delete env.ELECTRON_RUN_AS_NODE
 fs.writeFileSync(path.join(data, 'workbench.json'), JSON.stringify({ settings: { layout: 'balanced', restore: false, confirmKill: false }, projects: [] }))
-const app = await launchWorkbench({ args: ['.'], env })
+const app = await electron.launch({ args: ['.'], env })
 try {
   const page = await app.firstWindow(); page.setDefaultTimeout(15000)
   await page.evaluate(async ({ root, port, platform }) => {
@@ -121,19 +86,21 @@ try {
   const file = path.join(sources, 'same.txt'); fs.writeFileSync(file, 'new file')
   await done(await start([file])); assert.equal(remoteText('same.txt'), 'new file')
   assert.equal(fs.readFileSync(file, 'utf8'), 'new file')
-  // The save dialog confirms the replacement; the file is then read through the
-  // real SSH pipeline and written over what was there. `AWB_SAVE_LOG` receives
-  // what the dialog was asked for, and `AWB_SAVE_PATH` is its confirmed answer.
   const downloaded = path.join(data, 'confirmed-download.txt')
-  const downloadLog = path.join(data, 'save-dialog.json')
   fs.writeFileSync(downloaded, 'old local content')
-  const id0 = await page.evaluate(() => window.awb.transferDownload('p', 'same.txt', false))
-  await done(id0)
-  const asked = JSON.parse(fs.readFileSync(downloadLog, 'utf8'))
-  assert.equal(asked.showOverwriteConfirmation, true, 'Download must request native overwrite confirmation')
-  assert.equal(asked.title, '下载文件'); assert.equal(asked.defaultPath, 'same.txt')
-  assert.equal(fs.readFileSync(downloaded, 'utf8'), 'new file')
-  console.log('PASS native save-dialog confirmed download replaces existing local bytes through the real SSH pipeline')
+  await app.evaluate(({ dialog }, filePath) => {
+    globalThis.__originalDownloadDialog = dialog.showSaveDialog
+    dialog.showSaveDialog = async (_win, options) => {
+      if (!options.properties.includes('showOverwriteConfirmation')) throw new Error('Download must request native overwrite confirmation')
+      return { canceled: false, filePath }
+    }
+  }, downloaded)
+  try {
+    const id = await page.evaluate(() => window.awb.transferDownload('p', 'same.txt', false))
+    await done(id)
+    assert.equal(fs.readFileSync(downloaded, 'utf8'), 'new file')
+    console.log('PASS native save-dialog confirmed download replaces existing local bytes through the real SSH pipeline')
+  } finally { await app.evaluate(({ dialog }) => { dialog.showSaveDialog = globalThis.__originalDownloadDialog }) }
   await done(await start([source]))
   assert.equal(remoteExists('same folder/old-only.txt'), false)
   assert.equal(remoteText('same folder/note.txt'), 'new note 中文')

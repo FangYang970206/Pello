@@ -1,23 +1,28 @@
-import { useEffect, useRef, useState, type CSSProperties } from 'react'
+import { contextMenuPoint, isContextMenuKey } from './menu-interaction'
+import { MenuSurface } from './MenuSurface'
+import { useEffect, useRef, useState, type CSSProperties, type DragEvent } from 'react'
 import { t } from '../shared/i18n'
 import { resolveAgent, shellLabel, shellLetter, type AgentInfo } from '../shared/types'
 import { Icon, Mark } from './icons'
 import { NameEditor } from './ProjectSidebar'
 import { terminalStatus } from './terminal-state'
+import type { MenuPoint } from '../shared/api'
 import type { Tab } from './Workspace'
 import { useAnchoredMenu } from './useAnchoredMenu'
+import { FileIcon } from './FileIcon'
 
 export function WorkspaceTabs({ groupId, index, tabs, activeId, focused, style, agents, installed, rightOpen, onToggleRight, onSelect, onClose, onPaneMenu, onRenameTerm, onNewTerm, renaming, setRenaming, onMoveTab }: {
   groupId: string; index: number; tabs: Tab[]; activeId: string; focused: boolean; style: CSSProperties
   agents: AgentInfo[]; installed: Record<string, boolean>; rightOpen: boolean
   onToggleRight: () => void; onSelect: (id: string) => void; onClose: (id: string) => void
-  onPaneMenu: (id: string) => void; onRenameTerm: (id: string, name: string) => Promise<void>
+  onPaneMenu: (id: string, point: MenuPoint) => void; onRenameTerm: (id: string, name: string) => Promise<void>
   onNewTerm: () => void; renaming: string | null; setRenaming: (id: string | null) => void
-  onMoveTab: (id: string) => void
+  onMoveTab: (id: string, before?: string) => void
 }) {
   const scroller = useRef<HTMLDivElement>(null)
   const [overflow, setOverflow] = useState(false)
   const [fade, setFade] = useState<'none' | 'left' | 'right' | 'both'>('none')
+  const [drop, setDrop] = useState<{ id: string; after: boolean } | null>(null)
   const [menu, setMenu] = useState(false)
   const menuRef = useAnchoredMenu(menu && overflow, () => setMenu(false), { minWidth: 260 })
   const wheelGesture = useRef({ delta: 0, lastEvent: 0, lastSwitch: 0 })
@@ -65,9 +70,14 @@ export function WorkspaceTabs({ groupId, index, tabs, activeId, focused, style, 
       else if (box.left < view.left + pad) el.scrollLeft -= view.left + pad - box.left
     }
     const sync = () => {
-      const kids = [...el.children] as HTMLElement[]
-      const width = kids.reduce((sum, kid) => sum + kid.offsetWidth, 0) + Math.max(0, kids.length - 1) * 2
-      const over = width > el.clientWidth + 1
+      const first = el.firstElementChild, last = el.lastElementChild
+      // Keep fractional pixels: rounding every tab separately can invent an
+      // overflow. The arrow and overflow padding then repeatedly undo it.
+      const width = first && last ? last.getBoundingClientRect().right - first.getBoundingClientRect().left : 0
+      const view = el.getBoundingClientRect()
+      const padding = getComputedStyle(el)
+      const available = view.width - parseFloat(padding.paddingLeft) - parseFloat(padding.paddingRight)
+      const over = width > available + 1
       setOverflow((prev) => (prev === over ? prev : over))
       if (!over) {
         setMenu(false)
@@ -101,29 +111,69 @@ export function WorkspaceTabs({ groupId, index, tabs, activeId, focused, style, 
     }
   }, [activeId, tabs.length, overflow])
 
+  const tabDragType = 'application/x-pello-tab'
+  function insertion(event: DragEvent<HTMLDivElement>) {
+    const tab = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-drag-tab]') : null
+    if (!tab?.dataset.dragTab) return null
+    const bounds = tab.getBoundingClientRect()
+    return { id: tab.dataset.dragTab, after: event.clientX >= bounds.left + bounds.width / 2 }
+  }
+  function tabDrag(id: string) {
+    return {
+      'data-drag-tab': id,
+      'data-drop-edge': drop?.id === id ? drop.after ? 'after' : 'before' : undefined,
+      draggable: renaming !== id,
+      onDragStart: (event: DragEvent) => { event.dataTransfer.setData(tabDragType, id); event.dataTransfer.effectAllowed = 'move' },
+      onDragEnd: () => setDrop(null)
+    }
+  }
+
   const agentOf = (id: string) => agents.find((item) => item.id === id) || resolveAgent(id, [], installed)
   return (
     <div className="tabbar editor-group-tabs" role="tablist" aria-label={t("编辑器分组 {{0}}", index + 1)} data-a="editor-group" data-group={groupId} data-focused={focused} style={style}
-      onDragOver={(event) => { if (event.dataTransfer.types.includes('application/x-pello-tab')) { event.preventDefault(); event.dataTransfer.dropEffect = 'move' } }}
-      onDrop={(event) => { event.preventDefault(); const id = event.dataTransfer.getData('application/x-pello-tab'); if (id) onMoveTab(id) }}
+      onDragOver={(event) => {
+        if (!event.dataTransfer.types.includes(tabDragType)) return
+        event.preventDefault()
+        event.dataTransfer.dropEffect = 'move'
+        const list = scroller.current
+        if (list && overflow) {
+          const bounds = list.getBoundingClientRect()
+          if (event.clientX >= bounds.left && event.clientX <= bounds.right) {
+            if (event.clientX < bounds.left + 16) list.scrollLeft -= 24
+            else if (event.clientX > bounds.right - 16) list.scrollLeft += 24
+          }
+        }
+        const next = insertion(event)
+        setDrop((current) => current?.id === next?.id && current?.after === next?.after ? current : next)
+      }}
+      onDragLeave={(event) => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDrop(null) }}
+      onDrop={(event) => {
+        if (!event.dataTransfer.types.includes(tabDragType)) return
+        event.preventDefault()
+        setDrop(null)
+        const id = event.dataTransfer.getData(tabDragType), target = insertion(event)
+        if (!id || target?.id === id) return
+        const index = target ? tabs.findIndex((tab) => tab.id === target.id) + Number(target.after) : tabs.length
+        onMoveTab(id, tabs[index]?.id)
+      }}
     >
       <div className={`tabs ${overflow ? 'over' : ''} ${fade === 'both' ? 'fade-l fade-r' : fade === 'left' ? 'fade-l' : fade === 'right' ? 'fade-r' : ''}`} ref={scroller}>
         {tabs.map((tab) => {
           const on = tab.id === activeId
           if (tab.type !== 'term') {
-            const label = tab.path.split('/').pop() || tab.path
+            const label = (tab.type === 'file' ? tab.name : undefined) || tab.path.split('/').pop() || tab.path
             return (
-              <div key={tab.id} draggable={renaming !== tab.id} onDragStart={(event) => { event.dataTransfer.setData('application/x-pello-tab', tab.id); event.dataTransfer.effectAllowed = 'move' }} className={`tab ${on ? 'on' : ''}`} role="tab" aria-selected={on} onContextMenu={(event) => { event.preventDefault(); void onPaneMenu(tab.id) }}>
+              <div key={tab.id} {...tabDrag(tab.id)} className={`tab ${on ? 'on' : ''}`} role="tab" aria-selected={on} onContextMenu={(event) => { event.preventDefault(); void onPaneMenu(tab.id, contextMenuPoint(event)) }}>
                 <button
                   className="grow"
                   style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}
                   data-a="tab"
                   data-id={tab.id}
                   onClick={() => onSelect(tab.id)}
-                  onKeyDown={(event) => { if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) { event.preventDefault(); void onPaneMenu(tab.id) } }}
+                  onKeyDown={(event) => { if (isContextMenuKey(event)) { event.preventDefault(); void onPaneMenu(tab.id, contextMenuPoint(event)) } }}
                 >
-                  <Icon name="file" className="s" />
-                  <span className="lbl" title={tab.path}>{label}</span>
+                  <FileIcon path={tab.path} />
+                  <span className="lbl" title={tab.type === 'file' && tab.name || tab.path}>{label}</span>
                   {tab.dirty ? <span className="dot unsaved" role="img" aria-label={t("有未保存的更改")} /> : null}
                 </button>
                 <button className="x" data-a="close" data-id={tab.id} aria-label={t("关闭")} onClick={() => onClose(tab.id)}>
@@ -138,8 +188,8 @@ export function WorkspaceTabs({ groupId, index, tabs, activeId, focused, style, 
           const color = tab.kind === 'shell' ? '#8fa3cc' : agent.color
           const status = terminalStatus(tab)
           return (
-            <div key={tab.id} draggable={renaming !== tab.id} onDragStart={(event) => { event.dataTransfer.setData('application/x-pello-tab', tab.id); event.dataTransfer.effectAllowed = 'move' }} className={`tab ${on ? 'on' : ''}`} role="tab" aria-selected={on} onContextMenu={(event) => { event.preventDefault(); void onPaneMenu(tab.id) }}>
-              {renaming === tab.id ? <NameEditor initial={name} onCancel={() => setRenaming(null)} onSave={async (name) => { await onRenameTerm(tab.id, name); setRenaming(null) }} /> : <button style={{ display: 'flex', alignItems: 'center', gap: 8 }} data-a="tab" data-id={tab.id} data-state={tab.state} title={`${name} · ${status.label}`} onClick={() => onSelect(tab.id)} onDoubleClick={() => setRenaming(tab.id)} onKeyDown={(event) => { if (event.key === 'F2') { event.preventDefault(); setRenaming(tab.id) } else if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) { event.preventDefault(); void onPaneMenu(tab.id) } }}>
+            <div key={tab.id} {...tabDrag(tab.id)} className={`tab ${on ? 'on' : ''}`} role="tab" aria-selected={on} onContextMenu={(event) => { event.preventDefault(); void onPaneMenu(tab.id, contextMenuPoint(event)) }}>
+              {renaming === tab.id ? <NameEditor initial={name} onCancel={(restoreFocus) => { if (!restoreFocus) renameFocus.current = null; setRenaming(null) }} onSave={async (name) => { await onRenameTerm(tab.id, name); setRenaming(null) }} /> : <button style={{ display: 'flex', alignItems: 'center', gap: 8 }} data-a="tab" data-id={tab.id} data-state={tab.state} title={`${name} · ${status.label}`} onClick={() => onSelect(tab.id)} onDoubleClick={() => setRenaming(tab.id)} onKeyDown={(event) => { if (event.key === 'F2') { event.preventDefault(); setRenaming(tab.id) } else if (isContextMenuKey(event)) { event.preventDefault(); void onPaneMenu(tab.id, contextMenuPoint(event)) } }}>
                 <Mark letter={letter} color={color} />
                 <span className="lbl">{name}</span>
                 <span className={`dot terminal-status ${status.color}${status.spinning ? ' spinning' : ''}`} role="img" aria-label={status.label} />
@@ -158,17 +208,17 @@ export function WorkspaceTabs({ groupId, index, tabs, activeId, focused, style, 
           </button>
         ) : null}
         {menu && overflow ? (
-          <div ref={menuRef} className="pop tabs-popover" popover="manual" role="listbox" aria-label={t("全部标签")}>
+          <MenuSurface ref={menuRef} className="tabs-popover" role="listbox" label={t("全部标签")}>
             {tabs.map((tab) => {
-              const label = tab.type === 'term' ? tab.name || (tab.kind === 'shell' ? shellLabel(tab.shell) : agentOf(tab.kind).name) : tab.path.split('/').pop()
-              return <button key={tab.id} role="option" aria-selected={tab.id === activeId} className={`row ${tab.id === activeId ? 'on' : ''}`} title={tab.type === 'term' ? label : tab.path}
+              const label = tab.type === 'term' ? tab.name || (tab.kind === 'shell' ? shellLabel(tab.shell) : agentOf(tab.kind).name) : (tab.type === 'file' ? tab.name : undefined) || tab.path.split('/').pop()
+              return <button key={tab.id} role="option" aria-selected={tab.id === activeId} className={`row ${tab.id === activeId ? 'on' : ''}`} title={tab.type === 'term' || (tab.type === 'file' && tab.name) ? label : tab.path}
                 onClick={() => { onSelect(tab.id); setMenu(false) }}>
                 <span style={{ width: 14, flex: 'none', color: 'var(--muted)' }}>{tab.id === activeId ? '✓' : ''}</span>
                 <span className="nm grow">{label}</span>
-                {tab.type === 'term' ? <span className={`dot terminal-status ${terminalStatus(tab).color}${terminalStatus(tab).spinning ? ' spinning' : ''}`} role="img" aria-label={terminalStatus(tab).label} /> : null}
+                {tab.type === 'term' ? <span className={`dot terminal-status ${terminalStatus(tab).color}${terminalStatus(tab).spinning ? ' spinning' : ''}`} role="img" aria-label={terminalStatus(tab).label} /> : <FileIcon path={tab.path} />}
               </button>
             })}
-          </div>
+          </MenuSurface>
         ) : null}
         <button className="addtab" data-a="newterm" title={t("新建终端")} aria-label={t("新建终端")} onClick={onNewTerm}>
           <Icon name="plus" />

@@ -3,8 +3,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
+import { _electron as electron } from 'playwright'
 import { installDocumentHarness } from './fixtures/document-harness.mjs'
-import { launchWorkbench } from './fixtures/launch-workbench.mjs'
 import { loadTypeScript } from './fixtures/load-ts.mjs'
 
 const { splitTile } = await loadTypeScript(new URL('../src/renderer/terminal-layout.ts', import.meta.url))
@@ -27,15 +27,9 @@ for (const id of ['a', 'b', 'c', 'd']) {
 assert.throws(() => splitTile(four, 'a', 'e', 'right'))
 console.log('PASS four directions, group-local new tabs, independent selection, empty group reflow and four-group limit')
 
-// The page is drawn at the scale the loop names. Without `--visual` it is the
-// desktop's own, which the app reports once it has started; with `--visual`
-// the four scales are asked for in turn, and a page smaller than the desktop's
-// scale allows is refused by the launcher, which says so.
-const visual = process.argv.includes('--visual')
-const scales = visual ? [1, 1.25, 1.5, 2] : [null]
 const shots = path.resolve('output/playwright/workspace-split')
 fs.mkdirSync(shots, { recursive: true })
-for (const scale of scales) {
+for (const dpi of process.argv.includes('--visual') ? [1, 1.25, 1.5, 2] : [1]) {
   const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pello-workspace-split-'))
   const repo = path.join(data, 'repo')
   fs.mkdirSync(repo)
@@ -62,12 +56,12 @@ for (const scale of scales) {
   fs.writeFileSync(path.join(data, 'workbench.json'), JSON.stringify({
     settings: { layout: 'balanced', restore: true, confirmKill: false, defShell: shell, defAgent: 'shell' },
     projects: [{ id: 'p', name: 'Split workspace', path: repo, host: 'local', agent: 'shell' }],
-    sessions: { p: [{ id: 'term', kind: 'shell', shell }] }, activeTab: { p: 'term' }
+    sessions: { p: [{ id: 'term', kind: 'shell', shell, sessionId: 'session:p' }] }, activeTab: { p: 'term' },
+    workSessions: { p: [{ id: 'session:p', name: 'Session one', activeTab: 'term' }, { id: 'second', name: 'Session two' }] }
   }))
   const env = { ...process.env, AWB_USER_DATA: data }
   delete env.ELECTRON_RUN_AS_NODE
-  const app = await launchWorkbench({ args: ['.'], env, cwd: path.resolve('.'), scale })
-  const dpi = app.scale
+  const app = await electron.launch({ args: ['.', `--force-device-scale-factor=${dpi}`], env })
   try {
     const page = await app.firstWindow()
     page.setDefaultTimeout(15000)
@@ -78,23 +72,9 @@ for (const scale of scales) {
     const tab = (id) => page.locator(`[data-a=tab][data-id="${id}"]`)
     const visible = () => page.locator('.pane:not([hidden])')
     const activeId = () => page.locator('.tabbar[data-focused=true] .tab.on [data-a=tab]').getAttribute('data-id')
-    // A menu command is chosen without opening the menu: the Electron build
-    // by a hook on its menu, the Tauri build by the file its shell reads the
-    // choice from, which is consumed and so says the menu was built.
     const command = async (id, action, content = false) => {
-      if (app.menuFile) {
-        fs.writeFileSync(app.menuFile, action)
-      } else {
-        await app.evaluate((_electron, value) => { globalThis.__documentMenuCommand = value }, action)
-      }
+      await app.evaluate((_electron, value) => { globalThis.__documentMenuCommand = value }, action)
       await (content ? pane(id).locator('.file-content') : tab(id)).dispatchEvent('contextmenu')
-      if (!app.menuFile) return
-      const end = Date.now() + 5000
-      while (Date.now() < end) {
-        if (fs.readFileSync(app.menuFile, 'utf8').trim() !== action) return
-        await new Promise((resolve) => setTimeout(resolve, 20))
-      }
-      throw new Error(`pane menu command was not consumed: ${action}`)
     }
     const count = (value) => page.waitForFunction((value) => document.querySelectorAll('.pane:not([hidden])').length === value, value)
     const openFile = async (name) => {
@@ -111,7 +91,28 @@ for (const scale of scales) {
     await page.evaluate(() => { window.__splitTerminal = document.querySelector('[data-term=term] .xterm') })
     const file = await openFile('alpha.txt')
     const text = (id) => pane(id).getByRole('textbox', { name: '文件内容', exact: true })
+    await app.evaluate(() => { globalThis.__documentMenuCommand = 'rename' })
+    await page.locator('[data-a=preview][data-id="alpha.txt"]').press('Shift+F10')
+    const treeName = page.getByRole('textbox', { name: '文件新名称', exact: true })
+    await treeName.fill('discarded.txt')
+    await text(file).click()
+    assert.equal(await treeName.count(), 0, 'Clicking the editor dismisses a file tree rename')
+    assert.ok(fs.existsSync(path.join(repo, 'alpha.txt')))
+    assert.equal(fs.existsSync(path.join(repo, 'discarded.txt')), false)
     await text(file).fill('alpha unsaved draft\n')
+    await page.locator('[data-a=side-session][data-id=second]').click()
+    assert.equal(await tab(file).count(), 0, 'A session must start without the other session’s file tabs')
+    const otherFile = await openFile('alpha.txt')
+    assert.notEqual(otherFile, file, 'Opening the same path creates a tab in the selected session')
+    const otherDiff = await openDiff('alpha.txt')
+    await page.locator('[data-a=side-session][data-id="session:p"]').click()
+    assert.equal(await activeId(), file, 'Switching back restores the active file')
+    assert.equal(await tab(otherFile).count(), 0)
+    assert.equal(await tab(otherDiff).count(), 0)
+    assert.equal(await text(file).inputValue(), 'alpha unsaved draft\n')
+    await page.locator('[data-a=side-session][data-id=second]').click()
+    assert.equal(await activeId(), otherDiff)
+    await page.locator('[data-a=side-session][data-id="session:p"]').click()
     await command(file, 'split-right', true)
     await count(2)
     const clone = await activeId()
@@ -135,8 +136,19 @@ for (const scale of scales) {
     await tab(clone).click()
     const alpha = await openDiff('alpha.txt')
     await count(2)
-    assert.ok((await pane(alpha).locator('.diff').textContent()).includes('shared draft'))
     assert.equal(await page.evaluate((id) => window.__splitSource === document.querySelector(`[data-a=pane][data-id="${id}"] textarea`), file), true)
+    assert.notEqual(alpha, otherDiff, 'Opening the same Diff in another session creates a separate tab')
+    await page.locator('[data-a=side-session][data-id=second]').click()
+    await count(1)
+    assert.equal(await activeId(), otherDiff)
+    assert.equal(await tab(alpha).count(), 0)
+    assert.equal(await tab(clone).count(), 0)
+    await page.locator('[data-a=side-session][data-id="session:p"]').click()
+    await count(2)
+    assert.equal(await activeId(), alpha, 'Switching back restores the focused group and Diff tab')
+    assert.equal(await tab(otherDiff).count(), 0)
+    assert.equal(await text(file).inputValue(), 'shared draft\n')
+    assert.ok((await pane(alpha).locator('.diff').textContent()).includes('shared draft'))
     await pane(alpha).locator('[data-a=dmode][data-id=split]').click()
     await pane(alpha).locator('.cm-merge-a .cm-content').fill('alpha baseline draft')
     await command(alpha, 'split-down')
@@ -162,36 +174,18 @@ for (const scale of scales) {
     await count(4)
     assert.equal(await page.evaluate(() => window.__splitTerminal === document.querySelector('[data-term=term] .xterm')), true)
     assert.deepEqual((await visible().evaluateAll((nodes) => nodes.map((node) => node.dataset.type))).sort(), ['diff', 'diff', 'file', 'term'])
-    // With four panes shown, a tab's menu offers no split that could be taken.
-    const splitDisabled = async () => {
-      if (app.menuFile) {
-        fs.rmSync(`${app.menuFile}.json`, { force: true })
-        fs.writeFileSync(app.menuFile, '')
-        await tab(file).dispatchEvent('contextmenu')
-        const end = Date.now() + 5000
-        while (Date.now() < end) {
-          if (fs.existsSync(`${app.menuFile}.json`)) {
-            const items = JSON.parse(fs.readFileSync(`${app.menuFile}.json`, 'utf8'))
-            return ['split-left', 'split-right', 'split-up', 'split-down'].every((id) => items.find((item) => item.id === id)?.enabled === false)
-          }
-          await new Promise((resolve) => setTimeout(resolve, 20))
+    await app.evaluate(({ Menu }) => {
+      const original = Menu.prototype.popup
+      Menu.prototype.popup = function (options) {
+        if (this.getMenuItemById('split-left') && !globalThis.__documentMenuCommand) {
+          globalThis.__splitDisabled = ['split-left', 'split-right', 'split-up', 'split-down'].every((id) => !this.getMenuItemById(id).enabled)
+          options?.callback?.(); return
         }
-        throw new Error('the tab menu was not built for a pane among four')
+        return original.call(this, options)
       }
-      await app.evaluate(({ Menu }) => {
-        const original = Menu.prototype.popup
-        Menu.prototype.popup = function (options) {
-          if (this.getMenuItemById('split-left') && !globalThis.__documentMenuCommand) {
-            globalThis.__splitDisabled = ['split-left', 'split-right', 'split-up', 'split-down'].every((id) => !this.getMenuItemById(id).enabled)
-            options?.callback?.(); return
-          }
-          return original.call(this, options)
-        }
-      })
-      await tab(file).dispatchEvent('contextmenu')
-      return app.evaluate(() => globalThis.__splitDisabled)
-    }
-    assert.equal(await splitDisabled(), true)
+    })
+    await tab(file).dispatchEvent('contextmenu')
+    assert.equal(await app.evaluate(() => globalThis.__splitDisabled), true)
     // Search routes exclusively to the focused pane, and preserves focus while typing.
     await tab(file).click()
     await text(file).focus()
@@ -244,10 +238,7 @@ for (const scale of scales) {
     const markdownClone = await activeId()
     await page.locator(`[data-a=close][data-id="${markdownClone}"]`).click()
     await count(1)
-    // The Electron build's drawing window is a window of its own; the Tauri
-    // build's is a page of the app, named in what it shows.
-    const drawingWindows = () => app.allPages ? app.allPages().filter((candidate) => candidate.url().includes('diagram-renderer')).length : app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((window) => window.getTitle() === 'Pello diagram renderer').length)
-    assert.equal(await drawingWindows(), 1, 'Closing one Markdown view must retain its neighbour\'s diagram renderer')
+    assert.equal(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().filter((window) => window.getTitle() === 'Pello diagram renderer').length), 1, 'Closing one Markdown view must retain its neighbour\'s diagram renderer')
     assert.equal(fs.readFileSync(path.join(repo, 'guide.md'), 'utf8'), markdownContent)
     const html = await openFile('preview.html')
     await pane(html).frameLocator('iframe').locator('h1').waitFor()
@@ -255,12 +246,7 @@ for (const scale of scales) {
     await count(2)
     const htmlClone = await activeId()
     await pane(htmlClone).frameLocator('iframe').locator('h1').waitFor()
-    // A right click inside the HTML preview asks for the menu of the preview
-    // itself, whose first entry is the source. The Electron build shows it
-    // from its main process and hooks it the same way as a document's; the
-    // Tauri build's page asks its shell through the menu file.
-    if (app.menuFile) fs.writeFileSync(app.menuFile, 'source')
-    else await app.evaluate((_electron) => { globalThis.__documentMenuCommand = 'source' })
+    await app.evaluate((_electron) => { globalThis.__documentMenuCommand = 'source' })
     await pane(html).frameLocator('iframe').locator('h1').click({ button: 'right' })
     await text(html).waitFor()
     assert.equal(await pane(htmlClone).locator('iframe').count(), 1, 'Only the originating HTML frame switches to source')
@@ -297,7 +283,7 @@ for (const scale of scales) {
     const discardView = await activeId()
     await tab(file).click()
     await pane(discardView).locator('[data-a=discard]').click()
-    await page.locator('#modal').getByRole('button', { name: '放弃更改', exact: true }).click()
+    await page.locator('#modal').getByRole('button', { name: '还原更改', exact: true }).click()
     await count(1)
     assert.ok((await text(file).inputValue()).startsWith('alpha original\n'), 'Git discard refreshes the shared file draft')
     assert.ok(fs.readFileSync(path.join(repo, 'alpha.txt'), 'utf8').replaceAll('\r\n', '\n').startsWith('alpha original\n'))
@@ -314,5 +300,8 @@ for (const scale of scales) {
 
     await page.screenshot({ path: path.join(shots, `failure-${dpi}.png`) })
     throw error
-  } finally { await app.close() }
+  } finally {
+    await app.evaluate(({ dialog }) => { dialog.showMessageBoxSync = () => 1 }).catch(() => {})
+    await app.close()
+  }
 }

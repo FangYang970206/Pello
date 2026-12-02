@@ -377,3 +377,22 @@ pub fn console_key_text(pid: u32, text: &str) -> io::Result<()> {
     unsafe { FreeConsole() };
     result
 }
+
+/// Bind new credentials to the current Windows account, as Electron's DPAPI
+/// fallback does. No plaintext key accompanies this ciphertext.
+pub fn protect_secret(bytes:&[u8])->io::Result<Vec<u8>> {
+    use windows_sys::Win32::Security::Cryptography::{CryptProtectData,CRYPT_INTEGER_BLOB,CRYPTPROTECT_UI_FORBIDDEN};
+    let input=CRYPT_INTEGER_BLOB {cbData:bytes.len().try_into().map_err(|_|io::Error::other("credential is too large"))?,pbData:bytes.as_ptr() as *mut u8};
+    let mut output:CRYPT_INTEGER_BLOB=unsafe{std::mem::zeroed()};
+    if unsafe{CryptProtectData(&input,null(),null(),null_mut(),null(),CRYPTPROTECT_UI_FORBIDDEN,&mut output)}==0 {return Err(io::Error::last_os_error())}
+    let value=unsafe{std::slice::from_raw_parts(output.pbData,output.cbData as usize)}.to_vec();
+    unsafe{LocalFree(output.pbData as *mut _)};Ok(value)
+}
+pub fn unprotect_secret(bytes:&[u8])->io::Result<Vec<u8>> {
+    use windows_sys::Win32::Security::Cryptography::{CryptUnprotectData,CRYPT_INTEGER_BLOB,CRYPTPROTECT_UI_FORBIDDEN};
+    let input=CRYPT_INTEGER_BLOB {cbData:bytes.len().try_into().map_err(|_|io::Error::other("credential is too large"))?,pbData:bytes.as_ptr() as *mut u8};
+    let mut output:CRYPT_INTEGER_BLOB=unsafe{std::mem::zeroed()};
+    if unsafe{CryptUnprotectData(&input,null_mut(),null(),null_mut(),null(),CRYPTPROTECT_UI_FORBIDDEN,&mut output)}==0 {return Err(io::Error::last_os_error())}
+    let value=unsafe{std::slice::from_raw_parts(output.pbData,output.cbData as usize)}.to_vec();
+    unsafe{LocalFree(output.pbData as *mut _)};Ok(value)
+}

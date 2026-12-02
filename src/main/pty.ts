@@ -6,19 +6,24 @@ import { randomUUID } from 'node:crypto'
 import { promisify } from 'node:util'
 import { app } from 'electron'
 import * as pty from 'node-pty'
-import type { EnvVar, ProcState, PtyStateEvent, ShellKind } from '../shared/types'
+import type { EnvVar, Executor, ProcState, PtyStateEvent, ShellKind } from '../shared/types'
 import { cmdline, PRESETS } from '../shared/types'
+import { effectiveExecutor, executorTemplate, isConfiguredLaunch, submittedCustomAgent } from '../shared/executor'
 import { db } from './store'
 import { discoverLocalShells } from './local-shells'
 import { OscStrip } from './osc'
+import { TerminalContextTracker } from './terminal-context'
+import type { TerminalContext } from '../shared/types'
 import { ProgramStatus } from './program-status'
 import { replyProgramStatus } from './windows-status'
 import { claudeLifecycle, nativeAgent, submittedAgent } from './agent-lifecycle'
-import { agentResumeCommand, validAgentSession, terminalSessionKey } from './agent-resume'
+import { agentResumeCommand, customResumeCommand, validAgentSession, terminalSessionKey } from './agent-resume'
 import { createCodexThread } from './codex-session'
-import { loadTerminalHistory, recordTerminalOutput } from './terminal-history'
+import { encodeRemoteEnv, ExecutorLogRedactor, packExecutorEnv, receiveRemoteEnv, redactExecutorOutput, REMOTE_ENV_APPLIED, REMOTE_ENV_READY } from './executor-env'
+import { machine } from './executor-templates'
+import { flushTerminalRecording, loadTerminalHistory, recordTerminalOutput } from './terminal-history'
 import { legacyConversations, matchLegacyConversation } from './legacy-agent-session'
-import { passwordTerminal, remoteCommand, type TerminalProcess } from './ssh'
+import { needsSshClient, passwordTerminal, remoteCommand, type TerminalProcess } from './ssh'
 import {
   bashRc,
   bashQuote,
@@ -50,6 +55,8 @@ export interface SessionInfo {
   exitCode: number | null
   startedAt: number | null
   inputReady: boolean
+  disconnected: boolean
+  context: TerminalContext | null
   shell: ShellKind
   kind: string
   agentKind: string | null
@@ -158,16 +165,21 @@ function shellFiles(): { bash: string; pwsh: string; zsh: string } {
   return { bash, pwsh, zsh }
 }
 
-function agentCommand(kind: string): { command: string; env: EnvVar[] } {
-  if (kind === 'shell') return { command: '', env: [] }
+type TerminalLaunch = { command: string; env: EnvVar[]; session?: Executor['session']; shell?: ShellKind; custom?: boolean }
+function agentCommand(kind: string, hostId: string): TerminalLaunch {
+  const draft = db(), template = executorTemplate(draft, hostId, kind)
   const preset = PRESETS.find((p) => p.id === kind)
-  if (preset) return { command: cmdline(preset), env: [] }
-  const custom = db().custom.find((c) => c.id === kind)
-  if (custom) return { command: cmdline(custom), env: custom.env || [] }
-  return { command: '', env: [] }
+  const custom = draft.custom.find((c) => c.id === kind)
+  const config = custom && effectiveExecutor(custom, hostId, template)
+  return { command: cmdline(preset || config || {}), env: template?.env || config?.env || [], session: config?.session, shell: config?.shell, custom: !!custom }
 }
 
 class Session {
+  recordHistory = true
+  private closing = false
+
+  /** Freeze foreground identity before Windows terminates descendants and returns to the parent shell. */
+  prepareShutdown(): void { this.closing = true }
   readonly id: string
   readonly projectId: string
   kind: string
@@ -178,16 +190,21 @@ class Session {
   exitCode: number | null = null
   startedAt: number | null = null
   private proc: TerminalProcess | null = null
+  private pendingInput: { data: string; binary: boolean; offset: number }[] = []
+  private inputTimer?: ReturnType<typeof setTimeout>
   private cols = 80
   private rows = 24
   private remoteAbort: AbortController | null = null
   private osc = new OscStrip()
+  private contextTracker: TerminalContextTracker | undefined
+  private context: TerminalContext | null = null
+  private contextToken = randomUUID()
   private programStatus = new ProgramStatus()
   private programWaiting = false
   private activeAgent: string | null = null
   private agentSessionId: string | null = null
   private savedAgentSessionId: string | null
-  private readonly baseCommand: string
+  private readonly terminalOptions: TerminalLaunch
   private nativeStatus = false
   private shellInput = ''
   private lifecycle: Awaited<ReturnType<typeof claudeLifecycle>> | null = null
@@ -208,10 +225,13 @@ class Session {
   private treeKill: Promise<boolean> | null = null
   private disposeStarted = false
   private env: NodeJS.ProcessEnv
+  private logRedactor = new ExecutorLogRedactor()
+  private environmentTransfer?: { payload: string; seen: string; sent: boolean; timer: ReturnType<typeof setTimeout> }
 
   constructor(
     private send: Send,
-    opts: { id: string; projectId: string; kind: string; shell: ShellKind; cwd: string; command: string; env: EnvVar[]; hostId: string; agentSessionId?: string }
+    opts: { id: string; projectId: string; kind: string; shell: ShellKind; cwd: string; command: string; env: EnvVar[]; hostId: string; agentSessionId?: string },
+    private onProcessExit?: (code: number) => void
   ) {
     this.id = opts.id
     this.projectId = opts.projectId
@@ -219,36 +239,85 @@ class Session {
     this.shell = opts.shell
     this.cwd = opts.cwd
     this.command = opts.command
-    this.baseCommand = opts.command
+    this.terminalOptions = { command: opts.command, env: opts.env }
     this.agentSessionId = validAgentSession(opts.agentSessionId)
     // ConPTY omits the final position of a hidden hardware cursor. Pi's native
     // cursor mode keeps its IME anchor at the editor caret, including when Pi
     // is started manually from a Shell terminal. Custom executor env can opt out.
-    this.env = { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor', AWB_CWD: opts.cwd, PI_PROGRAM_STATUS: '1',
+    this.env = {}
+    this.hostId = opts.hostId
+    this.savedAgentSessionId = this.agentSessionId
+  }
+
+  private localEnvironment(env: EnvVar[]): NodeJS.ProcessEnv {
+    const result: NodeJS.ProcessEnv = { ...process.env, TERM: 'xterm-256color', COLORTERM: 'truecolor', AWB_CWD: this.cwd, PI_PROGRAM_STATUS: '1',
       ...(process.platform === 'win32' ? { PI_HARDWARE_CURSOR: '1' } : {}) }
     const ompDirectory = ompInstallDirectory()
     if (fs.existsSync(ompDirectory)) {
-      const pathKey = Object.keys(this.env).find((key) => key.toLowerCase() === 'path') || 'PATH'
-      this.env[pathKey] = [ompDirectory, this.env[pathKey] || ''].join(path.delimiter)
+      const pathKey = Object.keys(result).find((key) => key.toLowerCase() === 'path') || 'PATH'
+      result[pathKey] = [ompDirectory, result[pathKey] || ''].join(path.delimiter)
     }
-    for (const item of opts.env) {
-      if (item.k) this.env[item.k] = item.v
+    for (const item of env) {
+      if (item.k) result[item.k] = item.v
     }
-    this.hostId = opts.hostId
-    this.savedAgentSessionId = this.agentSessionId
+    return result
+  }
+
+  private transferEnvironment(rows: EnvVar[], startup: boolean) {
+    this.environmentTransfer = { payload: encodeRemoteEnv(rows).replaceAll('\n', '\r'), seen: '', sent: false,
+      timer: setTimeout(() => {
+        this.environmentTransfer = undefined
+        if (startup) this.proc?.kill()
+        else this.proc?.write('\x03')
+      }, 15000) }
+  }
+
+  private receiveEnvironment(data: string, proc: TerminalProcess): string {
+    const transfer = this.environmentTransfer
+    if (!transfer) return data
+    transfer.seen = (transfer.seen + data).slice(-4096)
+    const marker = transfer.sent ? REMOTE_ENV_APPLIED : REMOTE_ENV_READY
+    const at = transfer.seen.indexOf(marker)
+    if (at < 0) return ''
+    const tail = transfer.seen.slice(at + marker.length)
+    if (transfer.sent) {
+      clearTimeout(transfer.timer)
+      this.environmentTransfer = undefined
+      return tail
+    }
+    transfer.sent = true
+    transfer.seen = ''
+    proc.write(transfer.payload)
+    transfer.payload = ''
+    return ''
   }
 
   hostId: string
 
   info(): SessionInfo {
-    return { id: this.id, state: this.state, exitCode: this.exitCode, startedAt: this.startedAt, inputReady: this.phase === 'prompt' || this.programWaiting, shell: this.shell, kind: this.kind, agentKind: this.activeAgent, agentSessionId: this.agentSessionId }
+    return { id: this.id, state: this.state, exitCode: this.exitCode, startedAt: this.startedAt, inputReady: this.phase === 'prompt' || this.programWaiting, disconnected: this.phase === 'dead' && this.hostId !== 'local', context: this.context, shell: this.shell, kind: this.kind, agentKind: this.activeAgent, agentSessionId: this.agentSessionId }
+  }
+
+  redactHistory(text: string): string { return this.logRedactor.complete(text) }
+  private record(data: string, flush = false) {
+    if (!this.recordHistory || !db().settings.restore) return
+    const text = this.logRedactor.push(data) + (flush ? this.logRedactor.flush() : '')
+    try { if (text) recordTerminalOutput(this.id, text) }
+    catch (error) { console.error('Unable to persist terminal output', error) }
   }
 
   async spawn(): Promise<void> {
     if (this.disposed) return
     this.procExited = false
-    const draft = db()
-    const host = draft.hosts.find((h) => h.id === this.hostId) || draft.hosts[0]
+    const host = machine(db(), this.hostId, true)
+    const launchConfig = this.kind === '__executor_test__' ? this.terminalOptions : agentCommand(this.kind, this.hostId)
+    const { env } = launchConfig
+    this.logRedactor.track(env)
+    this.env = this.localEnvironment(host.id === 'local' ? env : [])
+    const sessionConfig = launchConfig.session
+    this.contextTracker?.dispose()
+    this.contextTracker = host.id !== 'local' && host.platform === 'linux' ? new TerminalContextTracker(this.contextToken, this.id, this.projectId, host, this.cwd.replace(/\/+$/, '') || '/') : undefined
+    this.context = null
     const files = shellFiles()
     this.phase = 'starting'
     this.osc = new OscStrip()
@@ -259,6 +328,9 @@ class Session {
     this.nativeStatus = false
     this.shellInput = ''
     this.statusAbort = new AbortController()
+    // The system ConPTY can spend seconds decoding a large paste. Use the
+    // OpenConsole backend bundled with node-pty for Windows console processes.
+    const windowsPtyOptions = process.platform === 'win32' ? { useConptyDll: true } : {}
     if (!this.agentSessionId && host && host.id !== 'local' && ['claude', 'codex', 'opencode', 'pi', 'omp'].includes(this.kind) && loadTerminalHistory(this.id)) {
       throw new Error(t("旧远程 Agent 会话缺少原生 ID，原终端历史已保留；未创建空白对话"))
     }
@@ -281,7 +353,7 @@ class Session {
       }
     }
     if (this.kind === 'codex' && !this.agentSessionId) {
-      this.agentSessionId = await createCodexThread(this.cwd, host, this.statusAbort.signal)
+      this.agentSessionId = await createCodexThread(this.cwd, host, this.statusAbort.signal, env)
       if (this.disposed) return
     }
     const quote = (text: string) => this.shell === 'pwsh' ? psQuote(text) : this.shell === 'cmd' ? `"${text.replaceAll('%', '%%')}"` : bashQuote(text.replaceAll('\\', '/'))
@@ -289,11 +361,16 @@ class Session {
     const directory = !host || host.id === 'local'
       ? quote(path.join(app.getPath('userData'), 'agent-sessions', key))
       : host.platform === 'windows' ? `(Join-Path $HOME '.pello/sessions/${key}')` : `"$HOME/.local/state/pello/sessions/${key}"`
-    const launch = agentResumeCommand(this.kind, this.baseCommand, this.agentSessionId || undefined, directory, quote)
+    if (sessionConfig && !this.agentSessionId && loadTerminalHistory(this.id)) throw new Error(t("旧自定义 Agent 会话缺少原生 ID，原终端历史已保留；未创建空白对话"))
+    if (launchConfig.custom && this.agentSessionId && !sessionConfig) throw new Error(t("当前执行器模板缺少会话恢复参数，已保留终端历史"))
+    const launch = sessionConfig
+      ? customResumeCommand(launchConfig.command, this.agentSessionId, sessionConfig, quote)
+      : agentResumeCommand(this.kind, launchConfig.command, this.agentSessionId || undefined, directory, quote)
     this.command = launch.command
     this.agentSessionId = launch.session || this.agentSessionId
     this.savedAgentSessionId = this.agentSessionId
     let proc: TerminalProcess
+    const remoteEnvironment = host.id !== 'local' && !!env.length
     if (!host || host.id === 'local') {
       if (!this.lifecycle && ['claude', 'shell'].includes(this.kind)) {
         const lifecycle = await claudeLifecycle((report) => {
@@ -314,26 +391,30 @@ class Session {
       const rc = this.shell === 'pwsh' ? files.pwsh : this.shell === 'zsh' ? files.zsh : files.bash
       const spec = resolveLocalShell(this.shell, rc, this.env)
       this.shell = spec.shell
+      if (env.length && this.shell !== 'cmd') this.env.PELLO_STARTUP_ENV = packExecutorEnv(env)
       if (spec.env) Object.assign(this.env, spec.env)
       if (process.platform === 'win32' && spec.env?.PATH) for (const key of Object.keys(this.env)) { if (key.toLowerCase() === 'path' && key !== 'PATH') delete this.env[key] }
       if (process.platform === 'win32' && spec.shell === 'bash') this.env.AWB_CWD = this.cwd.replaceAll('\\', '/')
+      if (spec.shell === 'cmd') this.env.PROMPT = `${this.env.PROMPT || '$P$G'}$E]133;B$E\\`
       proc = pty.spawn(spec.file, spec.args, {
         name: 'xterm-256color',
         cols: 80,
         rows: 24,
         cwd: this.cwd,
-        env: this.env
+        env: this.env,
+        ...windowsPtyOptions
       })
     } else {
       this.shell = shellForHost(host.platform, this.shell)
-      const boot = remoteBootstrap(host.platform, this.cwd)
+      const boot = remoteBootstrap(host.platform, this.cwd, this.contextToken, remoteEnvironment)
       this.remoteAbort = new AbortController()
-      proc = host.auth === 'password' ? await passwordTerminal(host, boot, this.remoteAbort.signal) : pty.spawn('ssh', sshArgs(host, [remoteCommand(host, boot)]), {
+      proc = needsSshClient(host) ? await passwordTerminal(host, boot, this.remoteAbort.signal) : pty.spawn('ssh', sshArgs(host, [remoteCommand(host, boot)]), {
         name: 'xterm-256color',
         cols: 80,
         rows: 24,
         cwd: process.cwd(),
-        env: this.env
+        env: this.env,
+        ...windowsPtyOptions
       })
     }
     if (this.disposed) { proc.kill(); return }
@@ -341,38 +422,72 @@ class Session {
     let finishExit: () => void = () => undefined
     this.processExit = new Promise<void>((resolve) => { finishExit = resolve })
     proc.resize(this.cols, this.rows)
+    if (remoteEnvironment) this.transferEnvironment(env, true)
     proc.onData((data) => {
       if (this.disposed) return
-      if (process.env.AWB_DEBUG) console.log(`[pty ${this.id}]`, JSON.stringify(data).slice(0, 300))
+      data = this.receiveEnvironment(data, proc)
+      if (!data) return
+      if (process.env.AWB_DEBUG && !this.logRedactor.hasValues) console.log(`[pty ${this.id}]`, JSON.stringify(data).slice(0, 300))
       this.outputQueue = this.outputQueue.then(() => this.onData(data)).catch((error) => { if (!this.disposed) console.error('Terminal status reply failed', error) })
     })
     setTimeout(() => {
-      if (this.phase === 'starting') {
+      if (!this.environmentTransfer && this.phase === 'starting') {
         this.skipPrompt = true
         this.phase = 'armed'
         this.armLaunch()
       }
     }, 1200)
     proc.onExit((result) => {
+      if (this.environmentTransfer) { clearTimeout(this.environmentTransfer.timer); this.environmentTransfer = undefined }
       this.procExited = true
       finishExit()
       this.statusAbort.abort()
       this.outputQueue = this.outputQueue.then(() => {
         if (this.disposed) return
+        this.record('', true)
         const code = typeof result === 'number' ? result : (result?.exitCode ?? 1)
         this.phase = 'dead'
         this.programWaiting = false
+        // Expire routes immediately. Keep the reported target ID visible until
+        // a new connection starts so the file panel cannot switch machines.
+        if (this.hostId !== 'local') this.contextTracker?.dispose()
         const state: ProcState = code === 0 ? 'exited' : 'failed'
         this.apply(state, code, !this.exitAnnounced, 'exit')
+        this.onProcessExit?.(code)
       })
     })
   }
 
   write(data: string, binary = false): void {
-    if (!this.proc || this.phase === 'dead') return
-    if (!binary && (data.includes('\r') || data.includes('\n')) && this.phase === 'prompt' && this.state !== 'running') {
-      const command = this.shellInput + data.split(/[\r\n]/)[0]
-      this.activeAgent = submittedAgent(command) || null
+    if (!this.proc || this.phase === 'dead' || this.environmentTransfer) return
+    const bracketed = !binary && data.startsWith('\x1b[200~') && data.endsWith('\x1b[201~')
+    const submitted = !binary && !bracketed && (data.includes('\r') || data.includes('\n'))
+    if (submitted && this.phase === 'prompt' && this.state !== 'running') {
+      const command = this.shellInput + data.slice(0, data.search(/[\r\n]/))
+      const draft = db()
+      const custom = submittedCustomAgent(command, draft.custom, this.hostId)
+      const config = custom && effectiveExecutor(custom, this.hostId, executorTemplate(draft, this.hostId, custom.id))
+      this.activeAgent = custom?.id || submittedAgent(command) || null
+      if (custom && config && isConfiguredLaunch(command, custom, this.hostId)) {
+        const quote = (text: string) => this.shell === 'pwsh' ? psQuote(text) : this.shell === 'cmd' ? `"${text}"` : bashQuote(text)
+        const launch = customResumeCommand(command, null, config.session, quote)
+        this.logRedactor.track(config.env || [])
+        // Only extend a simple, newly typed launch. Shell history/editing is not reinterpreted.
+        if (config.env?.length) {
+          const bash = this.shell === 'bash' || this.shell === 'zsh'
+          const script = receiveRemoteEnv('windows', true) + `\ncmd.exe /d /c ${psQuote(launch.command)}`
+          const wrapper = bash ? `__pello_with_env ${bashQuote(launch.command)}` :
+            this.shell === 'pwsh' ? `__pello_with_env { ${launch.command} }` :
+              `powershell.exe -NoProfile -EncodedCommand ${Buffer.from(script, 'utf16le').toString('base64')}`
+          const clear = this.shellInput ? (bash ? '\x15' : '\x1b') : ''
+          data = clear + wrapper + data.slice(data.search(/[\r\n]/))
+          this.transferEnvironment(config.env, false)
+        } else {
+          const suffix = launch.command.slice(command.length)
+          data = data.replace(/[\r\n]/, (enter) => suffix + enter)
+        }
+        this.savedAgentSessionId = this.agentSessionId = launch.session || null
+      }
       this.nativeStatus = false
       if (this.activeAgent === 'claude' && this.lifecycleFile && !command.includes('--settings')) data = data.replace(/[\r\n]/, (enter) => ` --settings ${this.quoteLifecycleFile()}${enter}`)
       this.shellInput = ''
@@ -385,13 +500,63 @@ class Session {
       this.commandSentAt = Date.now()
       this.emit(false)
     } else if (!binary && this.phase === 'prompt') {
-      for (const char of data) {
+      const input = bracketed ? data.slice(6, -6) : data
+      const multilinePaste = bracketed && /[\r\n]/.test(input)
+      if (multilinePaste) this.shellInput = ''
+      for (const char of (multilinePaste ? '' : input.slice(0, 8192))) {
         if (char === '\x7f' || char === '\b') this.shellInput = this.shellInput.slice(0, -1)
         else if (char === '\x03' || char === '\x15') this.shellInput = ''
         else if (char >= ' ' && this.shellInput.length < 8192) this.shellInput += char
       }
     }
-    this.proc.write(binary ? Buffer.from(data, 'latin1') : data)
+    if (!this.pendingInput.length && data.length <= 8192) {
+      this.proc.write(binary ? Buffer.from(data, 'latin1') : data)
+      return
+    }
+    this.pendingInput.push({ data, binary, offset: 0 })
+    if (!this.inputTimer) this.flushInput(this.proc)
+  }
+
+  private flushInput(proc: TerminalProcess): void {
+    this.inputTimer = undefined
+    if (this.proc !== proc || this.disposed || this.procExited) {
+      this.pendingInput = []
+      return
+    }
+    const entry = this.pendingInput[0]
+    if (!entry) return
+    let end = Math.min(entry.offset + 8192, entry.data.length)
+    if (!entry.binary && end < entry.data.length) {
+      const code = entry.data.charCodeAt(end - 1)
+      if (code >= 0xD800 && code <= 0xDBFF) end--
+    }
+    const chunk = entry.data.slice(entry.offset, end)
+    proc.write(entry.binary ? Buffer.from(chunk, 'latin1') : chunk)
+    entry.offset = end
+    if (end === entry.data.length) this.pendingInput.shift()
+    if (this.pendingInput.length) this.inputTimer = setTimeout(() => this.flushInput(proc), 0)
+  }
+
+  private cancelPendingInput(proc: TerminalProcess): void {
+    clearTimeout(this.inputTimer)
+    this.inputTimer = undefined
+    const entry = this.pendingInput[0]
+    this.pendingInput = []
+    if (entry?.offset && !entry.binary && entry.data.startsWith('\x1b[200~') && entry.data.endsWith('\x1b[201~')) {
+      const markerStart = entry.data.length - 6
+      proc.write(entry.offset > markerStart ? entry.data.slice(entry.offset) : '\x1b[201~')
+    }
+  }
+
+  writeShiftEnter(): void {
+    if (!this.activeAgent) {
+      this.write('\r')
+      return
+    }
+    // Native Codex reads console key events on Windows. ConPTY decodes this
+    // Win32 input record as VK_RETURN with SHIFT_PRESSED.
+    const nativeCodex = this.activeAgent === 'codex' && this.hostId === 'local' && process.platform === 'win32'
+    this.write(nativeCodex ? '\x1b[13;28;13;1;16;1_' : '\x1b[13;2u')
   }
 
   resize(cols: number, rows: number): void {
@@ -408,6 +573,7 @@ class Session {
 
   async interrupt(): Promise<'hint' | 'exit' | 'signal'> {
     if (!this.proc || this.phase === 'dead') return 'signal'
+    this.cancelPendingInput(this.proc)
     const now = Date.now()
     if (this.state === 'running' && this.lastC && now - this.lastC < 4000) {
       this.lastC = 0
@@ -476,9 +642,14 @@ class Session {
   }
 
   private beginDispose(killTree = true): void {
+    this.contextTracker?.dispose()
     if (this.disposeStarted) return
     this.disposeStarted = true
+    this.record('', true)
     this.disposed = true
+    clearTimeout(this.inputTimer)
+    this.inputTimer = undefined
+    this.pendingInput = []
     this.statusAbort.abort()
     this.lifecycle?.dispose()
     this.lifecycle = null
@@ -604,7 +775,7 @@ class Session {
     this.phase = 'command'
     this.activeAgent = this.kind === 'shell' ? null : this.kind
     this.nativeStatus = false
-    this.programWaiting = !!nativeAgent(this.kind)
+    this.programWaiting = !!this.activeAgent
     this.state = 'running'
     this.startedAt = Date.now()
     this.exitCode = null
@@ -636,16 +807,24 @@ class Session {
 
   private emitData(data: string): void {
     if (data) {
-      if (db().settings.restore) {
-        try { recordTerminalOutput(this.id, data) }
-        catch (error) { console.error('Unable to persist terminal output', error) }
-      }
+      this.record(data)
       this.send({ type: 'data', id: this.id, data })
     }
   }
 
   private async onData(chunk: string): Promise<void> {
     if (this.disposed) return
+    if (this.contextTracker) {
+      const report = this.contextTracker.push(chunk)
+      chunk = report.text
+      if (report.context !== undefined) { this.context = report.context; this.emit(false) }
+    }
+    if (this.closing) {
+      // The renderer snapshot was already flushed. Keep the complete journal,
+      // but do not turn shutdown-generated prompts into a saved Shell session.
+      this.record(chunk)
+      return
+    }
     const activity = this.programStatus.push(chunk)
     // Reply in the main process before xterm can answer the following DA query.
     for (let index = 0; index < activity.queries; index++) {
@@ -655,6 +834,10 @@ class Session {
       } catch (error) { if (!this.disposed && !this.procExited) console.error('Native status capability reply unavailable', error) }
     }
     if (this.disposed) return
+    if (this.closing) {
+      this.record(chunk)
+      return
+    }
     for (const report of activity.reports) {
       if (report.protocol === 'progress' && this.nativeStatus) continue
       if (report.protocol === 'program') this.nativeStatus = true
@@ -746,9 +929,11 @@ class Session {
   }
 
   private emit(announce: boolean, reason?: PtyStateEvent['reason']): void {
-    if (this.disposed) return
+    if (this.disposed || this.closing) return
     this.send({
       type: 'state',
+      context: this.context,
+      disconnected: this.phase === 'dead' && this.hostId !== 'local',
       id: this.id,
       state: this.state,
       exitCode: this.exitCode,
@@ -772,12 +957,11 @@ export async function createSession(
   const project = draft.projects.find((p) => p.id === opts.projectId)
   if (!project) throw new Error(t("项目不存在"))
   if (opts.agentSessionId && !validAgentSession(opts.agentSessionId)) throw new Error(t("保存的 Agent 会话 ID 无效，已保留原记录"))
-  const host = draft.hosts.find((h) => h.id === project.host)
-  if (host && host.id !== 'local' && !host.on) throw new Error(t("这台机器未连接"))
-  const agent = agentCommand(opts.kind)
-  const shell = (!host || host.id === 'local') && process.platform === 'win32' && opts.shell === 'bash' ? 'bash' : shellForHost(host?.platform || (process.platform === 'win32' ? 'windows' : 'linux'), opts.shell)
+  const host = machine(draft, project.host, true)
+  const agent = agentCommand(opts.kind, project.host)
+  const requestedShell = agent.shell || opts.shell
+  const shell = host.id === 'local' && process.platform === 'win32' && requestedShell === 'bash' ? 'bash' : shellForHost(host.platform, requestedShell)
   const existing = sessions.get(opts.id)
-  await existing?.dispose()
   const session = new Session(send, {
     id: opts.id,
     projectId: opts.projectId,
@@ -791,6 +975,9 @@ export async function createSession(
   })
   sessions.set(opts.id, session)
   try {
+    // Register the replacement before waiting for the old process. A close
+    // concurrent with reconnect then cancels the replacement as well.
+    if (existing) await enqueueTerminalClose(() => existing.dispose())
     await session.spawn()
   } catch (error) {
     if (sessions.get(opts.id) === session) sessions.delete(opts.id)
@@ -802,6 +989,14 @@ export async function createSession(
 
 export function writeSession(id: string, data: string, binary = false): void {
   sessions.get(id)?.write(data, binary)
+}
+
+export function redactTerminalHistory(id: string, content: string): string {
+  return sessions.get(id)?.redactHistory(content) ?? content
+}
+
+export function writeSessionShiftEnter(id: string): void {
+  sessions.get(id)?.writeShiftEnter()
 }
 
 export function resizeSession(id: string, cols: number, rows: number): void {
@@ -826,15 +1021,33 @@ export function restartSession(id: string): Promise<void> {
   return session.restart()
 }
 
+let terminalCloseQueue = Promise.resolve()
+function enqueueTerminalClose(close: () => Promise<void>): Promise<void> {
+  if (process.platform !== 'win32') return close()
+  // Session/project deletion issues concurrent IPC calls. Share the same fence
+  // with window shutdown so taskkill and ConPTY native teardown stay serial.
+  const next = terminalCloseQueue.then(close)
+  terminalCloseQueue = next.catch(() => undefined)
+  return next
+}
+
 export async function closeSession(id: string): Promise<void> {
-  const session = sessions.get(id)
-  if (!session) return
-  await session.dispose()
-  if (sessions.get(id) === session) sessions.delete(id)
+  return enqueueTerminalClose(async () => {
+    const session = sessions.get(id)
+    if (!session) return
+    await session.dispose()
+    await flushTerminalRecording(id)
+    if (sessions.get(id) === session) sessions.delete(id)
+  })
 }
 
 export async function closeAllSessions(): Promise<void> {
+  return enqueueTerminalClose(closeAllSessionsNow)
+}
+
+async function closeAllSessionsNow(): Promise<void> {
   const results: PromiseSettledResult<void>[] = []
+  for (const session of sessions.values()) session.prepareShutdown()
   if (process.platform === 'win32') {
     const closing = [...sessions.entries()]
     const roots = closing.map(([, session]) => session.rootPid()).filter((pid): pid is number => pid !== null)
@@ -861,6 +1074,7 @@ export async function closeAllSessions(): Promise<void> {
       if (sessions.get(id) === session) sessions.delete(id)
     }
   } else results.push(...await Promise.allSettled([...sessions.keys()].map(closeSession)))
+  results.push(...await Promise.allSettled([flushTerminalRecording()]))
   const errors = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected')
   if (errors.length) throw new AggregateError(errors.map((result) => result.reason), 'Failed to close terminal sessions')
 }
@@ -871,47 +1085,59 @@ export async function testExecutor(opts: {
   shell: ShellKind
   env: EnvVar[]
   cwd: string
-}): Promise<{ text: string; code: number | null }> {
-  const command = cmdline(opts)
+  hostId?: string
+  executorId?: string
+}): Promise<{ text: string; code: number | null; running?: boolean }> {
+  let command = cmdline(opts)
   if (!command.trim()) return { text: t("请先填写命令。"), code: null }
-  const env: NodeJS.ProcessEnv = { ...process.env, TERM: 'xterm-256color' }
-  for (const item of opts.env) if (item.k) env[item.k] = item.v
-  const cwd = opts.cwd && fs.existsSync(opts.cwd) ? opts.cwd : process.cwd()
-  let file = 'bash'
-  let args: string[] = ['-lc', command]
-  if (process.platform === 'win32') {
-    if (opts.shell === 'cmd') {
-      file = process.env.ComSpec || 'cmd.exe'
-      args = ['/Q', '/V:ON', '/C', command]
-    } else {
-      file = 'powershell.exe'
-      args = ['-NoLogo', '-NoProfile', '-Command', command]
+  const hostId = opts.hostId || 'local'
+  const template = opts.executorId && executorTemplate(db(), hostId, opts.executorId)
+  const env = template ? template.env : opts.env
+  const host = db().hosts.find((item) => item.id === hostId)
+  if (!host || (hostId !== 'local' && !host.on)) throw new Error(t("这台机器未连接"))
+  const local = hostId === 'local'
+  const cwd = local ? opts.cwd && fs.existsSync(opts.cwd) ? opts.cwd : process.cwd() : opts.cwd || (host.platform === 'windows' ? 'C:\\' : '/')
+  const shell = local && process.platform === 'win32' && opts.shell === 'bash' ? 'bash' : shellForHost(host.platform, opts.shell)
+  const id = `executor-test-${randomUUID()}`
+  const marker = `\x1b]777;awb;${id};`
+  const exitPattern = shell === 'cmd' ? new RegExp(`${id}:(-?\\d+)[\\r\\n]`) : new RegExp(`\\x1b\\]777;awb;${id};(-?\\d+)(?:\\x07|\\x1b\\\\)`)
+  if (shell === 'pwsh') {
+    command += `; $pelloOk = $?; $pelloCode = if ($pelloOk) { 0 } elseif ($global:LASTEXITCODE) { $global:LASTEXITCODE } else { 1 }; [Console]::Out.Write(([char]27).ToString()+'${marker.slice(1)}'+$pelloCode+([char]7))`
+  } else if (shell === 'cmd') command += ` & echo ${id}:!ERRORLEVEL!`
+  else command += `; printf '\\033${marker.slice(1)}%s\\007' "$?"`
+  let buf = '', finish: (code: number | null) => void = () => undefined
+  let settle: ReturnType<typeof setTimeout> | undefined
+  const done = new Promise<number | null>((resolve) => { finish = resolve })
+  const session = new Session((event) => {
+    if (event.type !== 'data') return
+    buf = (buf + event.data).slice(-12000)
+    // A shell may render additional prompts during startup. Only the command's
+    // completion marker or the actual process exit can finish a launch test.
+    const match = exitPattern.exec(buf)
+    if (match) {
+      buf = buf.slice(0, match.index) + buf.slice(match.index + match[0].length)
+      // ConPTY can deliver formatted PowerShell output after its console marker.
+      settle ??= setTimeout(() => finish(Number(match[1])), 180)
     }
+  }, { id, projectId: '', kind: '__executor_test__', shell, cwd, command, env, hostId }, (code) => finish(code))
+  session.recordHistory = false
+  sessions.set(id, session)
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    await session.spawn()
+    timer = setTimeout(() => finish(null), 8000)
+    const code = await done
+    return { text: redactExecutorOutput(buf, env), code, ...(code === null ? { running: true } : {}) }
+  } catch (error) {
+    if (error instanceof Error) {
+      error.message = redactExecutorOutput(error.message, env)
+      throw error
+    }
+    return { text: redactExecutorOutput(String(error), env), code: null }
+  } finally {
+    clearTimeout(timer)
+    clearTimeout(settle)
+    await session.dispose()
+    if (sessions.get(id) === session) sessions.delete(id)
   }
-  return await new Promise((resolve) => {
-    let buf = ''
-    let settled = false
-    const proc = pty.spawn(file, args, { name: 'xterm-256color', cols: 100, rows: 30, cwd, env })
-    const finish = (code: number | null) => {
-      if (settled) return
-      settled = true
-      resolve({ text: buf.slice(0, 12000), code })
-    }
-    const timer = setTimeout(() => {
-      try {
-        proc.kill()
-      } catch {
-        /* ignore */
-      }
-      finish(null)
-    }, 2500)
-    proc.onData((data) => {
-      buf += data
-    })
-    proc.onExit((result) => {
-      clearTimeout(timer)
-      const code = typeof result === 'number' ? result : (result?.exitCode ?? 1)
-      finish(code)
-    })
-  })
 }

@@ -1,7 +1,8 @@
 import type { WorkSession } from './types'
 
 export const legacySessionId = (projectId: string) => `session:${projectId}`
-export const sessionOf = (term: { projectId: string; sessionId?: string }) => term.sessionId || legacySessionId(term.projectId)
+export const sessionOf = (tab: { projectId: string; sessionId?: string }) => tab.sessionId || legacySessionId(tab.projectId)
+export const workspaceKey = (projectId: string, sessionId?: string) => `${projectId}:${sessionId || legacySessionId(projectId)}`
 export function cleanSessions(value: unknown): WorkSession[] {
   if (!Array.isArray(value)) return []
   const seen = new Set<string>()

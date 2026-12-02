@@ -1,18 +1,19 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import { getLanguage, hasMessageFragment, setLanguage, subscribeLanguage, t } from '../shared/i18n'
-import type { AgentInfo, Database, FileDiff, GitPanel, Host, Settings, SettingsSection, ShellKind, ThemeName, TreeNode, WorkSession } from '../shared/types'
-import { legacySessionId, sessionOf } from '../shared/work-sessions'
+import type { AgentInfo, Database, FileDiff, GitPanel, Host, Settings, SettingsSection, ShellKind, TerminalLibraryChange, TerminalLibraryEntry, ThemeName, TreeNode, WorkSession } from '../shared/types'
+import { legacySessionId, sessionOf, workspaceKey } from '../shared/work-sessions'
+import { terminalLibraryChildren, terminalLibraryDescendants } from '../shared/terminal-library'
 import { PRESETS, SHELL_AGENT, cmdline, hostDisplayName, resolveAgent, shellLabel, uid } from '../shared/types'
 import { Icon } from './icons'
 import appIcon from '../../assets/pello-rounded-small.svg'
-import { dropTerm, holdTermHistory, paint, prependTermHistory, queueSnapshot, releaseTermHistory, retainTermHistory, setTerminalHistoryEnabled, snapshotTerms, syncTermSize, writeNotice, writeTerm } from './terms'
+import { dropTerm, holdTermHistory, paint, prependTermHistory, queueSnapshot, releaseTermHistory, resetDisconnectedTerminal, retainTermHistory, setTerminalHistoryEnabled, snapshotTerms, syncTermSize, visibleTerminal, writeNotice, writeTerm } from './terms'
 import { SettingsView } from './SettingsView'
-import { ConfirmDialog, ExecDialog, HostDialog, NewProjectDialog, NewTermDialog, dialogOpener, focusableIn } from './Dialogs'
-import { RightPanel } from './RightPanel'
+import { ConfirmDialog, ExecDialog, Frame, HostDialog, NewProjectDialog, NewTermDialog, dialogOpener, focusableIn } from './Dialogs'
+import { RightPanel, type RightPanelMode } from './RightPanel'
 import { ProjectSidebar } from './ProjectSidebar'
 import { SidebarResize } from './SidebarResize'
 import { TemporarySessionDialog } from './TemporarySessionDialog'
-import { Workspace, type DiffTab, type FileTab, type Tab, type TermTab } from './Workspace'
+import { Workspace, fileTarget, tabWorkspace, type DiffTab, type FileTab, type Tab, type TermTab } from './Workspace'
 import { codeFont, uiFont } from '../shared/fonts'
 import { themeVariables, workbenchTheme } from '../shared/themes'
 import { AUTO_SAVE_DELAY, documentKey, editableText, fileText, isDirty, recordChange, undoDocument, type DocumentDraft } from './documents'
@@ -20,30 +21,24 @@ import type { TransferSnapshot } from '../shared/types'
 import { TRANSFER_SUCCESS_DURATION, transferSucceeded } from './UploadStatus'
 import { loadTerminalLayouts } from './terminal-layout'
 import { preferredGroupTab } from './workspace-layout'
+import { executorForHost } from '../shared/executor'
+import { savedTerminal } from './terminal-state'
 
 type Modal =
   | { type: 'project' }
   | { type: 'temporary' }
-  | { type: 'temporary-term'; root: string }
+  | { type: 'temporary-term'; root: string; hostId: string }
   | { type: 'term'; newSession?: boolean }
   | { type: 'exec'; id?: string; hostId?: string }
   | { type: 'host'; id?: string }
+  | { type: 'git-result'; title: string; body: ReactNode }
   | { type: 'confirm'; title: string; body: ReactNode; ok: string; run: () => void | Promise<void>; save?: () => void; className?: string }
 
 type GitState = GitPanel & { untracked: Record<string, boolean> }
+const SNIPPET_DOCUMENT_TARGET = '\0snippets'
 
-// The settings after a change made in the settings view. The view hands back
-// the settings it was drawn with, `seen`, with its change. Two changes made
-// one right after the other are drawn with the same settings, so the second
-// would carry the first back to what it was. So only what the change altered
-// is taken, and it is laid on `latest`, the settings as the last save left
-// them.
-function settingsWithChange<T extends object>(seen: T, changed: T, latest: T): T {
-  const next = { ...latest }
-  for (const key of Object.keys(changed) as (keyof T)[]) {
-    if (seen[key] !== changed[key]) next[key] = changed[key]
-  }
-  return next
+function snippetContent(text: string) {
+  return { text, binary: false, missing: false, version: null }
 }
 
 function shellFor(host: Host | undefined, pref: ShellKind): ShellKind {
@@ -70,8 +65,7 @@ export function App() {
   const sessionsRef = useRef(workSessions)
   const [selectedSessions, setSelectedSessions] = useState<Record<string, string>>({})
   const selectedSessionsRef = useRef(selectedSessions)
-  // The settings as the last save left them, which the next change is laid on.
-  const settingsLatest = useRef<Database['settings'] | null>(null)
+  const currentWorkspace = useCallback((id: string) => workspaceKey(id, selectedSessionsRef.current[id] || sessionsRef.current[id]?.[0]?.id), [])
   function putSessions(next: Record<string, WorkSession[]>) { sessionsRef.current = next; setWorkSessions(next) }
   function pickSession(project: string, id: string) {
     const next = { ...selectedSessionsRef.current, [project]: id }
@@ -82,7 +76,11 @@ export function App() {
   activeMapRef.current = activeMap
   const lastTerminal = useRef<Record<string, string>>({})
   useEffect(() => {
-    for (const [project, id] of Object.entries(activeMap)) if (tabs.some((tab) => tab.id === id && tab.type === 'term')) lastTerminal.current[project] = id!
+    for (const tab of tabs) {
+      if (tab.type !== 'term') continue
+      const key = tabWorkspace(tab)
+      if (activeMap[key] === tab.id) lastTerminal.current[key] = tab.id
+    }
   }, [activeMap, tabs])
   const [menuId, setMenuId] = useState<string | null>(null)
   const [right, setRight] = useState(false)
@@ -91,7 +89,7 @@ export function App() {
   const [temporaryBusy, setTemporaryBusy] = useState(false)
   const temporaryPending = useRef<Database['projects'][number] | null>(null)
   const temporaryStarting = useRef(false)
-  const [rmode, setRmode] = useState<'files' | 'changes' | 'search'>('changes')
+  const [rmode, setRmode] = useState<RightPanelMode>('changes')
   const [diffModes, setDiffModes] = useState<Record<string, 'unified' | 'split'>>({})
   const [defaultDiffMode, setDefaultDiffMode] = useState<'unified' | 'split'>('unified')
   const [openDirs, setOpenDirs] = useState<Record<string, boolean>>({})
@@ -116,6 +114,7 @@ export function App() {
   const documentsRef = useRef(documents)
   documentsRef.current = documents
   const savingDocuments = useRef(new Set<string>())
+  const refreshingDocuments = useRef(new Map<string, symbol>())
   const pathMutations = useRef(new Map<string, { projectId: string; path: string; directory: boolean; caseInsensitive?: boolean }>())
   const [fileReadTick, setFileReadTick] = useState(0)
   function replacementAt(projectId: string, path: string): boolean {
@@ -151,7 +150,6 @@ export function App() {
   }, [dismissTransfer])
   const booted = useRef(false)
   const restoring = useRef(false)
-  const ptySeen = useRef(new Set<string>())
   const closingTerms = useRef(new Set<string>())
   const touring = useRef(false)
   const modalRef = useRef<Modal | null>(null)
@@ -176,10 +174,10 @@ export function App() {
         try {
           const file = await window.awb.gitRead(previous.projectId, previous.path)
           const doc = documentsRef.current[key]
-          if (doc) {
+          if (doc === previous) {
             const next = recordChange({ ...doc, editAt: 0 }, editableText(file.text))
-            putDocument(key, { ...next, ...file, replacing: false, replacementId: event.id, saving: false, error: undefined })
-            setTabs((list) => list.map((tab) => tab.type === 'file' && tab.projectId === previous.projectId && tab.path === previous.path ? { ...tab, dirty: false } : tab))
+            putDocument(key, { ...next, ...file, tooBig: file.tooBig, assetToken: file.assetToken, fileStamp: file.fileStamp, replacing: false, replacementId: event.id, saving: false, error: undefined })
+            setTabs((list) => list.map((tab) => tab.type === 'file' && fileTarget(tab) === previous.projectId && tab.path === previous.path ? { ...tab, dirty: false } : tab))
           }
         } catch (error) {
           const doc = documentsRef.current[key]
@@ -230,13 +228,13 @@ export function App() {
 
   async function toggleDirectory(rel: string) {
     if (!project) return
-    const key = `${project.id}:${rel}`
+    const key = `${panelProject!.id}:${rel}`
     const open = !openDirs[key]
     setOpenDirs((map) => ({ ...map, [key]: open }))
     if (!open || directoryRequests.current.has(key)) return
     directoryRequests.current.add(key)
     try {
-      const nodes = await window.awb.gitTree(project.id, rel)
+      const nodes = await window.awb.gitTree(panelProject!.id, rel)
       setTreeChildren((map) => ({ ...map, [key]: nodes }))
     } catch (error) {
       setOpenDirs((map) => ({ ...map, [key]: false }))
@@ -249,7 +247,7 @@ export function App() {
     segments.pop()
     const dirs = segments.map((_, index) => segments.slice(0, index + 1).join('/'))
     const listings = await Promise.all(dirs.map(async (dir) => [dir, await window.awb.gitTree(projectId, dir)] as const))
-    if (projectIdRef.current !== projectId) return false
+    if (projectIdRef.current !== projectId && panelTarget.current !== projectId) return false
     setTreeChildren((current) => {
       const next = { ...current }
       for (const [dir, nodes] of listings) next[`${projectId}:${dir}`] = nodes
@@ -313,7 +311,7 @@ export function App() {
     if (!menuId) return
     const close = (event: MouseEvent) => {
       const target = event.target as HTMLElement | null
-      if (target?.closest('.pmenu, .more')) return
+      if (target?.closest('.menu-surface, .more')) return
       setMenuId(null)
     }
     window.addEventListener('mousedown', close)
@@ -324,8 +322,14 @@ export function App() {
   const host = db?.hosts.find((item) => item.id === project?.host) || db?.hosts[0]
   const theme: ThemeName = db?.settings.theme || 'light'
   const sessionId = project ? selectedSessions[project.id] || workSessions[project.id]?.[0]?.id : undefined
-  const projectTabs = project ? tabs.filter((tab) => tab.projectId === project.id && (tab.type !== 'term' || sessionOf(tab) === sessionId)) : []
-  const active = projectTabs.find((tab) => tab.id === activeMap[project?.id || '']) ?? projectTabs[0]
+  const scope = project ? workspaceKey(project.id, sessionId) : ''
+  const sessionTabs = tabs.filter((tab) => tabWorkspace(tab) === scope)
+  const active = sessionTabs.find((tab) => tab.id === activeMap[scope]) ?? sessionTabs[0]
+  const panelTerminal = active?.type === 'term' ? active : sessionTabs.find((tab): tab is TermTab => tab.type === 'term' && tab.id === lastTerminal.current[scope]) || sessionTabs.find((tab): tab is TermTab => tab.type === 'term')
+  const terminalContext = panelTerminal?.context
+  const panelProject = project && terminalContext ? { ...project, id: terminalContext.id, path: terminalContext.cwd, branch: '' } : project
+  const panelTarget = useRef(panelProject?.id)
+  panelTarget.current = panelProject?.id
   const agents: AgentInfo[] = db
     ? [...PRESETS.map((item) => resolveAgent(item.id, db.custom, installed)), ...db.custom.map((item) => resolveAgent(item.id, db.custom, installed)), SHELL_AGENT]
     : []
@@ -336,14 +340,19 @@ export function App() {
     for (const item of db.projects) {
       const terms = next
         .filter((tab): tab is TermTab => tab.type === 'term' && tab.projectId === item.id)
-        .map((tab) => ({ id: tab.id, kind: tab.kind === 'shell' && tab.agentKind && tab.agentSessionId ? tab.agentKind : tab.kind, shell: tab.shell, name: tab.name, sessionId: sessionOf(tab), agentSessionId: tab.agentSessionId }))
-      const wanted = map[item.id]
-      const activeId = terms.some((term) => term.id === wanted) ? wanted : terms[0]?.id ?? null
-      const groups = (sessionsRef.current[item.id] || []).map((session) => ({ ...session, activeTab: terms.find((term) => term.id === wanted && term.sessionId === session.id)?.id || session.activeTab }))
+        .map(savedTerminal)
+      const groups = (sessionsRef.current[item.id] || []).map((session) => {
+        const key = workspaceKey(item.id, session.id)
+        const mine = terms.filter((term) => term.sessionId === session.id)
+        const activeTab = [map[key], lastTerminal.current[key], session.activeTab].find((id) => mine.some((term) => term.id === id))
+        return { ...session, activeTab: activeTab || mine[0]?.id }
+      })
+      const key = currentWorkspace(item.id)
+      const activeId = groups.find((session) => workspaceKey(item.id, session.id) === key)?.activeTab ?? null
       sessionsRef.current = { ...sessionsRef.current, [item.id]: groups }
       void window.awb.saveSessions(item.id, terms, activeId, groups, selectedSessionsRef.current[item.id]).catch((error) => toast(String(error), true))
     }
-  }, [db, toast])
+  }, [currentWorkspace, db, toast])
 
   useEffect(() => {
     if (!db) return
@@ -381,6 +390,7 @@ export function App() {
   const openTerm = useCallback(async (target: NonNullable<typeof project>, kind: string, shell: ShellKind, activate = true, existingId?: string, existingName?: string, targetSession?: string, restoreHistory = false, existingAgentSessionId?: string) => {
     const id = existingId || uid('t')
     const groupId = targetSession || selectedSessionsRef.current[target.id] || sessionsRef.current[target.id]?.[0]?.id || legacySessionId(target.id)
+    const key = workspaceKey(target.id, groupId)
     if (!sessionsRef.current[target.id]?.some((session) => session.id === groupId)) {
       const next = { ...sessionsRef.current, [target.id]: [...(sessionsRef.current[target.id] || []), { id: groupId, name: target.temporary ? target.name : t("会话一") }] }
       sessionsRef.current = next; setWorkSessions(next)
@@ -400,14 +410,15 @@ export function App() {
       state: kind === 'shell' ? 'idle' : 'running',
       startedAt: kind === 'shell' ? null : Date.now(),
       exitCode: null,
-      inputReady: false,
+      inputReady: true,
       name: existingName,
       hasRun: kind !== 'shell',
       agentKind: kind === 'shell' ? null : kind,
       agentSessionId: existingAgentSessionId
     }
     setTabs((list) => (list.some((item) => item.id === id) ? list : [...list, tab]))
-    if (activate) setActiveMap((map) => ({ ...map, [target.id]: id }))
+    if (activate) setActiveMap((map) => ({ ...map, [key]: id }))
+    if (activate) lastTerminal.current[key] = id
     try {
       if (restoreHistory && existingId) {
         const history = await window.awb.terminalHistory(id).catch(() => '')
@@ -418,42 +429,37 @@ export function App() {
         }
       }
       const info = await window.awb.ptyCreate({ id, projectId: target.id, kind, shell, agentSessionId: existingAgentSessionId })
-      if (info.replay) {
-        retainTermHistory(id, info.replay)
-        restoredHistory.current[id] = { text: info.replay }
-        holdTermHistory(id)
-      }
       // Replay is a display operation, independent of Agent completion. Keep
       // startup screen setup out of the historical scrollback transaction.
       if (restoredHistory.current[id]) historyTimers.current[id] = setTimeout(() => flushRestoredHistory(id), 1200)
       syncTermSize(id)
       setTabs((list) => {
-        const seen = ptySeen.current.has(id)
         const next = list.map((item) =>
           item.id === id && item.type === 'term'
-            ? { ...item, shell: info.shell, agentKind: info.agentKind, agentSessionId: info.agentSessionId ?? item.agentSessionId, ...(seen ? {} : { state: info.state as TermTab['state'], startedAt: info.startedAt, exitCode: info.exitCode, inputReady: info.inputReady }) }
+            ? { ...item, shell: info.shell, state: info.state as TermTab['state'], startedAt: info.startedAt, exitCode: info.exitCode, inputReady: info.inputReady, disconnected: info.disconnected, context: info.context, agentKind: info.agentKind, agentSessionId: info.agentSessionId ?? item.agentSessionId }
             : item
         )
-        const ids = activate ? { ...activeMapRef.current, [target.id]: id } : activeMapRef.current
-        persist(next, ids)
+        persist(next)
         return next
       })
       return id
     } catch (err) {
+      if (closingTerms.current.has(id)) return null
       if (existingId) {
         const message = err instanceof Error ? err.message : t("无法启动终端")
         flushRestoredHistory(id)
         writeNotice(id, db?.settings.theme || 'light', 'red', t("[无法恢复会话：{{0}}。右键终端可选择重新连接。]", message))
-        setTabs((list) => list.map((item) => item.id === id && item.type === 'term' ? { ...item, state: 'failed', startedAt: null, exitCode: null, inputReady: false } : item))
+        if (target.host !== 'local') writeNotice(id, db?.settings.theme || 'light', 'faint', t("按 Enter 重新连接"))
+        setTabs((list) => list.map((item) => item.id === id && item.type === 'term' ? { ...item, state: 'failed', startedAt: null, exitCode: null, inputReady: false, disconnected: target.host !== 'local' } : item))
         toast(t("会话 {{0}} 未能恢复：{{1}}", existingName || id, message), true)
         return null
       }
       setTabs((list) => {
         const next = list.filter((item) => item.id !== id)
-        const mine = next.filter((item) => item.projectId === target.id && (item.type !== 'term' || sessionOf(item) === selectedSessionsRef.current[target.id]))
-        const current = activeMapRef.current[target.id]
+        const mine = next.filter((item) => tabWorkspace(item) === key)
+        const current = activeMapRef.current[key]
         const keep = current !== id && mine.some((item) => item.id === current) ? current : mine[0]?.id
-        const activeIds = { ...activeMapRef.current, [target.id]: keep }
+        const activeIds = { ...activeMapRef.current, [key]: keep }
         setActiveMap(activeIds)
         persist(next, activeIds)
         return next
@@ -462,6 +468,23 @@ export function App() {
       return null
     }
   }, [db?.settings.theme, flushRestoredHistory, persist, toast])
+
+  const reconnecting = useRef(new Set<string>())
+  async function reconnectTerminal(id: string) {
+    const term = tabs.find((tab): tab is TermTab => tab.id === id && tab.type === 'term')
+    const target = db?.projects.find((item) => item.id === term?.projectId)
+    if (!term || !target || closingTerms.current.has(id) || reconnecting.current.has(id)) return
+    if (!term.disconnected && term.state !== 'failed') return
+    reconnecting.current.add(id)
+    try {
+      if (term.disconnected) {
+        await resetDisconnectedTerminal(id)
+        if (closingTerms.current.has(id)) return
+        writeNotice(id, theme, 'faint', t("正在重新连接…"))
+      }
+      await openTerm(target, term.kind, term.shell, false, term.id, term.name, sessionOf(term), false, term.agentSessionId)
+    } finally { reconnecting.current.delete(id) }
+  }
 
   useEffect(() => {
     if (!db || touring.current) return
@@ -485,8 +508,13 @@ export function App() {
     for (const item of db.projects) {
       const saved = db.sessions[item.id] || []
       if (!saved.length) continue
-      const wanted = db.activeTab?.[item.id]
-      seeded[item.id] = saved.some((term) => term.id === wanted) ? wanted : saved[0].id
+      for (const session of sessionsRef.current[item.id] || []) {
+        const mine = saved.filter((term) => sessionOf({ ...term, projectId: item.id }) === session.id)
+        const wanted = session.activeTab
+        const key = workspaceKey(item.id, session.id)
+        seeded[key] = mine.find((term) => term.id === wanted)?.id || mine[0]?.id
+        if (seeded[key]) lastTerminal.current[key] = seeded[key]
+      }
       for (const term of saved) pending.push(openTerm(item, term.kind, term.shell, false, term.id, term.name, term.sessionId, true, term.agentSessionId))
     }
     activeMapRef.current = seeded
@@ -497,26 +525,14 @@ export function App() {
   useEffect(() => {
     if (restoring.current) return
     setActiveMap((map) => {
-      const ids = new Set([...Object.keys(map), ...tabs.map((tab) => tab.projectId)])
-      const next = { ...map }
-      let changed = false
-      for (const id of ids) {
-        const mine = tabs.filter((tab) => tab.projectId === id && (tab.type !== 'term' || sessionOf(tab) === selectedSessionsRef.current[id]))
-        if (!mine.length) {
-          if (id in next) {
-            delete next[id]
-            changed = true
-          }
-          continue
-        }
-        if (!mine.some((tab) => tab.id === next[id])) {
-          next[id] = mine[0].id
-          changed = true
-        }
+      const next: typeof map = {}
+      for (const tab of tabs) {
+        const key = tabWorkspace(tab)
+        if (!next[key] || map[key] === tab.id) next[key] = tab.id
       }
-      return changed ? next : map
+      return Object.keys(next).length === Object.keys(map).length && Object.entries(next).every(([key, id]) => map[key] === id) ? map : next
     })
-  }, [tabs, selectedSessions])
+  }, [tabs])
 
   useEffect(() => {
     return window.awb.onPty((event) => {
@@ -525,32 +541,37 @@ export function App() {
         writeTerm(event.id, event.data)
         return
       }
-      ptySeen.current.add(event.id)
       queueSnapshot(event.id)
       setTabs((list) =>
         list.map((tab) =>
           tab.id === event.id && tab.type === 'term'
-            ? { ...tab, hasRun: tab.hasRun || event.state === 'running', state: event.state, exitCode: event.exitCode, startedAt: event.startedAt, inputReady: event.inputReady, agentKind: event.agentKind, agentSessionId: event.agentSessionId ?? tab.agentSessionId }
+            ? { ...tab, context: event.context === undefined ? tab.context : event.context, disconnected: event.disconnected, hasRun: tab.hasRun || event.state === 'running', state: event.state, exitCode: event.exitCode, startedAt: event.startedAt, inputReady: event.inputReady, agentKind: event.agentKind, agentSessionId: event.agentSessionId ?? tab.agentSessionId }
             : tab
         )
       )
-      if (!event.announce) return
-      const mode = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'
+      if (!event.announce && !event.disconnected) return
+      const mode = (document.documentElement.dataset.theme || 'light') as ThemeName
       if (event.reason === 'kill') writeNotice(event.id, mode, 'red', t("[进程已被强制结束]"))
-      writeNotice(event.id, mode, 'faint', t("[进程已退出，退出码 {{0}}]", event.exitCode ?? 0))
+      if (event.announce) writeNotice(event.id, mode, 'faint', t("[进程已退出，退出码 {{0}}]", event.exitCode ?? 0))
+      if (event.disconnected) writeNotice(event.id, mode, 'faint', t("按 Enter 重新连接"))
     })
   }, [])
 
   useEffect(() => {
-    if (!project || route !== 'work') return
+    const project = panelProject
+    if (!project || route !== 'work' || !right) return
     let stop = false
+    let loading = false
     const load = () => {
+      if (loading || stop) return
+      loading = true
       void window.awb
         .gitStatus(project.id)
         .then((panel) => {
           if (!stop) setGit(panel)
         })
-        .catch(() => undefined)
+        .catch(() => { if (!stop) setGit({ isRepo: false, branch: '', files: [], untracked: {}, errors: [t("{{0}}：无法读取 Git 状态", project.name)] }) })
+        .finally(() => { loading = false })
       if (rmode === 'files') {
         void window.awb
           .gitTree(project.id)
@@ -573,37 +594,43 @@ export function App() {
       stop = true
       clearInterval(timer)
     }
-  }, [project?.id, route, rmode, gitTick])
+  }, [panelProject?.id, route, right, rmode, gitTick])
 
   useEffect(() => {
     setGit(null)
     setTree([])
     setTreeProjectId(null)
-  }, [projectId])
+  }, [projectId, panelProject?.id])
 
-  const openDiffPaths = JSON.stringify([...new Set(tabs.filter((tab) => tab.projectId === projectId && tab.type === 'diff').map((tab) => (tab as DiffTab).path))])
+  const openDiffPaths = JSON.stringify(tabs.filter((tab): tab is DiffTab => tab.projectId === projectId && tab.type === 'diff').map((tab) => ({ path: tab.path, target: fileTarget(tab), untracked: tab.untracked })))
   const untrackedPaths = JSON.stringify(git?.untracked || {})
   useEffect(() => {
     if (!projectId) return
     let stop = false
     const untracked: Record<string, boolean> = JSON.parse(untrackedPaths)
-    for (const path of JSON.parse(openDiffPaths) as string[]) void window.awb.gitDiff(projectId, path, !!untracked[path]).then((file) => {
-      if (!stop) setDiffs((current) => ({ ...current, [documentKey(projectId, path)]: file }))
+    for (const { path, target, untracked: prior } of JSON.parse(openDiffPaths) as { path: string; target: string; untracked?: boolean }[]) void window.awb.gitDiff(target, path, target === panelProject?.id ? !!untracked[path] : !!prior).then((file) => {
+      if (!stop) setDiffs((current) => ({ ...current, [documentKey(target, path)]: file }))
     }).catch((err) => { if (!stop) toast(err instanceof Error ? err.message : t("无法读取差异"), true) })
     return () => {
       stop = true
     }
-  }, [projectId, openDiffPaths, untrackedPaths, gitTick])
+  }, [projectId, panelProject?.id, openDiffPaths, untrackedPaths, gitTick])
 
-  const openDocumentPaths = JSON.stringify([...new Set(tabs.filter((tab) => tab.projectId === projectId && tab.type !== 'term').map((tab) => (tab as FileTab | DiffTab).path))])
+  const openDocumentPaths = JSON.stringify(tabs.filter((tab): tab is FileTab | DiffTab => tab.projectId === projectId && tab.type !== 'term' && fileTarget(tab) !== SNIPPET_DOCUMENT_TARGET).map((tab) => ({ path: tab.path, target: fileTarget(tab) })))
+  const documentReads = useRef(new Map<string, Promise<import('../shared/types').FileContent>>())
   useEffect(() => {
     if (!projectId) return
     let stop = false
-    for (const path of JSON.parse(openDocumentPaths) as string[]) {
-      const key = documentKey(projectId, path)
-      if (replacementAt(projectId, path) || documentsRef.current[key]) continue
-      void window.awb.gitRead(projectId, path).then((file) => {
-        if (!stop && !documentsRef.current[key]) putDocument(key, { ...file, projectId, path, draft: editableText(file.text) })
+    for (const { path, target } of JSON.parse(openDocumentPaths) as { path: string; target: string }[]) {
+      const key = documentKey(target, path)
+      if (replacementAt(target, path) || documentsRef.current[key]) continue
+      let request = documentReads.current.get(key)
+      if (!request) {
+        request = window.awb.gitRead(target, path).finally(() => documentReads.current.delete(key))
+        documentReads.current.set(key, request)
+      }
+      void request.then((file) => {
+        if (!stop && !documentsRef.current[key]) putDocument(key, { ...file, projectId: target, path, draft: editableText(file.text) })
       }).catch((error) => { if (!stop) toast(error instanceof Error ? error.message : t("无法读取文件"), true) })
     }
     return () => {
@@ -629,40 +656,74 @@ export function App() {
     if (replacementAt(doc.projectId, doc.path)) doc = { ...doc, replacing: true }
     documentsRef.current = { ...documentsRef.current, [key]: doc }
     setDocuments((map) => ({ ...map, [key]: doc }))
-    window.awb.setUnsavedChanges(Object.values(documentsRef.current).some(isDirty))
   }
 
   function updateFileDraft(id: string, update: (doc: DocumentDraft) => DocumentDraft) {
     const tab = tabs.find((item) => item.id === id && item.type !== 'term')
     if (!tab || tab.type === 'term') return
-    const key = documentKey(tab.projectId, tab.path)
+    const key = documentKey(fileTarget(tab), tab.path)
     const doc = documentsRef.current[key]
     if (!doc) return
     if (doc.replacing) return
     const next = update(doc)
     putDocument(key, next)
-    setTabs((list) => list.map((item) => item.type !== 'term' && item.projectId === tab.projectId && item.path === tab.path ? { ...item, dirty: isDirty(next) } : item))
+    setTabs((list) => list.map((item) => item.type !== 'term' && fileTarget(item) === fileTarget(tab) && item.path === tab.path ? { ...item, dirty: isDirty(next) } : item))
   }
 
-  function editFile(id: string, draft: string) { updateFileDraft(id, (doc) => recordChange(doc, draft)) }
+  function editFile(id: string, draft: string, separateHistory = false) {
+    updateFileDraft(id, (doc) => separateHistory && doc.draft !== draft
+      ? { ...recordChange({ ...doc, editAt: 0 }, draft), editAt: 0 }
+      : recordChange(doc, draft))
+  }
   function historyFile(id: string, redo: boolean) { updateFileDraft(id, (doc) => undoDocument(doc, redo)) }
   function composeFile(id: string, composing: boolean) { updateFileDraft(id, (doc) => ({ ...doc, composing })) }
 
+  async function updateSnippets(change: TerminalLibraryChange) {
+    const removed = change.action === 'delete' ? terminalLibraryDescendants(terminalLibraryChildren(db?.terminalLibrary ?? []), change.id) : new Set<string>()
+    if (change.action === 'delete') removed.add(change.id)
+    for (const id of removed) {
+      const doc = documentsRef.current[documentKey(SNIPPET_DOCUMENT_TARGET, id)]
+      if (doc && (isDirty(doc) || doc.composing || doc.saving)) throw new Error(t("请先保存或放弃常用文本的更改"))
+    }
+    const entries = await window.awb.updateTerminalLibrary(change)
+    setDb((current) => current ? { ...current, terminalLibrary: entries } : current)
+    if (change.action === 'rename') {
+      const name = entries.find((entry) => entry.id === change.id)?.name
+      setTabs((list) => list.map((tab) => tab.type === 'file' && tab.targetId === SNIPPET_DOCUMENT_TARGET && tab.path === change.id ? { ...tab, name } : tab))
+    }
+    if (removed.size) {
+      const next = { ...documentsRef.current }
+      for (const id of removed) delete next[documentKey(SNIPPET_DOCUMENT_TARGET, id)]
+      documentsRef.current = next
+      setDocuments(next)
+      setTabs((list) => list.filter((tab) => tab.type !== 'file' || tab.targetId !== SNIPPET_DOCUMENT_TARGET || !removed.has(tab.path)))
+    }
+    return entries
+  }
+
+  async function writeSnippet(id: string, doc: DocumentDraft) {
+    const entries = await updateSnippets({ action: 'edit', id, text: fileText(doc), expectedText: doc.text })
+    const saved = entries.find((entry) => entry.id === id)
+    if (saved?.kind !== 'text') throw new Error(t("常用文本条目已不存在"))
+    return snippetContent(saved.text)
+  }
+
   async function saveFile(tab: FileTab | DiffTab, automatic = false): Promise<boolean> {
-    const key = documentKey(tab.projectId, tab.path)
+    const key = documentKey(fileTarget(tab), tab.path)
     const doc = documentsRef.current[key]
-    if ([...pathMutations.current.values()].some((operation) => operation.projectId === tab.projectId && (tab.path === operation.path || (operation.directory && tab.path.startsWith(`${operation.path}/`))))) return false
+    if ([...pathMutations.current.values()].some((operation) => operation.projectId === fileTarget(tab) && (tab.path === operation.path || (operation.directory && tab.path.startsWith(`${operation.path}/`))))) return false
     if (!doc || doc.binary || doc.tooBig || savingDocuments.current.has(key)) return false
     if (!isDirty(doc)) return true
     savingDocuments.current.add(key)
     putDocument(key, { ...doc, saving: true, error: undefined })
     try {
-      const saved = await window.awb.gitWrite(tab.projectId, tab.path, fileText(doc), doc.version)
+      const snippet = fileTarget(tab) === SNIPPET_DOCUMENT_TARGET
+      const saved: import('../shared/types').FileContent = snippet ? await writeSnippet(tab.path, doc) : await window.awb.gitWrite(fileTarget(tab), tab.path, fileText(doc), doc.version)
       const latest = documentsRef.current[key] || doc
       const draft = latest.draft === doc.draft ? editableText(saved.text) : latest.draft
-      putDocument(key, { ...latest, ...saved, draft, saving: false, error: undefined })
-      setTabs((list) => list.map((item) => item.type !== 'term' && item.projectId === tab.projectId && item.path === tab.path ? { ...item, dirty: draft !== editableText(saved.text) } : item))
-      setGitTick((tick) => tick + 1)
+      putDocument(key, { ...latest, ...saved, draft, assetToken: saved.assetToken, fileStamp: saved.fileStamp, saving: false, error: undefined })
+      setTabs((list) => list.map((item) => item.type !== 'term' && fileTarget(item) === fileTarget(tab) && item.path === tab.path ? { ...item, dirty: draft !== editableText(saved.text) } : item))
+      if (!snippet) setGitTick((tick) => tick + 1)
       toast(automatic ? t("已自动保存") : t("文件已保存"))
       return true
     } catch (error) {
@@ -686,7 +747,7 @@ export function App() {
     if (paused) return
     for (const [key, doc] of Object.entries(documents)) {
       if (!isDirty(doc) || doc.saving || doc.replacing || doc.composing || doc.error || doc.binary || doc.tooBig || timers.has(key)) continue
-      const tab = tabs.find((item) => item.type !== 'term' && item.projectId === doc.projectId && item.path === doc.path)
+      const tab = tabs.find((item) => item.type !== 'term' && fileTarget(item) === doc.projectId && item.path === doc.path)
       if (!tab || tab.type === 'term') continue
       const timer = setTimeout(() => { timers.delete(key); void saveFile(tab, true) }, AUTO_SAVE_DELAY)
       timers.set(key, { draft: doc.draft, timer })
@@ -698,35 +759,69 @@ export function App() {
   async function previewHtml(id: string) {
     const tab = tabs.find((item): item is FileTab => item.id === id && item.type === 'file')
     if (!tab) return
-    const doc = documentsRef.current[documentKey(tab.projectId, tab.path)]
+    const doc = documentsRef.current[documentKey(fileTarget(tab), tab.path)]
     if (doc && isDirty(doc) && !await saveFile(tab)) return
-    try { await window.awb.openHtmlPreview(tab.projectId, tab.path) } catch (error) { toast(String(error), true) }
+    try { await window.awb.openHtmlPreview(fileTarget(tab), tab.path) } catch (error) { toast(String(error), true) }
+  }
+
+  async function refreshDocument(target: string, path: string, force: boolean) {
+    const key = documentKey(target, path), previous = documentsRef.current[key]
+    const blocked = () => [...pathMutations.current.values()].some((operation) => operation.projectId === target &&
+      (operation.path === path || (operation.directory && (!operation.path || path.startsWith(`${operation.path}/`)))))
+    if (!previous || blocked() || previous.saving || previous.composing || (!force && (isDirty(previous) || refreshingDocuments.current.has(key)))) return
+    if (target === SNIPPET_DOCUMENT_TARGET) {
+      const entry = db?.terminalLibrary?.find((item) => item.id === path)
+      if (!force || entry?.kind !== 'text') return
+      putDocument(key, { ...recordChange({ ...previous, editAt: 0 }, editableText(entry.text)), ...snippetContent(entry.text), error: undefined })
+      setTabs((list) => list.map((tab) => tab.type === 'file' && tab.targetId === target && tab.path === path ? { ...tab, dirty: false } : tab))
+      return
+    }
+    const ticket = Symbol()
+    refreshingDocuments.current.set(key, ticket)
+    try {
+      const file = await window.awb.gitRefresh(target, path, force ? undefined : previous.fileStamp)
+      if (!file || refreshingDocuments.current.get(key) !== ticket || documentsRef.current[key] !== previous || blocked()) return
+      if (!force && previous.version === file.version && previous.missing === file.missing && previous.tooBig === file.tooBig) {
+        if (previous.fileStamp !== file.fileStamp) putDocument(key, { ...previous, fileStamp: file.fileStamp })
+        return
+      }
+      const draft = editableText(file.text)
+      putDocument(key, { ...recordChange({ ...previous, editAt: 0 }, draft), ...file, draft,
+        assetToken: file.assetToken, fileStamp: file.fileStamp, tooBig: file.tooBig, error: undefined, replacementId: crypto.randomUUID() })
+      setTabs((list) => list.map((tab) => tab.type !== 'term' && fileTarget(tab) === target && tab.path === path ? { ...tab, dirty: false } : tab))
+      if (force || tabs.some((tab) => tab.type === 'diff' && fileTarget(tab) === target && tab.path === path)) setGitTick((tick) => tick + 1)
+    } catch (error) {
+      if (force && documentsRef.current[key] === previous) toast(error instanceof Error ? error.message : t("无法读取文件"), true)
+    } finally {
+      if (refreshingDocuments.current.get(key) === ticket) refreshingDocuments.current.delete(key)
+    }
+  }
+
+  function reloadPath(target: string, path: string) {
+    const doc = documentsRef.current[documentKey(target, path)]
+    if (!doc) { openFile(path, undefined, undefined, target); return }
+    if (doc.saving || doc.composing) { toast(t("文件操作正在进行"), true); return }
+    const reload = () => { setModal(null); void refreshDocument(target, path, true) }
+    if (isDirty(doc)) setModal({ type: 'confirm', title: t("重新读取文件？"), body: t("这会放弃此文件尚未保存的更改。"), ok: t("放弃并重新读取"), run: reload })
+    else reload()
   }
 
   function reloadFile(id: string) {
-    const tab = tabs.find((item) => item.id === id && item.type !== 'term')
-    if (!tab || tab.type === 'term') return
-    const key = documentKey(tab.projectId, tab.path)
-    const reload = () => {
-      setModal(null)
-      // What was in the document when the file was asked for. Typing that
-      // arrives while the file is being read is kept: the file becomes the
-      // document's base again, and the typed draft stays as it was, to be
-      // saved against the file's new version.
-      const before = documentsRef.current[key]
-      void window.awb.gitRead(tab.projectId, tab.path).then((file) => {
-        const fresh = { ...file, projectId: tab.projectId, path: tab.path, draft: editableText(file.text) }
-        const current = documentsRef.current[key]
-        const typed = current && before && (current.draft !== before.draft || current.composing) && current.draft !== fresh.draft
-        const next = typed ? recordChange({ ...fresh, past: [], future: [], editAt: 0, composing: current.composing }, current.draft) : fresh
-        putDocument(key, next)
-        setTabs((list) => list.map((item) => item.type !== 'term' && item.projectId === tab.projectId && item.path === tab.path ? { ...item, dirty: isDirty(next) } : item))
-      }).catch((error) => toast(String(error), true))
-    }
-    if (documentsRef.current[key] && isDirty(documentsRef.current[key])) {
-      setModal({ type: 'confirm', title: t("重新读取文件？"), body: t("这会放弃此文件尚未保存的更改。"), ok: t("放弃并重新读取"), run: reload })
-    } else reload()
+    const tab = tabs.find((item) => item.id === id)
+    if (tab && tab.type !== 'term') reloadPath(fileTarget(tab), tab.path)
   }
+
+  const refreshTarget = active && active.type !== 'term' ? fileTarget(active) : undefined
+  const refreshPath = active && active.type !== 'term' ? active.path : undefined
+  const refreshLocal = refreshTarget === project?.id && project?.host === 'local'
+  useEffect(() => {
+    if (route !== 'work' || !refreshTarget || !refreshPath) return
+    const check = () => { void refreshDocument(refreshTarget, refreshPath, false) }
+    check()
+    window.addEventListener('focus', check)
+    const timer = refreshLocal ? window.setInterval(() => { if (document.visibilityState === 'visible') check() }, 2000) : undefined
+    return () => { window.removeEventListener('focus', check); window.clearInterval(timer) }
+  }, [route, refreshTarget, refreshPath, refreshLocal, active?.id])
 
   async function closeTab(id: string) {
     const tab = tabs.find((item) => item.id === id)
@@ -743,29 +838,30 @@ export function App() {
       dropTerm(id)
       forgetTermHistory(id)
     }
-    if (tab.type !== 'term' && !tabs.some((item) => item.id !== id && item.type !== 'term' && item.projectId === tab.projectId && item.path === tab.path)) setDocuments((map) => {
+    if (tab.type !== 'term' && !tabs.some((item) => item.id !== id && item.type !== 'term' && fileTarget(item) === fileTarget(tab) && item.path === tab.path)) setDocuments((map) => {
       const next = { ...map }
-      delete next[documentKey(tab.projectId, tab.path)]
+      delete next[documentKey(fileTarget(tab), tab.path)]
       return next
     })
     if (tab.type === 'diff') {
       setDiffModes((map) => { const next = { ...map }; delete next[id]; return next })
-      if (!tabs.some((item) => item.id !== id && item.type === 'diff' && item.projectId === tab.projectId && item.path === tab.path)) {
-        const key = documentKey(tab.projectId, tab.path)
+      if (!tabs.some((item) => item.id !== id && item.type === 'diff' && fileTarget(item) === fileTarget(tab) && item.path === tab.path)) {
+        const key = documentKey(fileTarget(tab), tab.path)
         setDiffBaselines((map) => { const next = { ...map }; delete next[key]; return next })
         setDiffs((map) => { const next = { ...map }; delete next[key]; return next })
       }
     }
     setTabs((list) => {
       const next = list.filter((item) => item.id !== id)
-      const mine = next.filter((item) => item.projectId === tab.projectId && (item.type !== 'term' || sessionOf(item) === selectedSessionsRef.current[tab.projectId]))
-      let preferred = activeMapRef.current[tab.projectId]
+      const key = tabWorkspace(tab)
+      const mine = next.filter((item) => tabWorkspace(item) === key)
+      let preferred = activeMapRef.current[key]
       if (preferred === id) {
-        const layout = loadTerminalLayouts()[`${tab.projectId}:${selectedSessionsRef.current[tab.projectId]}`]
+        const layout = loadTerminalLayouts()[key]
         preferred = preferredGroupTab(layout, mine.map((item) => item.id), id)
       }
       const keep = mine.some((item) => item.id === preferred) ? preferred : mine[0]?.id
-      const activeIds = { ...activeMapRef.current, [tab.projectId]: keep }
+      const activeIds = { ...activeMapRef.current, [key]: keep }
       activeMapRef.current = activeIds
       setActiveMap(activeIds)
       persist(next, activeIds)
@@ -778,11 +874,12 @@ export function App() {
     const tab = tabs.find((item) => item.id === id)
     if (!tab || !db) return
     if (tab.type !== 'term') {
-      const doc = documentsRef.current[documentKey(tab.projectId, tab.path)]
+      const doc = documentsRef.current[documentKey(fileTarget(tab), tab.path)]
       if (doc?.saving) { toast(t("文件正在保存，请稍候")); return }
-      const shared = tabs.some((item) => item.id !== id && item.type !== 'term' && item.projectId === tab.projectId && item.path === tab.path)
+      const shared = tabs.some((item) => item.id !== id && item.type !== 'term' && fileTarget(item) === fileTarget(tab) && item.path === tab.path)
       if (doc && isDirty(doc) && !shared) {
-        setModal({ type: 'confirm', title: t("文件尚未保存"), body: t("{{0}} 有未保存的更改。", tab.path), ok: t("放弃并关闭"),
+        const name = tab.type === 'file' ? tab.name ?? tab.path : tab.path
+        setModal({ type: 'confirm', title: t("文件尚未保存"), body: t("{{0}} 有未保存的更改。", name), ok: t("放弃并关闭"),
           run: () => { setModal(null); void closeTab(id) },
           save: () => { void saveFile(tab).then((saved) => { if (saved) { setModal(null); void closeTab(id) } }) }
         })
@@ -813,19 +910,6 @@ export function App() {
 
   function selectProject(id: string) {
     setProjectId(id)
-    const wantedSession = selectedSessionsRef.current[id] || sessionsRef.current[id]?.[0]?.id
-    const mine = tabs.filter((tab) => tab.projectId === id && (tab.type !== 'term' || sessionOf(tab) === wantedSession))
-    const saved = db?.activeTab?.[id]
-    const wanted = mine.find((tab) => tab.id === saved)
-    if (wanted) {
-      const activeIds = { ...activeMap, [id]: wanted.id }
-      setActiveMap(activeIds)
-      if (restoring.current) return
-    } else if (mine.length && !mine.some((tab) => tab.id === activeMap[id])) {
-      const activeIds = { ...activeMap, [id]: mine[0].id }
-      setActiveMap(activeIds)
-      persist(tabs, activeIds)
-    }
     setRoute('work')
     setModal(null)
     setMenuId(null)
@@ -835,35 +919,38 @@ export function App() {
     const tab = tabs.find((item) => item.id === id)
     if (!tab) return
     if (tab.type === 'term') pickSession(tab.projectId, sessionOf(tab))
-    const activeIds = { ...activeMap, [tab.projectId]: id }
+    const activeIds = { ...activeMapRef.current, [tabWorkspace(tab)]: id }
+    activeMapRef.current = activeIds
     setProjectId(tab.projectId); setRoute('work'); setActiveMap(activeIds)
     if (tab.type === 'term') persist(tabs, activeIds)
   }
 
   function selectSession(project: string, id: string) {
     pickSession(project, id)
-    const session = sessionsRef.current[project]?.find((item) => item.id === id)
-    const mine = tabs.filter((tab): tab is TermTab => tab.type === 'term' && tab.projectId === project && sessionOf(tab) === id)
-    const wanted = mine.find((tab) => tab.id === session?.activeTab) || mine[0]
-    const ids = { ...activeMapRef.current, [project]: wanted?.id }
-    activeMapRef.current = ids; setActiveMap(ids)
     setProjectId(project); setRoute('work'); setMenuId(null)
-    persist(tabs, ids)
+    persist(tabs)
   }
 
   async function renameSession(project: string, id: string, name: string) {
     const existing = sessionsRef.current[project] || [{ id, name }]
     const groups = existing.map((item) => item.id === id ? { ...item, name } : item)
-    const terms = tabs.filter((tab): tab is TermTab => tab.type === 'term' && tab.projectId === project)
-    await window.awb.saveSessions(project, terms, activeMapRef.current[project], groups, selectedSessionsRef.current[project])
+    const terms = tabs.filter((tab): tab is TermTab => tab.type === 'term' && tab.projectId === project).map(savedTerminal)
+    await window.awb.saveSessions(project, terms, lastTerminal.current[currentWorkspace(project)], groups, selectedSessionsRef.current[project])
     putSessions({ ...sessionsRef.current, [project]: groups })
   }
 
   function removeSession(project: string, id: string) {
     const group = sessionsRef.current[project]?.find((item) => item.id === id)
     if (!group) return
-    const terms = tabs.filter((tab): tab is TermTab => tab.type === 'term' && tab.projectId === project && sessionOf(tab) === id)
-    setModal({ type: 'confirm', title: t("删除会话？"), body: t("删除 {{0}} 将关闭其中的 {{1}} 个终端，项目文件会保留。", group.name, terms.length), ok: t("删除会话"), run: async () => {
+    const key = workspaceKey(project, id)
+    const terms = tabs.filter((tab): tab is TermTab => tab.type === 'term' && tabWorkspace(tab) === key)
+    const remaining = tabs.filter((tab) => tabWorkspace(tab) !== key)
+    const retained = new Set(remaining.flatMap((tab) => tab.type === 'term' ? [] : [documentKey(fileTarget(tab), tab.path)]))
+    const discarded = new Set(tabs.flatMap((tab) => tab.type === 'term' || tabWorkspace(tab) !== key ? [] : [documentKey(fileTarget(tab), tab.path)]).filter((doc) => !retained.has(doc)))
+    const isSaving = () => [...discarded].some((doc) => documentsRef.current[doc]?.saving || savingDocuments.current.has(doc))
+    const dirty = [...discarded].filter((doc) => documentsRef.current[doc] && isDirty(documentsRef.current[doc])).length
+    setModal({ type: 'confirm', title: t("删除会话？"), body: <>{t("删除 {{0}} 将关闭其中的 {{1}} 个终端，项目文件会保留。", group.name, terms.length)}{dirty ? <p>{t("其中有 {{0}} 个未保存的文件，删除后这些草稿将被放弃。", dirty)}</p> : null}</>, ok: t("删除会话"), run: async () => {
+      if (isSaving()) { toast(t("文件正在保存，请稍候")); return }
       for (const term of terms) closingTerms.current.add(term.id)
       try { await Promise.all(terms.map((term) => window.awb.ptyClose(term.id))) }
       catch (error) { for (const term of terms) closingTerms.current.delete(term.id); toast(String(error), true); return }
@@ -871,12 +958,14 @@ export function App() {
       const groups = (sessionsRef.current[project] || []).filter((item) => item.id !== id)
       putSessions({ ...sessionsRef.current, [project]: groups })
       if (selectedSessionsRef.current[project] === id) pickSession(project, groups[0]?.id || '')
+      const retainDocuments = <T,>(map: Record<string, T>) => Object.fromEntries(Object.entries(map).filter(([doc]) => !discarded.has(doc)))
+      documentsRef.current = retainDocuments(documentsRef.current)
+      setDocuments(documentsRef.current)
+      setDiffs(retainDocuments)
+      setDiffBaselines(retainDocuments)
       setTabs((list) => {
-        const next = list.filter((tab) => !terms.some((term) => term.id === tab.id))
-        const mine = next.filter((tab) => tab.projectId === project && (tab.type !== 'term' || sessionOf(tab) === selectedSessionsRef.current[project]))
-        const keep = mine.find((tab) => tab.id === activeMapRef.current[project]) || mine[0]
-        const ids = { ...activeMapRef.current, [project]: keep?.id }
-        activeMapRef.current = ids; setActiveMap(ids); persist(next, ids)
+        const next = list.filter((tab) => tabWorkspace(tab) !== key)
+        persist(next)
         return next
       })
       setModal(null)
@@ -888,7 +977,7 @@ export function App() {
     let groupId = sessionId
     const created = newSession || !groupId
     if (created) {
-      groupId = uid('s')
+      groupId = sessionId ? uid('s') : legacySessionId(project.id)
       const groups = sessionsRef.current[project.id] || []
       let number = groups.length + 1
       while (groups.some((group) => group.name === `会话 ${number}`)) number++
@@ -900,23 +989,17 @@ export function App() {
       if (created) {
         putSessions({ ...sessionsRef.current, [project.id]: (sessionsRef.current[project.id] || []).filter((group) => group.id !== groupId) })
         pickSession(project.id, sessionId || '')
-        setTabs((list) => {
-          const previous = sessionsRef.current[project.id]?.find((group) => group.id === sessionId)
-          const mine = list.filter((tab) => tab.projectId === project.id && tab.type === 'term' && sessionOf(tab) === sessionId)
-          const keep = mine.find((tab) => tab.id === previous?.activeTab) || mine[0]
-          const ids = { ...activeMapRef.current, [project.id]: keep?.id }
-          activeMapRef.current = ids; setActiveMap(ids); persist(list, ids)
-          return [...list]
-        })
+        setTabs((list) => { persist(list); return [...list] })
       }
       throw new Error(t("终端启动失败，请检查项目目录、环境连接与执行器配置后重试。"))
     }
   }
 
   async function createTemporary(kind: string, shell: ShellKind) {
+    if (modal?.type !== 'temporary-term') return
     let target = temporaryPending.current
     if (!target) {
-      const result = await window.awb.createTemporarySession()
+      const result = await window.awb.createTemporarySession(modal.root, modal.hostId)
       setDb(result.database)
       target = result.database.projects.find((item) => item.id === result.projectId)!
       temporaryPending.current = target
@@ -931,9 +1014,7 @@ export function App() {
     temporaryStarting.current = true; setTemporaryBusy(true)
     temporaryPending.current = null
     try {
-      const root = await window.awb.temporaryDirectory()
-      if (root) setModal({ type: 'temporary-term', root })
-      else setModal({ type: 'temporary' })
+      setModal({ type: 'temporary' })
     } catch (error) { toast(String(error), true) }
     finally { temporaryStarting.current = false; setTemporaryBusy(false) }
   }
@@ -956,70 +1037,141 @@ export function App() {
   async function renameTerm(id: string, name: string) {
     const tab = tabs.find((item) => item.id === id && item.type === 'term')
     if (!tab) return
-    const terms = tabs.filter((item): item is TermTab => item.type === 'term' && item.projectId === tab.projectId).map((item) => ({ id: item.id, kind: item.kind, shell: item.shell, sessionId: sessionOf(item), agentSessionId: item.agentSessionId, name: item.id === id ? name : item.name }))
-    await window.awb.saveSessions(tab.projectId, terms, activeMapRef.current[tab.projectId], sessionsRef.current[tab.projectId], selectedSessionsRef.current[tab.projectId])
+    const terms = tabs.filter((item): item is TermTab => item.type === 'term' && item.projectId === tab.projectId).map((item) => ({ ...savedTerminal(item), name: item.id === id ? name : item.name }))
+    await window.awb.saveSessions(tab.projectId, terms, lastTerminal.current[currentWorkspace(tab.projectId)], sessionsRef.current[tab.projectId], selectedSessionsRef.current[tab.projectId])
     setTabs((list) => list.map((item) => item.id === id ? { ...item, name } : item))
   }
 
-  function askDiscard(id: string) {
-    const tab = tabs.find((item) => item.id === id)
-    if (!project || tab?.type !== 'diff') return
-    const rel = tab.path
-    const untracked = !!git?.untracked[rel]
-    setModal({
-      type: 'confirm',
-      title: untracked ? t("删除新文件？") : t("放弃更改？"),
-      ok: untracked ? t("删除文件") : t("放弃更改"),
-      body: untracked ? (
-        <>
-          <span className="mono">{rel}</span> {t(" 尚未被 Git 跟踪，将从磁盘删除（")}<code className="mono">git clean -f</code>{t("），无法撤销。")}</>
-      ) : (
-        <>
-          <span className="mono">{rel}</span> {t(" 的工作区修改将被还原（git restore），无法撤销。")}</>
-      ),
-      run: () => {
-        setModal(null)
-        const key = documentKey(project.id, rel)
-        const previous = documentsRef.current[key]
-        void window.awb
-          .gitDiscard(project.id, rel, !!git?.untracked[rel])
-          .then(async () => {
-            const file = await window.awb.gitRead(project.id, rel)
-            const latest = documentsRef.current[key]
-            const refreshed = latest ? latest === previous
-              ? recordChange({ ...latest, ...file, editAt: 0 }, editableText(file.text))
-              : { ...latest, ...file } : null
-            if (refreshed) putDocument(key, refreshed)
-            setDiffBaselines((map) => { const next = { ...map }; delete next[key]; return next })
-            setDiffs((map) => { const next = { ...map }; delete next[key]; return next })
-            setTabs((list) => {
-              const next = list.filter((tab) => !(tab.type === 'diff' && tab.projectId === project.id && tab.path === rel))
-                .map((tab) => tab.type === 'file' && tab.projectId === project.id && tab.path === rel ? { ...tab, dirty: !!refreshed && isDirty(refreshed) } : tab)
-              if (!next.some((item) => item.id === activeMapRef.current[project.id])) {
-                const rest = next.filter((tab) => tab.projectId === project.id)
-                const layout = loadTerminalLayouts()[`${project.id}:${selectedSessionsRef.current[project.id]}`]
-                const keep = preferredGroupTab(layout, rest.map((item) => item.id), tab.id) || rest[0]?.id
-                const activeIds = { ...activeMapRef.current, [project.id]: keep }
-                activeMapRef.current = activeIds
-                setActiveMap(activeIds)
-                persist(next, activeIds)
-              }
-              return next
-            })
-            setGitTick((n) => n + 1)
-            toast(untracked ? t("已删除文件") : t("已放弃更改"))
-          })
-          .catch((err) => toast(err instanceof Error ? err.message : t("放弃失败"), true))
-      }
-    })
+  function askRevert(id: string) {
+    const tab = tabs.find((item): item is DiffTab => item.id === id && item.type === 'diff')
+    if (!tab) return
+    const target = fileTarget(tab)
+    const untracked = target === panelProject?.id && git ? !!git.untracked[tab.path] : !!tab.untracked
+    askRevertChanges(target, [tab.path], { [tab.path]: untracked })
   }
 
-  function openedDocument(type: 'file' | 'diff', rel: string): FileTab | DiffTab | undefined {
+  function askRevertChanges(target: string, paths: string[], flags = git?.untracked) {
+    if (!project || !paths.length || modalRef.current) return
+    const ownerScope = scope
+    const entries = paths.map((path) => ({ path, key: documentKey(target, path), untracked: !!flags?.[path] }))
+    const locked = () => entries.some(({ path, key }) => savingDocuments.current.has(key) || documentsRef.current[key]?.composing ||
+      [...pathMutations.current.values()].some((item) => item.projectId === target && (item.path === path || (item.directory && path.startsWith(`${item.path}/`)))))
+    if (locked()) { toast(t("文件操作正在进行"), true); return }
+    const dirty = entries.filter(({ key }) => { const doc = documentsRef.current[key]; return doc && isDirty(doc) }).length
+    const impact = <>
+      {t("已跟踪文件将恢复到 HEAD，无 HEAD 版本的新文件将被移除，暂存区也会更新。")}
+      {entries.map(({ path }) => <span className="mono git-confirm-path" key={path}>{path}</span>)}
+      {dirty ? t("其中有 {{0}} 个未保存的文件，确认后将放弃操作成功的文件草稿。", dirty) : null}
+    </>
+    const run = async () => {
+      if (locked()) { toast(t("文件操作正在进行"), true); return }
+      const succeeded = new Set<string>(), removed = new Set<string>(), failures: string[] = []
+      for (const { path, key, untracked } of entries) {
+        try {
+          await window.awb.gitDiscard(target, path, untracked)
+        } catch (error) {
+          failures.push(t("{{0}}：{{1}}", path, error instanceof Error ? error.message : t("还原失败")))
+          continue
+        }
+        succeeded.add(path)
+        const previous = documentsRef.current[key]
+        if (previous) {
+          try {
+            const file = await window.awb.gitRead(target, path)
+            if (file.missing) removed.add(path)
+            else {
+              const draft = editableText(file.text)
+              putDocument(key, { ...recordChange({ ...previous, editAt: 0 }, draft), ...file, draft,
+                tooBig: file.tooBig, assetToken: file.assetToken, fileStamp: file.fileStamp, error: undefined, replacementId: crypto.randomUUID() })
+            }
+          } catch (error) { failures.push(t("{{0}}：{{1}}", path, error instanceof Error ? error.message : t("无法读取文件"))) }
+        }
+      }
+      if (removed.size) {
+        const next = { ...documentsRef.current }
+        for (const path of removed) delete next[documentKey(target, path)]
+        documentsRef.current = next
+        setDocuments(next)
+        setTreeSelections((current) => current[target] && removed.has(current[target].path) ? Object.fromEntries(Object.entries(current).filter(([id]) => id !== target)) : current)
+      }
+      if (succeeded.size) {
+        const clear = <T,>(current: Record<string, T>) => {
+          const next = { ...current }
+          for (const path of succeeded) delete next[documentKey(target, path)]
+          return next
+        }
+        setDiffBaselines(clear)
+        setDiffs(clear)
+        setTabs((list) => {
+          const next = list.filter((tab) => tab.type === 'term' || fileTarget(tab) !== target || !(tab.type === 'diff' ? succeeded : removed).has(tab.path))
+            .map((tab) => {
+              if (tab.type !== 'file' || fileTarget(tab) !== target || !succeeded.has(tab.path)) return tab
+              const doc = documentsRef.current[documentKey(target, tab.path)]
+              return { ...tab, dirty: !!doc && isDirty(doc) }
+            })
+          const wanted = activeMapRef.current[ownerScope]
+          if (wanted && !next.some((tab) => tab.id === wanted)) {
+            const rest = next.filter((tab) => tabWorkspace(tab) === ownerScope)
+            const layout = loadTerminalLayouts()[ownerScope]
+            const keep = preferredGroupTab(layout, rest.map((item) => item.id), wanted) || rest[0]?.id
+            const activeIds = { ...activeMapRef.current, [ownerScope]: keep }
+            activeMapRef.current = activeIds
+            setActiveMap(activeIds)
+            persist(next, activeIds)
+          }
+          return next
+        })
+      }
+      setGitTick((tick) => tick + 1)
+      if (failures.length) {
+        setModal({ type: 'git-result', title: succeeded.size ? t("部分文件操作失败") : t("文件操作失败"),
+          body: <>{t("已处理 {{0}} 项。", succeeded.size)}{failures.map((message, index) => <span className="git-confirm-path" key={index}>{message}</span>)}</> })
+      } else {
+        setModal(null)
+        toast(t("已还原 {{0}} 项更改", succeeded.size))
+      }
+    }
+    setModal({ type: 'confirm', title: t("还原更改？"), ok: t("还原更改"), body: impact, run })
+  }
+
+  function askIgnoreChange(target: string, path: string, directory: boolean, repository: string) {
+    setModal({ type: 'confirm', title: t("从 Git 追踪中排除？"), ok: t("忽略"), body: <>
+      <span className="mono git-confirm-path">{path}</span>
+      <span className="git-confirm-path">{directory ? t("已跟踪的目录内容将从 Git 索引移除。") : t("如果文件已被 Git 跟踪，确认后将从索引移除。")}</span>
+      <span className="git-confirm-path">{t("规则将写入 {{0}}，磁盘文件会保留。", repository ? `${repository}/.gitignore` : '.gitignore')}</span>
+    </>, run: () => ignoreChange(target, path, directory, repository) })
+  }
+
+  async function ignoreChange(target: string, path: string, directory: boolean, repository: string) {
+    const rel = repository ? `${repository}/.gitignore` : '.gitignore'
+    const key = documentKey(target, rel)
+    const doc = documentsRef.current[key]
+    if (doc && isDirty(doc)) { toast(t("请先保存 .gitignore 中的更改"), true); return }
+    if (savingDocuments.current.has(key) || pathMutations.current.has(key) || replacementAt(target, rel)) {
+      toast(t("文件操作正在进行"), true)
+      return
+    }
+    pathMutations.current.set(key, { projectId: target, path: rel, directory: false })
+    try {
+      await window.awb.gitIgnore(target, path, directory, repository)
+      setModal(null)
+      toast(t("已加入 {{0}}", rel))
+    } catch (error) {
+      setModal({ type: 'git-result', title: t("文件操作失败"), body: error instanceof Error ? error.message : t("无法将此路径加入 .gitignore") })
+    } finally {
+      pathMutations.current.delete(key)
+      setGitTick((tick) => tick + 1)
+      void refreshDocument(target, rel, false)
+    }
+  }
+
+
+  function openedDocument(type: 'file' | 'diff', rel: string, targetId = panelProject?.id): FileTab | DiffTab | undefined {
     if (!project) return
-    const selected = activeMapRef.current[project.id]
-    const layout = loadTerminalLayouts()[`${project.id}:${selectedSessionsRef.current[project.id]}`]
+    const selected = activeMapRef.current[scope]
+    const layout = loadTerminalLayouts()[scope]
     const group = layout?.find((group) => (group.tabs || [group.id]).includes(selected || ''))
-    const candidates = tabs.filter((tab): tab is FileTab | DiffTab => tab.type === type && tab.projectId === project.id && tab.path === rel)
+    const candidates = sessionTabs.filter((tab): tab is FileTab | DiffTab => tab.type === type && fileTarget(tab) === targetId && tab.path === rel)
     return candidates.find((tab) => tab.id === selected) || (group ? candidates.find((tab) => (group.tabs || [group.id]).includes(tab.id)) : candidates[0])
   }
 
@@ -1027,24 +1179,36 @@ export function App() {
     if (!project) return
     const existing = openedDocument('diff', rel)
     if (existing) {
-      setActiveMap((map) => ({ ...map, [project.id]: existing.id }))
+      setActiveMap((map) => ({ ...map, [scope]: existing.id }))
       return
     }
     const id = uid('d')
-    const doc = documentsRef.current[documentKey(project.id, rel)]
-    setTabs((list) => [...list, { id, type: 'diff', projectId: project.id, path: rel, dirty: !!doc && isDirty(doc) }])
-    setActiveMap((map) => ({ ...map, [project.id]: id }))
+    const doc = documentsRef.current[documentKey(panelProject!.id, rel)]
+    setTabs((list) => [...list, { id, type: 'diff', projectId: project.id, sessionId: sessionId || legacySessionId(project.id), targetId: panelProject!.id, untracked: !!git?.untracked[rel], path: rel, dirty: !!doc && isDirty(doc) }])
+    setActiveMap((map) => ({ ...map, [scope]: id }))
   }
 
-  function openFile(rel: string, anchor?: string, location?: import('../shared/types').SearchLocation) {
-    if (!project) return
-    const opened = openedDocument('file', rel)
-    if (opened) { setTabs((list) => list.map((tab) => tab.id === opened.id ? { ...tab, anchor, location } : tab)); selectTab(opened.id); return }
-    if (replacementAt(project.id, rel)) { toast(t("此目录正在替换，完成后可打开文件")); return }
+  function openFile(rel: string, anchor?: string, location?: import('../shared/types').SearchLocation, targetId = panelProject?.id) {
+    if (!project || !targetId) return
+    const opened = openedDocument('file', rel, targetId)
+    if (opened) { setTabs((list) => list.map((tab) => tab.id === opened.id ? { ...tab, anchor, location } : tab)); selectTab(opened.id); void refreshDocument(targetId, rel, false); return }
+    if (replacementAt(targetId, rel)) { toast(t("此目录正在替换，完成后可打开文件")); return }
     const id = uid('f')
-    const doc = documentsRef.current[documentKey(project.id, rel)]
-    setTabs((list) => [...list, { id, type: 'file', projectId: project.id, path: rel, anchor, location, dirty: !!doc && isDirty(doc) }])
-    setActiveMap((map) => ({ ...map, [project.id]: id }))
+    const doc = documentsRef.current[documentKey(targetId, rel)]
+    setTabs((list) => [...list, { id, type: 'file', projectId: project.id, sessionId: sessionId || legacySessionId(project.id), targetId, path: rel, anchor, location, dirty: !!doc && isDirty(doc) }])
+    setActiveMap((map) => ({ ...map, [scope]: id }))
+  }
+
+  function openSnippet(entry: Extract<TerminalLibraryEntry, { kind: 'text' }>) {
+    if (!project || projectIdRef.current !== project.id || currentWorkspace(project.id) !== scope) return
+    const existing = openedDocument('file', entry.id, SNIPPET_DOCUMENT_TARGET)
+    if (existing) { selectTab(existing.id); return }
+    const key = documentKey(SNIPPET_DOCUMENT_TARGET, entry.id)
+    const doc = documentsRef.current[key]
+    if (!doc) putDocument(key, { ...snippetContent(entry.text), projectId: SNIPPET_DOCUMENT_TARGET, path: entry.id, draft: editableText(entry.text) })
+    const id = uid('f')
+    setTabs((list) => [...list, { id, type: 'file', projectId: project.id, sessionId: sessionId || legacySessionId(project.id), targetId: SNIPPET_DOCUMENT_TARGET, path: entry.id, name: entry.name, dirty: !!doc && isDirty(doc) }])
+    setActiveMap((map) => ({ ...map, [scope]: id }))
   }
 
   async function renameTree(projectId: string, rel: string, name: string, directory: boolean): Promise<void> {
@@ -1055,7 +1219,7 @@ export function App() {
     await relocateTree(projectId, rel, directory, () => window.awb.treeMove(projectId, rel, parent, directory))
   }
 
-  async function relocateTree(projectId: string, rel: string, directory: boolean, operation: () => Promise<string>): Promise<void> {
+  async function relocateTree(projectId: string, rel: string, directory: boolean, operation: () => Promise<string | null>): Promise<void> {
     const affected = (value: string) => value === rel || (directory && value.startsWith(`${rel}/`))
     const pending = Object.values(documentsRef.current).filter((doc) => doc.projectId === projectId && affected(doc.path))
     if (pending.some((doc) => doc.saving || savingDocuments.current.has(documentKey(projectId, doc.path)))) throw new Error(t("文件正在保存，请稍候"))
@@ -1068,25 +1232,35 @@ export function App() {
     }
     try {
       const nextPath = await operation()
+      if (!nextPath || nextPath === rel) return
       const remap = (value: string) => affected(value) ? nextPath + value.slice(rel.length) : value
+      const destination = (value: string) => value === nextPath || (directory && value.startsWith(`${nextPath}/`))
       const parentOf = (value: string) => value.split('/').slice(0, -1).join('/')
       const oldParent = parentOf(rel), newParent = parentOf(nextPath)
       const oldList = oldParent ? treeChildren[`${projectId}:${oldParent}`] || [] : tree
       const movingNode = oldList.find((node) => node.path === rel)
       const docs: Record<string, DocumentDraft> = {}
       for (const [key, doc] of Object.entries(documentsRef.current)) {
-        if (doc.projectId === projectId && affected(doc.path)) { const newPath = remap(doc.path); docs[documentKey(projectId, newPath)] = { ...doc, path: newPath } }
-        else docs[key] = doc
+        if (doc.projectId !== projectId || !affected(doc.path)) docs[key] = doc
+      }
+      for (const doc of Object.values(documentsRef.current)) {
+        if (doc.projectId !== projectId || !affected(doc.path)) continue
+        const path = remap(doc.path)
+        docs[documentKey(projectId, path)] = { ...doc, path, assetToken: undefined }
       }
       documentsRef.current = docs; setDocuments(docs)
-      setTabs((list) => list.map((tab) => tab.projectId === projectId && tab.type !== 'term' && affected(tab.path) ? { ...tab, path: remap(tab.path) } : tab))
+      setTabs((list) => list.map((tab) => {
+        if (tab.type === 'term' || fileTarget(tab) !== projectId || (!affected(tab.path) && !destination(tab.path))) return tab
+        const path = remap(tab.path), doc = docs[documentKey(projectId, path)]
+        return { ...tab, path, dirty: !!doc && isDirty(doc) }
+      }))
       const rewriteNodes = (nodes: TreeNode[], parent: string) => {
         const result = nodes.filter((node) => oldParent === newParent || node.path !== rel).map((node) => affected(node.path) ? { ...node, path: remap(node.path), name: node.path === rel ? nextPath.split('/').pop()! : node.name } : node)
         if (oldParent !== newParent && parent === newParent && movingNode && !result.some((node) => node.path === nextPath)) result.push({ ...movingNode, path: nextPath, name: nextPath.split('/').pop()! })
         return result
       }
       if (projectIdRef.current === projectId) setTree((nodes) => rewriteNodes(nodes, ''))
-      setTreeChildren((current) => Object.fromEntries(Object.entries(current).map(([key, nodes]) => {
+      setTreeChildren((current) => Object.fromEntries(Object.entries(current).filter(([key]) => !key.startsWith(`${projectId}:`) || !destination(key.slice(projectId.length + 1))).map(([key, nodes]) => {
         const prefix = `${projectId}:`
         if (!key.startsWith(prefix)) return [key, nodes]
         const path = key.slice(prefix.length)
@@ -1103,11 +1277,12 @@ export function App() {
   }
 
   function askTrash(projectId: string, rel: string, directory: boolean) {
-    if (!rel) return
-    const owner = db?.projects.find((item) => item.id === projectId)
+    if (!rel || modalRef.current) return
+    const context = terminalContext?.id === projectId
+    const owner = context ? project : db?.projects.find((item) => item.id === projectId)
     const projectHost = db?.hosts.find((item) => item.id === owner?.host)
     if (!owner || !projectHost) { toast(t("项目或环境不存在"), true); return }
-    const remote = projectHost.id !== 'local'
+    const remote = context || projectHost.id !== 'local'
     const affected = (path: string) => path === rel || (directory && path.startsWith(`${rel}/`))
     const relevant = Object.values(documentsRef.current).filter((doc) => doc.projectId === projectId && affected(doc.path))
     if (relevant.some((doc) => doc.saving || savingDocuments.current.has(documentKey(projectId, doc.path)))) { toast(t("文件正在保存，请稍候"), true); return }
@@ -1122,16 +1297,7 @@ export function App() {
         await window.awb.treeTrash(projectId, rel, directory)
         const nextDocs = Object.fromEntries(Object.entries(documentsRef.current).filter(([, doc]) => !(doc.projectId === projectId && affected(doc.path))))
         documentsRef.current = nextDocs; setDocuments(nextDocs)
-        setTabs((list) => {
-          const next = list.filter((tab) => !(tab.projectId === projectId && tab.type !== 'term' && affected(tab.path)))
-          const wanted = activeMapRef.current[projectId]
-          if (wanted && !next.some((tab) => tab.id === wanted)) {
-            const fallback = next.find((tab) => tab.projectId === projectId && (tab.type !== 'term' || sessionOf(tab) === selectedSessionsRef.current[projectId]))?.id
-            const activeIds = { ...activeMapRef.current, [projectId]: fallback }
-            activeMapRef.current = activeIds; setActiveMap(activeIds)
-          }
-          return next
-        })
+        setTabs((list) => list.filter((tab) => !(tab.type !== 'term' && fileTarget(tab) === projectId && affected(tab.path))))
         setTreeSelections((current) => current[projectId] && affected(current[projectId].path) ? Object.fromEntries(Object.entries(current).filter(([id]) => id !== projectId)) : current)
         setOpenDirs((current) => Object.fromEntries(Object.entries(current).filter(([key]) => !key.startsWith(`${projectId}:`) || !affected(key.slice(projectId.length + 1)))))
         setModal(null); setGitTick((tick) => tick + 1); toast(remote ? t("远程对象已永久删除") : t("已移入回收站"))
@@ -1147,8 +1313,9 @@ export function App() {
     if (!db) return
     const item = db.projects.find((projectItem) => projectItem.id === id)
     if (!item) return
-    const unsaved = Object.values(documentsRef.current).filter((doc) => doc.projectId === id && isDirty(doc)).length
-    if (Object.values(documentsRef.current).some((doc) => doc.projectId === id && doc.saving)) { toast(t("文件正在保存，请稍候")); return }
+    const targetIds = new Set([id, ...tabs.filter((tab) => tab.projectId === id).map(fileTarget)])
+    const unsaved = Object.values(documentsRef.current).filter((doc) => targetIds.has(doc.projectId) && isDirty(doc)).length
+    if (Object.values(documentsRef.current).some((doc) => targetIds.has(doc.projectId) && doc.saving)) { toast(t("文件正在保存，请稍候")); return }
     const itemHost = db.hosts.find((hostItem) => hostItem.id === item.host) || db.hosts[0]
     const running = tabs.filter((tab) => tab.projectId === id && tab.type === 'term' && tab.state === 'running').length
     setMenuId(null)
@@ -1175,7 +1342,7 @@ export function App() {
         for (const tab of terms) { dropTerm(tab.id); forgetTermHistory(tab.id) }
         const projects = db.projects.filter((projectItem) => projectItem.id !== id)
         setTabs((list) => list.filter((tab) => tab.projectId !== id))
-        setDocuments((map) => Object.fromEntries(Object.entries(map).filter(([, doc]) => doc.projectId !== id)))
+        setDocuments((map) => Object.fromEntries(Object.entries(map).filter(([, doc]) => !targetIds.has(doc.projectId))))
         setDb({ ...db, projects })
         if (projectId === id) setProjectId(projects[0]?.id ?? null)
         setModal(null)
@@ -1216,18 +1383,7 @@ export function App() {
     else if (key === 's' && active && active.type !== 'term') void saveFile(active)
   }
 
-  // Reserve Ctrl+W ahead of the page's own shortcuts and any native close
-  // accelerator: the capture listener owns the key, held repeats included,
-  // and hands it to the current tab's confirmation instead of the window.
-  useEffect(() => {
-    const onCloseKey = (event: KeyboardEvent) => {
-      if (event.key.toLowerCase() !== 'w' || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return
-      event.preventDefault()
-      if (!event.repeat) onAppKey('w')
-    }
-    window.addEventListener('keydown', onCloseKey, true)
-    return () => window.removeEventListener('keydown', onCloseKey, true)
-  })
+  useEffect(() => window.awb.onCloseTab(() => onAppKey('w')))
 
   useEffect(() => {
     const onSearchKey = (event: KeyboardEvent) => {
@@ -1266,7 +1422,7 @@ export function App() {
       if (field || inTerm || modalRef.current) return
       if (!event.ctrlKey || event.altKey || event.metaKey) return
       const key = event.key.toLowerCase()
-      if (key === 'n' || key === 't' || key === ',' || key === 'b' || (key === 's' && active && active.type !== 'term')) {
+      if (key === 'n' || key === 't' || key === ',' || key === 'b' || key === 'w' || (key === 's' && active && active.type !== 'term')) {
         event.preventDefault()
         onAppKey(key)
       }
@@ -1319,23 +1475,17 @@ export function App() {
   const withRight = route === 'work' && !!project && right
   const editing = modal?.type === 'exec' ? db?.custom.find((item) => item.id === modal.id) || null : null
   const editingHost = modal?.type === 'host' && modal.id ? db?.hosts.find((item) => item.id === modal.id) || null : null
-  const savePreferences = (settings: Settings, options?: { inlineError: boolean }) => {
-    if (!db) return Promise.resolve(false)
-    const latest = settingsLatest.current ?? db.settings
-    const next = settingsWithChange(db.settings, settings, latest)
-    settingsLatest.current = next
-    // An earlier save can be answered after a later one was sent: its
-    // answer has neither the later change nor any made since, so it
-    // must not be laid over what was sent after it.
-    const superseded = () => settingsLatest.current !== next
-    return window.awb.saveSettings(next).then((saved) => {
-      if (superseded()) return true
-      settingsLatest.current = saved.settings; setLanguage(saved.settings.language); setDb(saved); return true
+  const temporaryHost = modal?.type === 'temporary-term' ? db?.hosts.find((item) => item.id === modal.hostId) : undefined
+  const savePreferences = (settings: Settings, options?: { inlineError: boolean }) =>
+    window.awb.saveSettings(settings).then((saved) => {
+      setLanguage(saved.settings.language)
+      setDb(saved)
+      return true
     }).catch((error) => {
-      if (!superseded()) settingsLatest.current = latest
-      if (!options?.inlineError) toast(String(error), true); return false
+      if (!options?.inlineError) toast(String(error), true)
+      return false
     })
-  }
+
   const removeHost = (id: string) => {
     if (!db) return
     const machine = db.hosts.find((host) => host.id === id)
@@ -1368,12 +1518,11 @@ export function App() {
     <>
       <div id="app" className={withRight ? 'with-right' : ''} data-panel-side={db?.settings.panelSide || 'right'} style={{ '--right-width': `${rightWidth}px`, '--sidebar-width': `${sidebarWidth}px` } as CSSProperties}>
         <header className={route === 'settings' ? 'title settings-title' : 'title'}>
-          <div className="brand" data-tauri-drag-region>
+          <div className="brand">
             <img className="logo" src={appIcon} width="18" height="18" alt="" aria-hidden="true" />
             Pello
           </div>
-          {route === 'settings' ? <span className="crumb" data-tauri-drag-region>{t("设置")}</span> : null}
-          <span className="grow" data-tauri-drag-region />
+          <span className="grow" />
           <div className="wc">
             {route === 'settings' && db ? <>
               <button className="settings-theme" aria-label={t("切换深浅主题")} onClick={() => void savePreferences({ ...db.settings, theme: workbenchTheme(theme).mode === 'light' ? 'dark' : 'light' })}>
@@ -1430,20 +1579,20 @@ export function App() {
                   onBaseline={(id, text) => {
                     const tab = tabs.find((item) => item.id === id)
                     if (tab?.type !== 'diff') return
-                    const key = documentKey(tab.projectId, tab.path), diff = diffs[key]
+                    const key = documentKey(fileTarget(tab), tab.path), diff = diffs[key]
                     if (!diff) return
-                    setDiffBaselines((map) => ({ ...map, [key]: recordChange(map[key] || { projectId: tab.projectId, path: tab.path, text: diff.before, draft: editableText(diff.before), binary: false, missing: false, version: null }, text) }))
+                    setDiffBaselines((map) => ({ ...map, [key]: recordChange(map[key] || { projectId: fileTarget(tab), path: tab.path, text: diff.before, draft: editableText(diff.before), binary: false, missing: false, version: null }, text) }))
                   }}
                   onBaselineHistory={(id, redo) => {
                     const tab = tabs.find((item) => item.id === id)
                     if (tab?.type !== 'diff') return
-                    const key = documentKey(tab.projectId, tab.path)
+                    const key = documentKey(fileTarget(tab), tab.path)
                     setDiffBaselines((map) => map[key] ? { ...map, [key]: undoDocument(map[key], redo) } : map)
                   }}
                   documents={documents}
                   onSelect={selectTab}
                   onRenameTerm={renameTerm}
-                  onNavigateFile={openFile}
+                  onNavigateFile={(path, anchor, targetId) => openFile(path, anchor, undefined, targetId)}
                   onSplitTab={async (id) => {
                     const tab = tabs.find((tab) => tab.id === id)
                     if (!tab) throw new Error(t("标签已关闭"))
@@ -1451,7 +1600,7 @@ export function App() {
                       const nextId = uid(tab.type === 'file' ? 'f' : 'd')
                       if (tab.type === 'diff') setDiffModes((current) => ({ ...current, [nextId]: current[tab.id] || defaultDiffMode }))
                       setTabs((list) => [...list, { ...tab, id: nextId, anchor: undefined, location: undefined }])
-                      setActiveMap((map) => ({ ...map, [tab.projectId]: nextId }))
+                      setActiveMap((map) => ({ ...map, [tabWorkspace(tab)]: nextId }))
                       return nextId
                     }
                     const term = tab
@@ -1465,24 +1614,21 @@ export function App() {
                   onNewTerm={() => (project ? setModal({ type: 'term' }) : setModal({ type: 'project' }))}
                   onQuick={() => {
                     if (!project || !db || !host) return
-                    void openTerm(project, project.agent, shellFor(host, db.settings.defShell))
+                    const custom = db.custom.find((item) => item.id === project.agent)
+                    void openTerm(project, project.agent, shellFor(host, custom ? executorForHost(custom, project.host).shell : db.settings.defShell))
                   }}
                   onInterrupt={(id) => {
                     void window.awb.ptyInterrupt(id).then((action) => {
                       if (action === 'hint') writeTerm(id, paint(theme, 'amber', t("再次按 Ctrl+C 退出")))
                     })
                   }}
-                  onReconnect={(id) => {
-                    const term = tabs.find((tab): tab is TermTab => tab.id === id && tab.type === 'term')
-                    const target = db?.projects.find((item) => item.id === term?.projectId)
-                    if (term && target) void openTerm(target, term.kind, term.shell, true, term.id, term.name, sessionOf(term), true, term.agentSessionId)
-                  }}
+                  onReconnect={reconnectTerminal}
                   onToggleRight={() => setRight((value) => !value)}
                   onDmode={(id, mode) => {
                     setDiffModes((current) => ({ ...Object.fromEntries(tabs.filter((tab) => tab.type === 'diff').map((tab) => [tab.id, current[tab.id] || defaultDiffMode])), [id]: mode }))
                     setDefaultDiffMode(mode)
                   }}
-                  onDiscard={askDiscard}
+                  onDiscard={askRevert}
                   onAppKey={onAppKey}
                   onEditFile={editFile}
                   onSaveFile={(id) => { const tab = tabs.find((item) => item.id === id && item.type !== 'term'); if (tab && tab.type !== 'term') void saveFile(tab) }}
@@ -1490,21 +1636,21 @@ export function App() {
                   onHistoryFile={historyFile}
                   onComposeFile={composeFile}
                   onPreviewHtml={(id) => void previewHtml(id)}
-                  untracked={git?.untracked || {}}
                 />
                 {withRight && project && host ? (
                   <RightPanel
-                    project={project}
+                    project={panelProject!}
+                    context={terminalContext}
                     host={host}
                     mode={rmode}
                     files={git?.files || []}
                     loaded={!!git}
                     isRepo={!!git?.isRepo}
-                    branch={git?.branch || project.branch}
+                    branch={git?.branch || panelProject!.branch}
                     repositories={git?.repositories}
                     errors={git?.errors}
-                    tree={treeProjectId === project.id ? tree : []}
-                    treeLoaded={treeProjectId === project.id}
+                    tree={treeProjectId === panelProject?.id ? tree : []}
+                    treeLoaded={treeProjectId === panelProject?.id}
                     treeChildren={treeChildren}
                     openDirs={openDirs}
                     queries={treeQueries}
@@ -1520,22 +1666,39 @@ export function App() {
                     width={rightWidth}
                     placement={db?.settings.panelSide}
                     onResize={resizeRight}
-                    activePath={active && active.type !== 'term' ? active.path : undefined}
+                    activePath={active && active.type !== 'term' && fileTarget(active) === panelProject?.id ? active.path : undefined}
+                    activeSnippetId={active?.type === 'file' && active.targetId === SNIPPET_DOCUMENT_TARGET ? active.path : undefined}
                     onMode={setRmode}
+                    terminalLibrary={db?.terminalLibrary ?? []}
+                    onSnippetsChange={updateSnippets}
+                    onOpenSnippet={openSnippet}
+                    onPasteSnippet={(text) => {
+                      const tab = active?.type === 'term' ? active : sessionTabs.find((entry) => entry.type === 'term' && entry.id === lastTerminal.current[scope] && visibleTerminal(entry.id))
+                        ?? sessionTabs.find((entry) => entry.type === 'term' && visibleTerminal(entry.id))
+                      const terminal = tab?.type === 'term' && !tab.disconnected && !closingTerms.current.has(tab.id) && (tab.inputReady || tab.state === 'idle' || tab.state === 'running') ? visibleTerminal(tab.id) : undefined
+                      if (!terminal || !tab) { toast(t("请先打开要粘贴的终端"), true); return }
+                      if (/[\r\n\t]/.test(text) && !terminal.modes.bracketedPasteMode) { toast(t("当前终端不支持安全粘贴多行文本或制表符"), true); return }
+                      selectTab(tab.id)
+                      terminal.focus()
+                      terminal.paste(text)
+                    }}
                     onToggleDir={(dir) => void toggleDirectory(dir)}
                     onOpenDiff={openDiff}
+                    onRevertChanges={askRevertChanges}
+                    onIgnoreChange={askIgnoreChange}
                     onOpenFile={openFile}
+                    onReloadFile={reloadPath}
                     onRevealFile={revealFile}
                     onTreeRulesChanged={() => setGitTick((tick) => tick + 1)}
-                    referenceTerms={tabs.filter((tab): tab is TermTab => tab.type === 'term' && tab.projectId === project.id && tab.state !== 'exited' && tab.state !== 'failed').sort((a, b) => Number(b.id === lastTerminal.current[project.id]) - Number(a.id === lastTerminal.current[project.id]))}
+                    referenceTerms={tabs.filter((tab): tab is TermTab => tab.type === 'term' && tab.projectId === project.id && tab.state !== 'exited' && tab.state !== 'failed').sort((a, b) => Number(b.id === lastTerminal.current[scope]) - Number(a.id === lastTerminal.current[scope]))}
                     onReference={(id, text) => { const term = tabs.find((tab): tab is TermTab => tab.id === id && tab.type === 'term' && tab.projectId === project.id && tab.state !== 'exited' && tab.state !== 'failed'); if (!term) { toast(t("目标终端已关闭"), true); return }; window.awb.ptyWrite(id, text); selectTab(id) }}
                     onTrash={askTrash}
                     onRename={renameTree}
                     onMove={moveTree}
-                    transfers={Object.values(transferStates).filter((item) => item.projectId === project.id)}
+                    transfers={Object.values(transferStates).filter((item) => item.projectId === panelProject?.id)}
                     onDismissTransfer={dismissTransfer}
                     onCollapse={() => setRight(false)}
-                    onRescan={async () => { const id = project.id; try { const panel = await window.awb.gitStatus(id, true); if (projectIdRef.current === id) setGit(panel) } catch { toast(t("无法重新扫描仓库，请检查连接和目录权限"), true) } }}
+                    onRescan={async () => { const id = panelProject!.id; try { const panel = await window.awb.gitStatus(id, true); if (panelTarget.current === id) setGit(panel) } catch { if (panelTarget.current === id) toast(t("无法重新扫描仓库，请检查连接和目录权限"), true) } }}
                   />
                 ) : null}
               </div>
@@ -1570,8 +1733,9 @@ export function App() {
       </div>
       <div id="modal">
         {modal?.type === 'confirm' ? <ConfirmDialog title={modal.title} body={modal.body} ok={modal.ok} onOk={modal.run} onSave={modal.save} className={modal.className} onClose={() => setModal(null)} /> : null}
-        {modal?.type === 'temporary' ? <TemporarySessionDialog onCreate={async (root) => { const directory = await window.awb.configureTemporaryDirectory(root); setModal({ type: 'temporary-term', root: directory }) }} onClose={() => setModal(null)} /> : null}
-        {modal?.type === 'temporary-term' && db ? <NewTermDialog newSession host={db.hosts.find((item) => item.id === 'local')!} cwd={modal.root} initialKind={db.settings.defAgent} initialShell={db.settings.defShell} agents={agents} onClose={() => setModal(null)} onManage={() => { setModal(null); openSettings('agents') }} onOpen={createTemporary} /> : null}
+        {modal?.type === 'git-result' ? <Frame title={modal.title} small onClose={() => setModal(null)} footer={<><span className="grow" /><button className="btn ghost" data-autofocus onClick={() => setModal(null)}>{t("关闭")}</button></>}>{modal.body}</Frame> : null}
+        {modal?.type === 'temporary' && db ? <TemporarySessionDialog hosts={db.hosts} onCreate={async (root, hostId) => { const directory = await window.awb.configureTemporaryDirectory(root, hostId); setModal({ type: 'temporary-term', root: directory, hostId }) }} onClose={() => setModal(null)} /> : null}
+        {modal?.type === 'temporary-term' && db && temporaryHost ? <NewTermDialog newSession host={temporaryHost} cwd={modal.root} initialKind={db.settings.defAgent} initialShell={shellFor(temporaryHost, db.settings.defShell)} agents={modal.hostId === 'local' ? agents : agents.map((agent) => ({ ...agent, installed: true }))} onClose={() => setModal(null)} onManage={() => { setModal(null); openSettings('agents') }} onOpen={createTemporary} /> : null}
         {modal?.type === 'project' && db ? (
           <NewProjectDialog
             hosts={db.hosts}

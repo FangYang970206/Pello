@@ -2,6 +2,9 @@ import type {
   Database,
   DirListing,
   Executor,
+  ExecutorTemplate,
+  ResourceScope,
+  TemplateBinding,
   FileDiff,
   FileContent,
   GitFile,
@@ -10,9 +13,6 @@ import type {
   HostTest,
   PathCheck,
   ResourceTarget,
-  ResourceScope,
-  ExecutorTemplate,
-  TemplateBinding,
   ResourcePage,
   ResourceResult,
   ResourceItem,
@@ -27,19 +27,27 @@ import type {
   TestExecRequest,
   TreeNode,
   TransferSnapshot,
+  TerminalLibraryEntry,
+  TerminalLibraryChange,
+  TerminalLibraryMenuAction,
+  TerminalContext,
   ReplacementEvent,
   WorkSession
 } from './types'
 
 export type PaneLayoutOptions = { horizontal: boolean; vertical: boolean; merge: boolean }
+export type MenuPoint = { x: number; y: number }
 
 export interface WorkbenchApi {
+  openHomepage(): Promise<void>
   appUpdateState(): Promise<import('./types').AppUpdateState>
   checkAppUpdate(): Promise<import('./types').AppUpdateState>
   downloadAppUpdate(): Promise<import('./types').AppUpdateState>
   installAppUpdate(): Promise<boolean>
   onAppUpdate(cb: (state: import('./types').AppUpdateState) => void): () => void
   getState(): Promise<{ db: Database; installed: Record<string, boolean> }>
+  updateTerminalLibrary(change: TerminalLibraryChange): Promise<TerminalLibraryEntry[]>
+  terminalLibraryMenu(kind: 'root' | TerminalLibraryEntry['kind'], x: number, y: number): Promise<TerminalLibraryMenuAction | null>
   localShells(): Promise<LocalShell[]>
   saveSettings(settings: Settings): Promise<Database>
   saveProjects(projects: Project[]): Promise<Database>
@@ -55,31 +63,31 @@ export interface WorkbenchApi {
   openSkillFolder(agent: ResourceScope | string, item: ResourceItem): Promise<void>
   deleteSkill(agent: ResourceScope | string, item: ResourceItem): Promise<void>
   addMcp(name: string, config: Record<string, unknown>, agents: (ResourceScope | string)[]): Promise<ResourceResult[]>
-  openSkillRecommendation(id: string): Promise<void>
   scanResources(kind: 'mcp' | 'skills', source: string, hostId?: string): Promise<import('./types').ResourceSourceItem[]>
   importMcpConfig(source: string, agents: (ResourceScope | string)[], ids: string[], hostId?: string): Promise<ResourceResult[]>
   importSkills(source: string, agents: (ResourceScope | string)[], names?: string[]): Promise<ResourceResult[]>
+  openSkillRecommendation(id: string): Promise<void>
   pickResource(kind: 'folder' | 'zip' | 'config' | 'file'): Promise<string | null>
+  browseResources(hostId: string, input: string, files: boolean): Promise<DirListing>
   saveSessions(projectId: string, terms: SavedTerm[], activeId?: string | null, groups?: WorkSession[], selected?: string): Promise<Database>
   saveBranch(projectId: string, branch: string): Promise<Database>
   setUnsavedChanges(dirty: boolean): void
   pickDirectory(): Promise<string | null>
-  picker(request: { op: string; id?: string; hostId?: string; initial?: string; path?: string; query?: string; stage?: boolean; generation?: number }): Promise<import('./types').DirectoryPickerView | string | null>
-  temporaryDirectory(): Promise<string | null>
-  configureTemporaryDirectory(root: string): Promise<string>
-  createTemporarySession(root?: string): Promise<{ database: Database; projectId: string }>
+  temporaryDirectory(hostId?: string): Promise<string | null>
+  configureTemporaryDirectory(root: string, hostId?: string): Promise<string>
+  createTemporarySession(root?: string, hostId?: string): Promise<{ database: Database; projectId: string }>
   checkPath(hostId: string, input: string): Promise<PathCheck>
   listDir(hostId: string, input: string): Promise<DirListing>
-  browseResources(hostId: string, input: string, files: boolean): Promise<DirListing>
   gitStatus(projectId: string, rescan?: boolean): Promise<GitPanel & { untracked: Record<string, boolean> }>
   gitDiff(projectId: string, rel: string, untracked: boolean): Promise<FileDiff>
   gitDiscard(projectId: string, rel: string, untracked: boolean): Promise<boolean>
+  gitIgnore(projectId: string, path: string, directory: boolean, repository: string): Promise<void>
   gitTree(projectId: string, rel?: string): Promise<TreeNode[]>
   treeIgnoreGet(projectId: string): Promise<string[]>
   treeIgnoreSet(projectId: string, rules: string[]): Promise<void>
   treeCreate(projectId: string, parent: string, name: string, directory: boolean): Promise<string>
   treeRename(projectId: string, rel: string, name: string, directory: boolean): Promise<string>
-  treeMove(projectId: string, rel: string, parent: string, directory: boolean): Promise<string>
+  treeMove(projectId: string, rel: string, parent: string, directory: boolean): Promise<string | null>
   treeTrash(projectId: string, rel: string, directory: boolean): Promise<void>
   transferPick(projectId: string, parent: string, kind: 'files' | 'directory'): Promise<string | null>
   droppedFilePath(file: File): string
@@ -99,22 +107,22 @@ export interface WorkbenchApi {
   contentSearchStart(projectId: string, id: string, query: string, sensitive: boolean, regex?: boolean, whole?: boolean): Promise<void>
   contentSearchNext(id: string): Promise<import('./types').ContentSearchBatch>
   contentSearchCancel(id: string): Promise<void>
-  gitRead(projectId: string, rel: string): Promise<FileContent>
   gitRefresh(projectId: string, rel: string, stamp?: string): Promise<FileContent | null>
+  gitRead(projectId: string, rel: string): Promise<FileContent>
   gitWrite(projectId: string, rel: string, text: string, version: string | null): Promise<FileContent>
-  previewUrl(projectId: string, rel: string, draft?: string): Promise<string>
+  previewUrl(projectId: string, rel: string, draft?: string, assetToken?: string): Promise<string>
   renderMermaid(source: string): Promise<string>
   cancelDiagrams(): Promise<void>
   openHtmlPreview(projectId: string, rel: string): Promise<string>
-  treeMenu(projectId: string, rel: string, directory: boolean): Promise<string | null>
+  treeMenu(projectId: string, rel: string, directory: boolean, point?: MenuPoint): Promise<string | null>
+  sidebarMenu(projectId: string, kind: 'project' | 'session' | 'terminal', x: number, y: number): Promise<string | null>
   treeAction(projectId: string, rel: string, directory: boolean, action: string): Promise<void>
   treeReference(projectId: string, rel: string, kind: string, shell: ShellKind): Promise<string>
-  documentMenu(options: { markdown: boolean; visual: boolean; undo: boolean; redo: boolean; editable: boolean; layout?: PaneLayoutOptions }): Promise<string | null>
-  previewMenu?: () => Promise<string | null>
+  documentMenu(options: { markdown: boolean; visual: boolean; undo: boolean; redo: boolean; editable: boolean; json?: boolean; layout?: PaneLayoutOptions }, point?: MenuPoint): Promise<string | null>
   documentLink(projectId: string, source: string, href: string): Promise<{ path: string; anchor?: string } | null>
-  paneMenu(options: PaneLayoutOptions & { terminal: boolean; reconnect?: boolean }): Promise<string | null>
-  onPreviewSource(cb: (url: string) => void): () => void
-  ptyCreate(req: PtyCreateRequest): Promise<{ id: string; state: string; exitCode: number | null; startedAt: number | null; inputReady: boolean; shell: ShellKind; kind: string; agentKind?: string | null; agentSessionId?: string | null; replay?: string }>
+  paneMenu(options: PaneLayoutOptions & { terminal: boolean; reconnect?: boolean }, point?: MenuPoint): Promise<string | null>
+  onPreviewCommand(cb: (url: string, command: 'source' | 'reload') => void): () => void
+  ptyCreate(req: PtyCreateRequest): Promise<{ id: string; state: string; exitCode: number | null; startedAt: number | null; inputReady: boolean; disconnected: boolean; context: TerminalContext | null; shell: ShellKind; kind: string; agentKind?: string | null; agentSessionId?: string | null }>
   ptyWrite(id: string, data: string, binary?: boolean): void
   ptyShiftEnter(id: string): void
   ptyResize(id: string, cols: number, rows: number): void
@@ -132,10 +140,10 @@ export interface WorkbenchApi {
   winMin(): Promise<void>
   winMax(): Promise<void>
   winClose(): Promise<void>
+  onCloseTab(cb: () => void): () => void
   winResize(width: number, height: number): Promise<void>
   shot(name: string): Promise<boolean>
-  meta(): Promise<{ version: string; author: string; homepage: string; capture: boolean; platform: string; shots: boolean }>
-  openHomepage(): Promise<void>
+  meta(): Promise<{ capture: boolean; platform: string; shots: boolean; version: string; author: string; homepage: string }>
 }
 
 export type { GitFile }

@@ -1,3 +1,4 @@
+import { MenuSurface } from './MenuSurface'
 import { t } from '../shared/i18n'
 import { useState, type ReactNode } from 'react'
 import { useAnchoredMenu } from './useAnchoredMenu'
@@ -53,19 +54,19 @@ export function SettingsView({
   settings,
   custom,
   hosts,
-  projects,
-  installed,
   templates,
   templateBindings,
+  onDatabase,
+  projects,
+  installed,
   onSection,
   onBack,
   onSettings,
-  onDatabase,
   onEditExec,
   onNewExec,
   onEditHost,
-  onNewHost,
   onRemoveHost,
+  onNewHost,
   onInstall,
   onLocalHost
 }: {
@@ -73,29 +74,24 @@ export function SettingsView({
   settings: Settings
   custom: Executor[]
   hosts: Host[]
-  projects: Project[]
-  installed: Record<string, boolean>
   templates: Database['templates']
   templateBindings: Database['templateBindings']
+  onDatabase: (next: Database) => void
+  projects: Project[]
+  installed: Record<string, boolean>
   onSection: (id: SettingsSection) => void
   onBack: () => void
   onSettings: (next: Settings, options?: { inlineError: boolean }) => Promise<boolean>
-  onDatabase: (next: Database) => void
   onEditExec: (id: string, hostId: string) => void
   onNewExec: (hostId: string) => void
   onEditHost: (id: string) => void
-  onNewHost: () => void
   onRemoveHost: (id: string) => void
+  onNewHost: () => void
   onInstall: (name: string, cmd: string) => void
   onLocalHost: () => void
 }) {
   const title = SECTIONS.find((item) => item.id === section)?.label || ''
   const resourcePage = ['agents', 'hosts', 'mcp', 'skills'].includes(section)
-  const [selectedHost, setSelectedHost] = useState('local')
-  const [templateId, setTemplateId] = useState<string>()
-  const [bindingFocus, setBindingFocus] = useState<string>()
-  const hostId = hosts.some((host) => host.id === selectedHost) ? selectedHost : 'local'
-  const resourceState = { hosts, custom, templates, templateBindings }
   const { shells, loading: shellsLoading, error: shellsError, refresh: refreshShells } = useLocalShells()
   const shellValue: ShellKind = settings.defShell
   const agentChoices = [
@@ -106,6 +102,11 @@ export function SettingsView({
   const agentValue = preferredAgent(settings.defAgent, agentChoices)
   const agentLabel = agentChoices.find((item) => item.id === agentValue)?.name || t("仅 Shell")
   const [agentOpen, setAgentOpen] = useState(false)
+  const [selectedHost, setSelectedHost] = useState('local')
+  const [templateId, setTemplateId] = useState<string>()
+  const [bindingFocus, setBindingFocus] = useState<string>()
+  const hostId = hosts.some((host) => host.id === selectedHost) ? selectedHost : 'local'
+  const resourceState = { hosts, custom, templates, templateBindings }
   const agentMenu = useAnchoredMenu(agentOpen, () => setAgentOpen(false))
   let body: ReactNode = null
   if (section === 'general') {
@@ -169,7 +170,7 @@ export function SettingsView({
                     {agentLabel}
                   </button>
                   {agentOpen ? (
-                    <div ref={agentMenu} className="selmenu" role="listbox" aria-label={t("默认 Agent")} popover="manual">
+                    <MenuSurface ref={agentMenu} className="selmenu" role="listbox" label={t("默认 Agent")}>
                       {agentChoices.map((item) => {
                         const off = !item.installed
                         return (
@@ -193,7 +194,7 @@ export function SettingsView({
                           </button>
                         )
                       })}
-                    </div>
+                    </MenuSurface>
                   ) : null}
                 </div>
               }
@@ -286,7 +287,6 @@ export function SettingsView({
   }
   if (section === 'mcp' || section === 'skills') body = <ResourceSettings key={section} kind={section} state={resourceState} hostId={hostId}
     onHost={setSelectedHost} onManageTemplate={(agent, id) => { setTemplateId(id); setBindingFocus(id ? undefined : agent); onSection('agents') }} />
-  if (section === 'about') body = <AboutView />
   if (section === 'keys') {
     const rows: [string, string][] = [
       [t("新建项目"), 'Ctrl N'],
@@ -352,6 +352,7 @@ export function SettingsView({
       </>
     )
   }
+  if (section === 'about') body = <AboutView />
   return (
     <section className="settings">
       <nav className="snav" aria-label={t("设置分区")}>

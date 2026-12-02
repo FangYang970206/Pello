@@ -59,6 +59,8 @@ export interface Host {
   /** Supplied only while editing; removed before saving workbench.json. */
   password?: string
   hasPassword?: boolean
+  /** Main-process-only route through a terminal's already authenticated SSH master. */
+  terminalRoute?: TerminalRoute[]
   color?: string
 }
 
@@ -105,6 +107,19 @@ export type TransferItem = { source: string; destination: string; status: 'done'
 export type ReplacementEvent = { id: string; projectId: string; path: string; directory?: boolean; caseInsensitive?: boolean; targets?: { projectId: string; path: string }[]; phase: 'prepare' | 'finish'; success?: boolean }
 export type TransferSnapshot = { id: string; projectId: string; state: 'running' | 'conflicts' | 'cancelled' | 'completed'; current: string; destination: string; bytes: number; total: number; items: TransferItem[]; direction?: 'download' | 'upload'; retryable?: boolean; pendingConflicts?: number; overallBytes?: number; overallTotal?: number; phase?: 'preparing' | 'transferring' | 'publishing'; warnings?: string[] }
 
+export type TerminalLibraryEntry = { id: string; parentId: string | null; name: string } & (
+  { kind: 'category' } | { kind: 'text'; text: string }
+)
+
+export type TerminalLibraryChange =
+  | { action: 'create'; entry: TerminalLibraryEntry }
+  | { action: 'rename'; id: string; name: string }
+  | { action: 'edit'; id: string; text: string; expectedText?: string }
+  | { action: 'move'; id: string; parentId: string | null }
+  | { action: 'delete'; id: string }
+
+export type TerminalLibraryMenuAction = 'add-category' | 'add-text' | 'rename' | 'edit' | 'delete'
+
 export interface Database {
   settings: Settings
   custom: Executor[]
@@ -112,6 +127,7 @@ export interface Database {
   templateBindings: TemplateBinding[]
   hosts: Host[]
   projects: Project[]
+  terminalLibrary: TerminalLibraryEntry[]
   treeIgnores?: Record<string, string[]>
   sessions: Record<string, SavedTerm[]>
   activeTab: Record<string, string>
@@ -194,14 +210,17 @@ export interface TreeNode {
   children?: TreeNode[]
 }
 
+export const MAX_DOCUMENT_BYTES = 10_000_000
+
 export interface FileContent {
   text: string
   binary: boolean
   missing: boolean
   version: string | null
   tooBig?: boolean
-  /** What the file was when it was read; a refresh asked with it is told whether it still is. */
   fileStamp?: string
+  /** Short-lived token for the validated media version opened by this document. */
+  assetToken?: string
 }
 
 export interface PathCheck {
@@ -218,26 +237,6 @@ export interface DirListing {
   error?: string
 }
 
-export interface DirectoryPickerView {
-  id: string
-  hostId: string
-  loading: boolean
-  error: string | null
-  path: string
-  parent: string | null
-  address: string
-  query: string
-  selected: string
-  dirs: { name: string; path: string }[]
-  crumbs: string[]
-  canBack: boolean
-  canForward: boolean
-  canConfirm: boolean
-  closed: boolean
-  formPath: string
-  generation: number
-}
-
 export interface HostTest {
   ok: boolean
   os?: string
@@ -246,6 +245,8 @@ export interface HostTest {
 }
 
 export interface PtyStateEvent {
+  context?: TerminalContext | null
+  disconnected?: boolean
   type: 'state'
   id: string
   state: ProcState
@@ -257,6 +258,8 @@ export interface PtyStateEvent {
   announce: boolean
   reason?: 'exit' | 'kill' | 'ctrlc'
 }
+export type TerminalRoute = { socket: string; destination: string }
+export type TerminalContext = { id: string; cwd: string; user: string; hostname: string }
 
 export interface PtyDataEvent {
   type: 'data'
@@ -275,15 +278,13 @@ export interface PtyCreateRequest {
 }
 
 export interface TestExecRequest {
+  executorId?: string
   cmd: string
   args: string
   shell: ShellKind
   env: EnvVar[]
   cwd?: string
-  /** The machine the command is tested on; this one when left out. */
   hostId?: string
-  /** The executor being tested; its template's environment on that machine is used. */
-  executorId?: string
 }
 
 export interface TestExecResult {

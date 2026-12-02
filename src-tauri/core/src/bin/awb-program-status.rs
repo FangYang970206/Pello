@@ -32,7 +32,23 @@ fn name_key(virtual_key: u16, modifiers: u32, character: u32) {
     let _ = out.flush();
 }
 
+#[cfg(unix)]
+struct RawTerminal(Option<libc::termios>);
+#[cfg(unix)]
+impl RawTerminal {
+    fn open()->Self {
+        let mut before:libc::termios=unsafe{std::mem::zeroed()};
+        if unsafe{libc::tcgetattr(libc::STDIN_FILENO,&mut before)}!=0{return Self(None)}
+        let mut raw=before;unsafe{libc::cfmakeraw(&mut raw);libc::tcsetattr(libc::STDIN_FILENO,libc::TCSANOW,&raw);}
+        Self(Some(before))
+    }
+}
+#[cfg(unix)]
+impl Drop for RawTerminal {fn drop(&mut self){if let Some(before)=self.0 {unsafe{libc::tcsetattr(libc::STDIN_FILENO,libc::TCSANOW,&before);}}}}
+
 fn main() {
+    #[cfg(unix)]
+    let _terminal_mode=RawTerminal::open();
     let args: Vec<String> = std::env::args().skip(1).collect();
     let app = args.first().cloned().unwrap_or_else(|| "fixture".into());
     let session = args.get(1).cloned().unwrap_or_default();

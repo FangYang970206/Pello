@@ -5,6 +5,7 @@
 //! `awb-console-reply <pid> <expected creation time>` sends the reply.
 //! `awb-console-reply created <pid>` prints when the process started.
 
+#[cfg(windows)]
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("created") {
@@ -27,3 +28,6 @@ fn main() {
     }
     if pello_core::sys::process_created(pid) != Some(created) { std::process::exit(3) }
 }
+
+#[cfg(not(windows))]
+fn main() { eprintln!("Console key replies require Windows"); std::process::exit(2); }

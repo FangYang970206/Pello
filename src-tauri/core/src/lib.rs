@@ -58,3 +58,15 @@ pub fn uid(prefix: &str) -> String {
     body.push(alphabet[extra as usize] as char);
     format!("{prefix}{body}")
 }
+
+pub mod terminal_library;
+
+pub mod git_actions;
+
+pub mod terminal_context;
+
+pub mod asset_snapshots;
+
+pub mod redactor;
+
+pub mod codex_session;

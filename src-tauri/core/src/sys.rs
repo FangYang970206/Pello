@@ -17,7 +17,7 @@ use windows as imp;
 pub use imp::{home, open_read_nofollow, private_file, rename_noreplace, trash};
 
 #[cfg(windows)]
-pub use imp::console_key_text;
+pub use imp::{console_key_text,protect_secret,unprotect_secret};
 
 /// A program the workbench runs for its own reasons, in the background: Git
 /// asked for a branch, a registry query, an `ssh` that carries a file. The

@@ -175,10 +175,13 @@ try {
   fs.mkdirSync(path.join(root, 'output/playwright'), { recursive: true })
   await page.screenshot({ path: path.join(root, 'output/playwright/markdown-wysiwyg.png') })
 } finally {
-  await app.evaluate(({ dialog }) => { dialog.showMessageBoxSync = () => 1 }).catch(() => {})
-  const page = app.windows()[0]
-  const closed = app.waitForEvent('close')
-  await page.getByRole('button', { name: '关闭窗口', exact: true }).click()
-  await closed
+  if (app.shell === 'tauri') await app.close()
+  else {
+    await app.evaluate(({ dialog }) => { dialog.showMessageBoxSync = () => 1 })
+    const page = app.windows()[0]
+    const closed = app.waitForEvent('close')
+    await page.getByRole('button', { name: '关闭窗口', exact: true }).click()
+    await closed
+  }
 }
 console.log('Editor checks passed')

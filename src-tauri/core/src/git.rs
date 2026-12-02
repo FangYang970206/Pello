@@ -1,19 +1,23 @@
 //! Local Git status, diff and discard. Parsing follows `src/main/git.ts`.
 
-use crate::files::{self, count_lines, diff_too_big, read_local, TREE_DEFAULT_IGNORE};
+use crate::files::{self, diff_too_big, read_local, TREE_DEFAULT_IGNORE};
 use base64::Engine;
 use crate::i18n::translate;
 use serde_json::{json, Value};
 use std::path::Path;
 use std::process::Command;
+use std::sync::{Mutex,OnceLock};
+use std::time::{Instant,Duration};
+use std::io::Read;
 
-pub fn status(root: &Path, language: &str) -> Result<Value, String> {
+pub fn status(root: &Path, language: &str) -> Result<Value, String> {status_rescan(root,false,language)}
+pub fn status_rescan(root: &Path, rescan: bool, language: &str) -> Result<Value, String> {
     let root = crate::real_path(root).map_err(|error| error.to_string())?;
     let single = single_status(&root)?;
     if single["isRepo"] == true {
         return Ok(single);
     }
-    let (roots, errors) = discover(&root, language);
+    let (roots, errors) = cached_discover(&root, rescan, language);
     let mut files = Vec::new();
     let mut flags = serde_json::Map::new();
     let mut repositories = Vec::new();
@@ -46,14 +50,15 @@ pub fn status(root: &Path, language: &str) -> Result<Value, String> {
 fn single_status(root: &Path) -> Result<Value, String> {
     let status = match git(root, &["status", "--porcelain=v1", "-z", "-uall", "-b", "--", "."]) {
         Ok(status) => status,
-        Err(_) => return Ok(empty_status()),
+        Err(error) if error.contains("not a git repository") => return Ok(empty_status()),
+        Err(error) => return Err(error),
     };
     if status.trim().is_empty() && !is_repo(root) { return Ok(empty_status()) }
     let mut parsed = parse_status(&status);
     let prefix = git(root, &["rev-parse", "--show-prefix"]).unwrap_or_default();
     let prefix = prefix.trim().trim_end_matches('/');
     if !prefix.is_empty() {
-        parsed.retain(|file| file.path.starts_with(prefix));
+        parsed.retain(|file| file.path.starts_with(&format!("{prefix}/")));
         for file in &mut parsed {
             file.path = file.path[prefix.len()..].trim_start_matches('/').to_string();
         }
@@ -65,12 +70,12 @@ fn single_status(root: &Path) -> Result<Value, String> {
     let mut files = Vec::new();
     let mut untracked = serde_json::Map::new();
     for file in parsed {
+        if file.untracked && untracked.get(&file.path) == Some(&json!(false)) { continue }
         untracked.insert(file.path.clone(), json!(file.untracked));
         let (add, del) = if let Some(stat) = nums.get(&file.path) {
             *stat
         } else if file.untracked {
-            let bytes = std::fs::read(root.join(&file.path)).unwrap_or_default();
-            (count_lines(&bytes), 0)
+            (count_file(root,&file.path),0)
         } else {
             (0, 0)
         };
@@ -78,6 +83,26 @@ fn single_status(root: &Path) -> Result<Value, String> {
     }
     let branch = parse_branch(&status);
     Ok(json!({ "isRepo": true, "branch": branch, "files": files, "untracked": untracked }))
+}
+
+fn count_file(root:&Path,relative:&str)->i64 {
+    let run=||->Option<i64>{
+        let path=root.join(relative);
+        if !std::fs::symlink_metadata(&path).ok()?.is_file(){return Some(0)}
+        let real=crate::real_path(&path).ok()?;if !real.starts_with(root){return Some(0)}
+        let mut file=crate::sys::open_read_nofollow(&path).ok()?;
+        let mut lines=0;let mut last=None;let mut buffer=[0u8;64*1024];
+        loop{let size=file.read(&mut buffer).ok()?;if size==0{break}let bytes=&buffer[..size];if bytes.contains(&0){return Some(0)}lines+=bytes.iter().filter(|b|**b==b'\n').count() as i64;last=bytes.last().copied();}
+        Some(lines+i64::from(last.is_some_and(|b|b!=b'\n')))
+    };run().unwrap_or(0)
+}
+fn cached_discover(root:&Path,rescan:bool,language:&str)->(Vec<std::path::PathBuf>,Vec<Value>){
+    type Entry=(Instant,Vec<std::path::PathBuf>,Vec<Value>);
+    static CACHE:OnceLock<Mutex<std::collections::HashMap<(std::path::PathBuf,String),Entry>>>=OnceLock::new();
+    let cache=CACHE.get_or_init(||Mutex::new(std::collections::HashMap::new()));
+    let key=(root.to_path_buf(),language.to_string());
+    if !rescan {if let Some((at,roots,errors))=cache.lock().expect("git discovery").get(&key){if at.elapsed()<Duration::from_secs(30){return (roots.clone(),errors.clone())}}}
+    let result=discover(root,language);let mut held=cache.lock().expect("git discovery");held.retain(|_,(at,_,_)|at.elapsed()<Duration::from_secs(30));held.insert(key,(Instant::now(),result.0.clone(),result.1.clone()));result
 }
 
 fn empty_status() -> Value {
@@ -121,7 +146,7 @@ fn discover(root: &Path, language: &str) -> (Vec<std::path::PathBuf>, Vec<Value>
     (roots, errors)
 }
 
-struct ParsedFile { path: String, status: String, untracked: bool }
+pub(crate) struct ParsedFile { pub path: String, pub status: String, pub untracked: bool, pub previous_path: Option<String>, pub staged_addition: bool }
 
 fn parse_branch(status: &str) -> String {
     let line = status.split(['\n', '\r', '\0']).find(|line| line.starts_with("## "));
@@ -132,7 +157,7 @@ fn parse_branch(status: &str) -> String {
     body.split("...").next().unwrap_or(body).trim().to_string()
 }
 
-fn parse_status(text: &str) -> Vec<ParsedFile> {
+pub(crate) fn parse_status(text: &str) -> Vec<ParsedFile> {
     let mut files = Vec::new();
     let nul = text.contains('\0');
     let entries: Vec<&str> = if nul { text.split('\0').collect() } else { text.split(['\n', '\r']).collect() };
@@ -143,14 +168,15 @@ fn parse_status(text: &str) -> Vec<ParsedFile> {
         if line.is_empty() || line.starts_with("## ") || line.len() < 4 { continue }
         let xy = &line[..2];
         let mut file = line[3..].to_string();
-        if nul && xy.chars().any(|char| char == 'R' || char == 'C') { index += 1 }
+        let previous_path = if nul && xy.chars().any(|char| char == 'R' || char == 'C') { let previous = entries.get(index).map(|s| s.to_string()); index += 1; previous } else { None };
+        let staged_addition = xy.starts_with('A');
         if !nul {
             if let Some(arrow) = file.find(" -> ") { file = file[arrow + 4..].to_string(); }
         }
-        if xy == "??" { files.push(ParsedFile { path: file, status: "A".into(), untracked: true }); }
-        else if xy.contains('D') { files.push(ParsedFile { path: file, status: "D".into(), untracked: false }); }
-        else if xy.contains('A') { files.push(ParsedFile { path: file, status: "A".into(), untracked: false }); }
-        else { files.push(ParsedFile { path: file, status: "M".into(), untracked: false }); }
+        if xy == "??" { files.push(ParsedFile { path: file, status: "A".into(), untracked: true, previous_path, staged_addition }); }
+        else if xy.contains('D') { files.push(ParsedFile { path: file, status: "D".into(), untracked: false, previous_path, staged_addition }); }
+        else if xy.contains('A') { files.push(ParsedFile { path: file, status: "A".into(), untracked: false, previous_path, staged_addition }); }
+        else { files.push(ParsedFile { path: file, status: "M".into(), untracked: false, previous_path, staged_addition }); }
     }
     files
 }
@@ -184,10 +210,10 @@ fn is_repo(root: &Path) -> bool {
     git(root, &["rev-parse", "--is-inside-work-tree"]).map(|text| text.trim() == "true").unwrap_or(false)
 }
 
-fn git(cwd: &Path, args: &[&str]) -> Result<String, String> {
-    let output = Command::new("git").arg("-C").arg(cwd).arg("-c").arg("core.quotepath=false").args(args).output().map_err(|error| error.to_string())?;
+pub(crate) fn git(cwd: &Path, args: &[&str]) -> Result<String, String> {
+    let output = crate::sys::hidden(&mut Command::new("git")).arg("-C").arg(cwd).arg("-c").arg("core.quotepath=false").args(args).output().map_err(|error| error.to_string())?;
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    if output.status.success() || !stdout.is_empty() { return Ok(stdout) }
+    if output.status.success() { return Ok(stdout) }
     Err(String::from_utf8_lossy(&output.stderr).into_owned())
 }
 
@@ -198,7 +224,7 @@ pub fn diff(root: &Path, rel: &str, untracked: bool, language: &str) -> Result<V
     Ok(diff_body(&rel, untracked, &work, before))
 }
 
-fn diff_body(rel: &str, untracked: bool, work: &Value, before: String) -> Value {
+pub(crate) fn diff_body(rel: &str, untracked: bool, work: &Value, before: String) -> Value {
     if work["binary"] == true {
         return json!({ "path": rel, "st": if untracked { "A" } else { "M" }, "before": "", "after": "", "binary": true, "tooBig": false });
     }
@@ -234,6 +260,7 @@ pub(crate) fn git_remote(data: &Path, host: &Value, root: &str, args: &[&str], l
         command.push(' ');
         command.push_str(&if host["platform"] == "windows" { crate::ssh::ps_quote(arg) } else { crate::ssh::bash_quote(arg) });
     }
+    if host["platform"] == "windows" { command.push_str("; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }"); }
     crate::ssh::run(data, host, &command, None, language)
 }
 
@@ -274,8 +301,14 @@ pub fn read_remote_stamped(data: &Path, host: &Value, root: &str, rel: &str, kno
     let limit = files::limit_for(&relative);
     // The first line says what became of the read; the file follows when
     // there is one.
-    let script = if host["platform"] == "windows" { windows_read_stamped_script(root, &relative, limit, language) } else { linux_read_stamped_script(&join_remote(root, &relative), limit) };
-    let text = crate::ssh::run(data, host, &script, None, language)?;
+    let text = if host["platform"] == "windows" {
+        let script = windows_read_stamped_script(root, &relative, limit, language);
+        crate::ssh::run(data, host, &script, None, language)?
+    } else {
+        let command = crate::ssh::remote_command("linux", &["python3".into(), "-c".into(), include_str!("../programs/read-file.py").into()]);
+        let input = json!({"root":root,"relative":relative,"limit":limit,"known":known,"unsafe":translate(language,"不是安全的普通文件",&[] as &[String]),"changed":translate(language,"读取版本期间文件已更改",&[] as &[String])}).to_string();
+        crate::ssh::exec_command(data,host,&command,Some(input.as_bytes()),language)?
+    };
     let (first, body) = text.trim_start().split_once('\n').ok_or_else(|| translate(language, "远程输出过大", &[] as &[String]))?;
     match first.trim_end_matches('\r') {
         "PELLO-MISSING" => Ok(Some(files::missing_file())),
@@ -293,6 +326,7 @@ pub fn read_remote_stamped(data: &Path, host: &Value, root: &str, rel: &str, kno
             let bytes = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, body.trim()).map_err(|error| error.to_string())?;
             let mut file = files::decode_file_limited(&relative, &bytes);
             file["fileStamp"] = json!(stamp);
+            if crate::asset_snapshots::media(&relative) { file["assetToken"] = json!(crate::asset_snapshots::stage(&crate::asset_snapshots::remote(host,root),&relative,bytes)); }
             Ok(Some(file))
         }
         _ => Err(translate(language, "远程输出过大", &[] as &[String])),
@@ -306,12 +340,6 @@ pub fn read_remote_stamped(data: &Path, host: &Value, root: &str, rel: &str, kno
 /// said to be and not read. The path is named once, and no quote is used:
 /// the script travels as one quoted word of the host's shell, and the
 /// host's own command line is not endless.
-fn linux_read_stamped_script(absolute: &str, limit: u64) -> String {
-    let quoted = crate::ssh::bash_quote(absolute);
-    let stamp = "$(stat -c %d:%i:%s:%y:%z $f 2>/dev/null)";
-    format!("f={quoted}; if [ ! -e $f ] || [ -L $f ]; then echo PELLO-MISSING; elif [ ! -f $f ]; then echo PELLO-UNSAFE; elif [ $(stat -c %s $f 2>/dev/null || echo 0) -gt {limit} ]; then echo PELLO-LARGE {stamp}; else echo PELLO-STAMP {stamp}; base64 -w 0 $f 2>/dev/null || base64 $f; fi")
-}
-
 /// The Windows way, behind the guard the plain read uses: the file must be
 /// inside the project and no part of its way there may be a link.
 fn windows_read_stamped_script(root: &str, relative: &str, limit: u64, language: &str) -> String {
@@ -452,27 +480,45 @@ pub fn list_remote(data: &Path, host: &Value, root: &str, rel: &str, ignored: &[
     Ok(Value::Array(nodes))
 }
 
-pub fn status_remote(data: &Path, host: &Value, root: &str, language: &str) -> Result<Value, String> {
-    let quoted = crate::ssh::bash_quote(root);
-    let status = crate::ssh::run(data, host, &format!("git -C {quoted} -c core.quotepath=false status --porcelain=v1 -z -uall -b -- ."), None, language).unwrap_or_default();
-    if status.trim().is_empty() {
-        let inside = crate::ssh::run(data, host, &format!("git -C {quoted} rev-parse --is-inside-work-tree"), None, language).unwrap_or_default();
-        if inside.trim() != "true" { return Ok(empty_status()) }
+pub fn status_remote(data: &Path, host: &Value, root: &str, language: &str) -> Result<Value, String> {status_remote_rescan(data,host,root,false,language)}
+pub fn status_remote_rescan(data:&Path,host:&Value,root:&str,rescan:bool,language:&str)->Result<Value,String>{
+    let single=single_remote_status(data,host,root,language)?;
+    if single["isRepo"]==true{return Ok(single)}
+    let discovery=remote_discover(data,host,root,rescan,language)?;
+    let mut files=Vec::new();let mut repositories=Vec::new();let mut untracked=serde_json::Map::new();let mut errors=discovery["errors"].as_array().cloned().unwrap_or_default();
+    for path in discovery["roots"].as_array().into_iter().flatten().filter_map(Value::as_str){
+        let prefix=path.replace('\\',"/").strip_prefix(&format!("{}/",root.replace('\\',"/").trim_end_matches('/'))).unwrap_or("").to_string();
+        if prefix.is_empty(){continue}
+        let panel=match single_remote_status(data,host,path,language){Ok(panel) if panel["isRepo"]==true=>panel,_=>{errors.push(json!(translate(language,"{{0}}：无法读取 Git 状态",&[prefix.clone()])));continue}};
+        repositories.push(json!({"path":prefix,"branch":panel["branch"],"count":panel["files"].as_array().map(Vec::len).unwrap_or(0)}));
+        for mut file in panel["files"].as_array().cloned().unwrap_or_default(){let old=file["path"].as_str().unwrap_or("");let path=format!("{prefix}/{old}");untracked.insert(path.clone(),panel["untracked"][old].clone());file["path"]=json!(path);file["repository"]=json!(prefix);files.push(file);}
     }
-    let parsed = parse_status(&status);
-    let nums = crate::ssh::run(data, host, &format!("git -C {quoted} -c core.quotepath=false diff --relative --numstat -z HEAD -- ."), None, language)
-        .or_else(|_| crate::ssh::run(data, host, &format!("git -C {quoted} -c core.quotepath=false diff --relative --numstat -z -- ."), None, language))
-        .map(|text| parse_numstat(&text))
-        .unwrap_or_default();
-    let mut files = Vec::new();
-    let mut untracked = serde_json::Map::new();
-    for file in parsed {
-        untracked.insert(file.path.clone(), json!(file.untracked));
-        let (add, del) = nums.get(&file.path).copied().unwrap_or((0, 0));
-        files.push(json!({ "path": file.path, "st": file.status, "add": add, "del": del }));
+    files.sort_by(|a,b|a["path"].as_str().cmp(&b["path"].as_str()));
+    Ok(json!({"isRepo":false,"branch":"","files":files,"repositories":repositories,"untracked":untracked,"errors":errors}))
+}
+fn remote_discover(data:&Path,host:&Value,root:&str,rescan:bool,language:&str)->Result<Value,String>{
+    static CACHE:OnceLock<Mutex<std::collections::HashMap<String,(Instant,Value)>>>=OnceLock::new();
+    let cache=CACHE.get_or_init(||Mutex::new(std::collections::HashMap::new()));let key=format!("{}:{language}",crate::asset_snapshots::remote(host,root));
+    if !rescan {if let Some((at,value))=cache.lock().expect("remote git discovery").get(&key){if at.elapsed()<Duration::from_secs(30){return Ok(value.clone())}}}
+    let windows=host["platform"]=="windows";let script=if windows{include_str!("../programs/discover-git.ps1")}else{include_str!("../programs/discover-git.py")};
+    let command=if windows{format!("powershell.exe -NoProfile -EncodedCommand {}",crate::ssh::encode_utf16_le_base64(script))}else{crate::ssh::remote_command("linux",&["python3".into(),"-c".into(),script.into()])};
+    let input=json!({"root":root,"ignore":TREE_DEFAULT_IGNORE}).to_string();let output=crate::ssh::exec_command(data,host,&command,Some(input.as_bytes()),language)?;
+    let value:Value=serde_json::from_str(output.trim()).map_err(|e|e.to_string())?;
+    let mut held=cache.lock().expect("remote git discovery");held.retain(|_,(at,_)|at.elapsed()<Duration::from_secs(30));held.insert(key,(Instant::now(),value.clone()));Ok(value)
+}
+fn single_remote_status(data: &Path, host: &Value, root: &str, language: &str) -> Result<Value, String> {
+    let status=match git_remote(data,host,root,&["status","--porcelain=v1","-z","-uall","-b","--","."],language){Ok(status)=>status,Err(error) if error.contains("not a git repository")=>return Ok(empty_status()),Err(error)=>return Err(error)};
+    let prefix=git_remote(data,host,root,&["rev-parse","--show-prefix"],language)?.trim().to_string();
+    let nums=git_remote(data,host,root,&["diff","--relative","--numstat","-z","HEAD","--","."],language).or_else(|_|git_remote(data,host,root,&["diff","--relative","--numstat","-z","--","."],language)).map(|text|parse_numstat(&text)).unwrap_or_default();
+    let mut files=Vec::new();let mut untracked=serde_json::Map::new();
+    for mut file in parse_status(&status){
+        if !prefix.is_empty(){if !file.path.starts_with(&prefix){continue}file.path=file.path[prefix.len()..].to_string();}
+        if file.untracked&&untracked.get(&file.path)==Some(&json!(false)){continue}
+        untracked.insert(file.path.clone(),json!(file.untracked));
+        let counts=nums.get(&file.path).copied().unwrap_or((0,0));
+        files.push(json!({"path":file.path,"st":file.status,"add":counts.0,"del":counts.1}));
     }
-    let _ = language;
-    Ok(json!({ "isRepo": true, "branch": parse_branch(&status), "files": files, "untracked": untracked }))
+    Ok(json!({"isRepo":true,"branch":parse_branch(&status),"files":files,"untracked":untracked}))
 }
 
 fn join_remote(root: &str, relative: &str) -> String {

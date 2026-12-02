@@ -67,7 +67,7 @@ pub fn remote_command(platform: &str, args: &[String]) -> String {
     args.iter().map(|arg| if arg.chars().any(|char| char.is_whitespace() || char == '"') { format!("\"{}\"", arg.replace('"', "\\\"")) } else { arg.clone() }).collect::<Vec<_>>().join(" ")
 }
 
-fn encode_utf16_le_base64(text: &str) -> String {
+pub(crate) fn encode_utf16_le_base64(text: &str) -> String {
     let mut bytes = Vec::new();
     for unit in text.encode_utf16() {
         bytes.extend_from_slice(&unit.to_le_bytes());
@@ -123,6 +123,29 @@ pub fn decode_powershell_command(command: &str) -> Option<String> {
 
 pub fn remote_bootstrap(cwd: &str) -> String {
     format!("export AWB_CWD={}; exec bash --noprofile --rcfile <(cat << 'AWB_RC'\n{BASH_RC}\nAWB_RC\n) -i", bash_quote(cwd))
+}
+
+pub fn shell_bootstrap(host: &Value, cwd: &str, shell: &str, token: Option<&str>, env: &[(String, String)]) -> String {
+    if host["platform"] == "windows" {
+        let prefix = if env.is_empty() { "" } else { include_str!("../programs/receive-env.ps1") };
+        let body = if shell == "cmd" {
+            format!("{prefix}Set-Location -LiteralPath {}; cmd.exe /Q /V:ON /K", ps_quote(cwd))
+        } else { format!("{prefix}{}; Set-Location -LiteralPath {}", crate::shells::PWSH_PROFILE, ps_quote(cwd)) };
+        return format!("powershell.exe -NoLogo -NoExit -EncodedCommand {}", encode_utf16_le_base64(&body));
+    }
+    let receive = if env.is_empty() { "" } else { include_str!("../programs/receive-env.sh") };
+    let integration = if let Some(token) = token { format!("export PELLO_CONTEXT_TOKEN={} PELLO_CONTEXT_ROUTE=W10=\n{}\n",bash_quote(token),include_str!("../programs/terminal-context.sh")) } else { String::new() };
+    let rc = crate::shells::BASH_RC.replace("  printf '\\033]777;awb;prompt;%s\\007' \"$c\"", "  printf '\\033]777;awb;prompt;%s\\007' \"$c\"\n  if declare -F __pello_context >/dev/null; then __pello_context; fi");
+    let script = format!("export AWB_CWD={}\nexec bash --noprofile --rcfile <(cat << 'PELLO_REMOTE_RC'\n{rc}\n{integration}\n{receive}\nPELLO_REMOTE_RC\n) -i",bash_quote(cwd));
+    remote_command("linux", &["bash".into(), "-lc".into(), script])
+}
+
+pub(crate) fn routed_command(host: &Value, command: &str) -> String {
+    let mut command = command.to_string();
+    for hop in host["terminalRoute"].as_array().into_iter().flatten().rev() {
+        command = format!("command ssh -S {} -o ControlMaster=no -o BatchMode=yes -o ProxyCommand=false -- {} {}", bash_quote(hop["socket"].as_str().unwrap_or("")), bash_quote(hop["destination"].as_str().unwrap_or("")), bash_quote(&command));
+    }
+    command
 }
 
 fn identity(addr: &str, port: u16, user: &str) -> String {
@@ -187,6 +210,7 @@ fn write_private(path: &Path, value: &Value) -> Result<(), String> {
     fs::rename(&temporary, path).map_err(|error| error.to_string())
 }
 
+#[cfg(not(windows))]
 fn seal(key: &[u8; 32], password: &str) -> Result<String, String> {
     let cipher = Aes256Gcm::new(key.into());
     let mut nonce_bytes = [0u8; 12];
@@ -195,6 +219,22 @@ fn seal(key: &[u8; 32], password: &str) -> Result<String, String> {
     let mut blob = nonce_bytes.to_vec();
     blob.extend(cipher_text);
     Ok(base64::engine::general_purpose::STANDARD.encode(blob))
+}
+
+#[cfg(windows)]
+fn seal(_key:&[u8;32],password:&str)->Result<String,String> {
+    crate::sys::protect_secret(password.as_bytes()).map(|bytes|base64::engine::general_purpose::STANDARD.encode(bytes)).map_err(|e|e.to_string())
+}
+#[cfg(windows)]
+fn electron_password(data:&Path,stored:&str)->Option<String> {
+    let bytes=base64::engine::general_purpose::STANDARD.decode(stored).ok()?;
+    if !bytes.starts_with(b"v10") {return String::from_utf8(crate::sys::unprotect_secret(&bytes).ok()?).ok()}
+    let state=read_json(&data.join("Local State"));
+    let key=base64::engine::general_purpose::STANDARD.decode(state["os_crypt"]["encrypted_key"].as_str()?).ok()?;
+    let key=crate::sys::unprotect_secret(key.strip_prefix(b"DPAPI")?).ok()?;
+    if key.len()!=32 || bytes.len()<31 {return None}
+    let cipher=Aes256Gcm::new_from_slice(&key).ok()?;
+    String::from_utf8(cipher.decrypt(Nonce::from_slice(&bytes[3..15]),&bytes[15..]).ok()?).ok()
 }
 
 fn open_secret(key: &[u8; 32], stored: &str) -> Option<String> {
@@ -217,7 +257,7 @@ pub fn remember_password(data: &Path, host: &Value) {
             secrets.memory.insert(key.clone(), password.to_string());
             if let Ok(stored) = seal(&secrets.key, password) {
                 records[&key] = json!(stored);
-            }
+            } else if let Some(object) = records.as_object_mut() {object.remove(&key);}
         }
         _ => {
             secrets.memory.remove(&key);
@@ -236,7 +276,10 @@ pub fn password_of(data: &Path, host: &Value) -> Option<String> {
     let secrets = secrets.lock().expect("secrets");
     if let Some(password) = secrets.memory.get(&key) { return Some(password.clone()) }
     let stored = read_json(&credential_file(data));
-    stored[&key].as_str().and_then(|text| open_secret(&secrets.key, text))
+    let value=stored[&key].as_str()?;
+    #[cfg(windows)]
+    if let Some(password)=electron_password(data,value) {return Some(password)}
+    open_secret(&secrets.key, value)
 }
 
 pub fn has_password(data: &Path, host: &Value) -> bool {
@@ -414,7 +457,9 @@ finally:
     format!("python3 -c {} {} {} {} {} {}", bash_quote(&script), bash_quote(root), bash_quote(relative), bash_quote(name), if directory { "1" } else { "0" }, bash_quote(parent))
 }
 
-fn exec_command(data: &Path, host: &Value, command: &str, input: Option<&[u8]>, language: &str) -> Result<String, String> {
+pub(crate) fn exec_command(data: &Path, host: &Value, command: &str, input: Option<&[u8]>, language: &str) -> Result<String, String> {
+    let routed = routed_command(host, command);
+    let command = routed.as_str();
     if host["auth"] == "password" {
         let password = password_of(data, host).ok_or_else(|| translate(language, "请填写 SSH 登录密码", &[] as &[String]))?;
         return runtime().block_on(password_exec(data, host, &password, command, input.unwrap_or(b""), language));
@@ -572,7 +617,7 @@ async fn password_exec(data: &Path, host: &Value, password: &str, command: &str,
     }
 }
 
-fn ssh_program() -> String {
+pub(crate) fn ssh_program() -> String {
     std::env::var("AWB_SSH_BIN").unwrap_or_else(|_| "ssh".into())
 }
 
@@ -618,6 +663,8 @@ pub fn stream_file(data: &Path, host: &Value, command: &str, source: &Path, tota
 /// The counterpart of `stream_file` for a command that reads its script from
 /// the input before the file's bytes: `lead` is written first.
 pub fn stream_file_with(data: &Path, host: &Value, command: &str, lead: &[u8], source: &Path, total: u64, progress: &(dyn Fn(u64) + Send + Sync), cancel: &AtomicBool, language: &str) -> Result<String, String> {
+    let routed = routed_command(host, command);
+    let command = routed.as_str();
     if host["auth"] == "password" {
         let password = password_of(data, host).ok_or_else(|| translate(language, "请填写 SSH 登录密码", &[] as &[String]))?;
         return runtime().block_on(password_stream(data, host, &password, command, lead, source, total, progress, cancel, language));
@@ -631,6 +678,8 @@ pub fn stream_file_with(data: &Path, host: &Value, command: &str, lead: &[u8], s
 /// The cancel flag is shared: the read waits for the host, so it is another
 /// thread that ends the command once the flag is set.
 pub fn receive_file(data: &Path, host: &Value, command: &str, target: &mut std::fs::File, progress: &(dyn Fn(u64) + Send + Sync), cancel: &Arc<AtomicBool>, language: &str) -> Result<(), String> {
+    let routed = routed_command(host, command);
+    let command = routed.as_str();
     if host["auth"] == "password" {
         let password = password_of(data, host).ok_or_else(|| translate(language, "请填写 SSH 登录密码", &[] as &[String]))?;
         return runtime().block_on(password_receive(data, host, &password, command, target, progress, cancel, language));
@@ -1035,6 +1084,8 @@ const MAX_LINE: usize = 4_000_000;
 /// input is written to the command and the input is closed first, so the
 /// command has its query before it says anything.
 pub fn open_command_stream(data: &Path, host: &Value, command: &str, input: &[u8], language: &str) -> Result<CommandStream, String> {
+    let routed = routed_command(host, command);
+    let command = routed.as_str();
     let (sender, lines) = std::sync::mpsc::channel();
     let errors = Arc::new(Mutex::new(Vec::new()));
     let code = Arc::new(Mutex::new(None));
@@ -1157,16 +1208,32 @@ pub struct RemoteShell {
     pub output: Box<dyn Read + Send>,
     pub input: Box<dyn Write + Send>,
     pub stop: Box<dyn FnOnce() + Send>,
+    pub resize: Box<dyn Fn(u16, u16) + Send + Sync>,
 }
 
 pub fn open_shell(data: &Path, host: &Value, cwd: &str, language: &str) -> Result<RemoteShell, String> {
-    let script = remote_bootstrap(cwd);
-    let command = remote_command(host["platform"].as_str().unwrap_or("linux"), &[String::from("bash"), String::from("-lc"), script]);
+    let command = shell_bootstrap(host, cwd, "bash", None, &[]);
+    open_shell_command(data, host, &command, language)
+}
+
+enum ShellInput { Data(Vec<u8>), Resize(u16, u16) }
+
+pub fn open_shell_command(data: &Path, host: &Value, command: &str, language: &str) -> Result<RemoteShell, String> {
+    open_channel_command(data,host,command,language,true)
+}
+pub fn open_rpc_command(data: &Path, host: &Value, command: &str, language: &str) -> Result<RemoteShell,String> {
+    open_channel_command(data,host,command,language,false)
+}
+fn open_channel_command(data: &Path, host: &Value, command: &str, language: &str, pty:bool) -> Result<RemoteShell,String> {
+    // Resolve credentials before reporting a terminal as created.
+    password_of(data, host).ok_or_else(|| translate(language, "请填写 SSH 登录密码", &[] as &[String]))?;
+    let command = command.to_string();
     let (output_read, output_write) = std::io::pipe().map_err(|error| error.to_string())?;
     let (input_read, input_write) = std::io::pipe().map_err(|error| error.to_string())?;
     let stop_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let flag = stop_flag.clone();
-    let (typed, mut keys) = tokio::sync::mpsc::channel::<Vec<u8>>(16);
+    let (typed, mut keys) = tokio::sync::mpsc::channel::<ShellInput>(16);
+    let sizing = typed.clone();
     // Keystrokes arrive on a blocking pipe; forward them to the async pump.
     std::thread::spawn(move || {
         let mut reader = input_read;
@@ -1174,7 +1241,7 @@ pub fn open_shell(data: &Path, host: &Value, cwd: &str, language: &str) -> Resul
         loop {
             match reader.read(&mut buffer) {
                 Ok(0) | Err(_) => break,
-                Ok(size) => { if typed.blocking_send(buffer[..size].to_vec()).is_err() { break } }
+                Ok(size) => { if typed.blocking_send(ShellInput::Data(buffer[..size].to_vec())).is_err() { break } }
             }
         }
     });
@@ -1182,16 +1249,17 @@ pub fn open_shell(data: &Path, host: &Value, cwd: &str, language: &str) -> Resul
     let host = host.clone();
     let language = language.to_string();
     std::thread::spawn(move || {
-        let _ = runtime().block_on(pump_shell(&data, &host, &command, output_write, &mut keys, flag, &language));
+        let _ = runtime().block_on(pump_shell(&data, &host, &command, output_write, &mut keys, flag, &language, pty));
     });
     Ok(RemoteShell {
         output: Box::new(output_read),
         input: Box::new(input_write),
         stop: Box::new(move || stop_flag.store(true, std::sync::atomic::Ordering::Relaxed)),
+        resize: Box::new(move |cols, rows| { let _ = sizing.try_send(ShellInput::Resize(cols, rows)); }),
     })
 }
 
-async fn pump_shell(data: &Path, host: &Value, command: &str, mut output: std::io::PipeWriter, keys: &mut tokio::sync::mpsc::Receiver<Vec<u8>>, stop: Arc<std::sync::atomic::AtomicBool>, language: &str) -> Result<(), String> {
+async fn pump_shell(data: &Path, host: &Value, command: &str, mut output: std::io::PipeWriter, keys: &mut tokio::sync::mpsc::Receiver<ShellInput>, stop: Arc<std::sync::atomic::AtomicBool>, language: &str, pty:bool) -> Result<(), String> {
     let password = password_of(data, host).ok_or_else(|| translate(language, "请填写 SSH 登录密码", &[] as &[String]))?;
     let addr = host["addr"].as_str().unwrap_or("");
     let port = host_port(host);
@@ -1199,17 +1267,18 @@ async fn pump_shell(data: &Path, host: &Value, command: &str, mut output: std::i
     let handler = KeyHandler { state: state.clone(), file: fingerprint_file(data), identity: key_identity(addr, port) };
     let config = Arc::new(client::Config::default());
     let mut session = client::connect(config, (addr, port), handler).await.map_err(|error| error.to_string())?;
-    session.authenticate_password(host["user"].as_str().unwrap_or(""), &password).await.map_err(|error| error.to_string())?;
+    if !session.authenticate_password(host["user"].as_str().unwrap_or(""), &password).await.map_err(|error| error.to_string())?.success() { return Err(translate(language, "SSH 连接失败，未保存机器", &[] as &[String])); }
     let fingerprint = state.lock().expect("key").fingerprint.clone();
     let mut known = read_json(&fingerprint_file(data));
     known[&key_identity(addr, port)] = json!(fingerprint);
     let _ = write_private(&fingerprint_file(data), &known);
     let mut channel = session.channel_open_session().await.map_err(|error| error.to_string())?;
-    channel.request_pty(false, "xterm-256color", 80, 24, 0, 0, &[] as &[(russh::Pty, u32)]).await.map_err(|error| error.to_string())?;
+    if pty { channel.request_pty(false, "xterm-256color", 80, 24, 0, 0, &[] as &[(russh::Pty, u32)]).await.map_err(|error| error.to_string())?; }
     channel.exec(false, command.as_bytes().to_vec()).await.map_err(|error| error.to_string())?;
     loop {
         if stop.load(std::sync::atomic::Ordering::Relaxed) { break }
         tokio::select! {
+            _ = tokio::time::sleep(Duration::from_millis(40)) => {},
             message = channel.wait() => {
                 match message {
                     Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => { let _ = output.write_all(&data); }
@@ -1220,7 +1289,8 @@ async fn pump_shell(data: &Path, host: &Value, command: &str, mut output: std::i
             typed = keys.recv() => {
                 match typed {
                     None => break,
-                    Some(bytes) => { let _ = channel.data(&bytes[..]).await; }
+                    Some(ShellInput::Data(bytes)) => { let _ = channel.data(&bytes[..]).await; }
+                    Some(ShellInput::Resize(cols, rows)) => { let _ = channel.window_change(cols as u32, rows as u32, 0, 0).await; }
                 }
             }
         }

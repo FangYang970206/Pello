@@ -176,8 +176,31 @@ pub fn process_created(_pid: u32) -> Option<u64> {
     None
 }
 
-/// The POSIX side ends a root with its own signal, which also reaches the
-/// process group it leads.
-pub fn kill_tree(_pid: u32) -> bool {
-    false
+/// End descendants before their parent, including children that moved into
+/// another process group. Never signal the workbench itself or PID 1.
+pub fn kill_tree(pid: u32) -> bool {
+    if pid <= 1 || pid == std::process::id() { return false }
+    let rows = process_table();
+    let mut descendants = vec![pid];
+    let mut cursor = 0;
+    while cursor < descendants.len() {
+        let parent = descendants[cursor];
+        for &(child, owner) in &rows {
+            if owner == parent && !descendants.contains(&child) {
+                descendants.push(child);
+            }
+        }
+        cursor += 1;
+    }
+    for &child in descendants.iter().skip(1).rev() { kill_process(child); }
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) == 0 || *libc::__errno_location() == libc::ESRCH }
+}
+
+/// Rename atomically while refusing to replace an existing entry.
+pub fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
+    let source = CString::new(from.as_os_str().as_encoded_bytes())?;
+    let target = CString::new(to.as_os_str().as_encoded_bytes())?;
+    let result = unsafe { libc::renameat2(libc::AT_FDCWD, source.as_ptr(), libc::AT_FDCWD, target.as_ptr(), libc::RENAME_NOREPLACE) };
+    if result != 0 { return Err(io::Error::last_os_error()) }
+    Ok(())
 }

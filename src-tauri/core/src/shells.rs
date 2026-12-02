@@ -269,9 +269,9 @@ pub fn ensure_shell_files(data: &Path) -> Result<ShellFiles, String> {
     let dir = data.join("shell");
     std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
     let files = ShellFiles { bash: dir.join("bashrc.sh"), pwsh: dir.join("profile.ps1"), zsh: dir.join(".zshrc") };
-    write_if_changed(&files.bash, BASH_RC)?;
-    write_if_changed(&files.pwsh, PWSH_PROFILE)?;
-    write_if_changed(&files.zsh, ZSH_RC)?;
+    write_if_changed(&files.bash, &format!("{BASH_RC}{}",include_str!("../programs/startup-env.sh")))?;
+    write_if_changed(&files.pwsh, &format!("{PWSH_PROFILE}{}",include_str!("../programs/startup-env.ps1")))?;
+    write_if_changed(&files.zsh, &format!("{ZSH_RC}{}",include_str!("../programs/startup-env.sh")))?;
     Ok(files)
 }
 

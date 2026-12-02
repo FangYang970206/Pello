@@ -74,6 +74,7 @@ pub fn default_database(info: PlatformInfo) -> Value {
             "confirmKill": true,
             "autoCheckUpdates": true
         },
+        "terminalLibrary": [],
         "custom": [],
         "hosts": [{
             "id": "local",
@@ -125,7 +126,7 @@ pub fn load_database(file: &Path, info: PlatformInfo) -> (Value, bool) {
     let Ok(text) = fs::read_to_string(file) else { return (default_database(info), false) };
     let Ok(raw) = serde_json::from_str::<Value>(&text) else { return (default_database(info), false) };
     let next = sanitize(&raw, info);
-    let rewrite = sessions_need_save(&raw, &next) || raw.get("plugins").is_some();
+    let rewrite = sessions_need_save(&raw, &next) || (raw.get("plugins").is_some() || raw.get("terminalSnippets").is_some());
     (next, rewrite)
 }
 
@@ -223,6 +224,7 @@ pub fn sanitize(raw: &Value, info: PlatformInfo) -> Value {
             base["treeIgnores"] = Value::Object(kept);
         }
     }
+    base["terminalLibrary"] = crate::terminal_library::load(&raw["terminalLibrary"], &raw["terminalSnippets"]);
     let mut supported = vec!["shell".to_string()];
     supported.extend(PRESETS.iter().map(|id| (*id).to_string()));
     if let Some(custom) = base["custom"].as_array() {

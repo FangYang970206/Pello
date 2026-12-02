@@ -4,7 +4,7 @@ resolver = "2"
 
 [package]
 name = "pello"
-version = "0.1.12"
+version = "0.1.20"
 description = "Pello desktop workbench"
 edition = "2021"
 publish = false

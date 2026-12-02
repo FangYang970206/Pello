@@ -1,3 +1,4 @@
+import { MenuSurface } from './MenuSurface'
 import { t } from '../shared/i18n'
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { AgentInfo, Database, Executor, Host, OsKind, PathCheck, Settings, ShellKind } from '../shared/types'
@@ -145,7 +146,7 @@ export function ConfirmDialog({ title, body, ok, onOk, onClose, onSave, classNam
       footer={
         <>
           <span className="grow" />
-          <button className="btn ghost" data-a="mclose" data-autofocus onClick={onClose}>
+          <button className="btn ghost" data-a="mclose" data-autofocus disabled={busy} onClick={onClose}>
             {t("取消")}</button>
           <button className="btn dangerf" data-a="confirm" disabled={busy} onClick={async () => { if (submitting.current) return; submitting.current = true; setBusy(true); try { await onOk() } finally { submitting.current = false; setBusy(false) } }}>
             {ok}
@@ -436,7 +437,7 @@ export function NewProjectDialog({
             {agentLabel}
           </button>
           {agentOpen ? (
-            <div ref={agentMenu} className="selmenu" role="listbox" aria-label={t("默认 Agent")} popover="manual">
+            <MenuSurface ref={agentMenu} className="selmenu" role="listbox" label={t("默认 Agent")}>
               {agents.map((item) => {
                 const off = !item.installed
                 return (
@@ -459,7 +460,7 @@ export function NewProjectDialog({
                   </button>
                 )
               })}
-            </div>
+            </MenuSurface>
           ) : null}
         </div>
         {noneInstalled ? <small>{t("未检测到已安装的 Agent CLI，可在 设置 › 执行器 中添加")}</small> : <small>{t("新建终端时预选，可随时更换。")}</small>}

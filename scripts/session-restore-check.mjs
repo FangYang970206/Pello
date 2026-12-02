@@ -3,7 +3,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { launchWorkbench } from './fixtures/launch-workbench.mjs'
+import { _electron as electron } from 'playwright'
+import { installDocumentHarness } from './fixtures/document-harness.mjs'
 
 const root = path.resolve('.')
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'awb-session-restore-'))
@@ -31,7 +32,8 @@ fs.writeFileSync(path.join(project, 'long-diff.txt'), `${longLine} changed\n`)
   fs.writeFileSync(path.join(project, 'diff-depth.txt'), `${Array.from({ length: 80 }, (_, index) => `changed ${index + 1}`).join('\n')}\n`)
 const db = {
   settings: { layout: 'balanced', theme: 'dark', restore: true, defShell: shell, defAgent: 'shell', confirmKill: false },
-  custom: [{ id: 'native', name: 'Native fixture', cmd: node, args: `${quote(path.join(root, 'scripts/fixtures/program-status.cjs'))} claude session-42`, shell, letter: 'N', color: '#a9c3df', env: [] }],
+  custom: [{ id: 'native', name: 'Native fixture', cmd: node, args: `${quote(path.join(root, 'scripts/fixtures/program-status.cjs'))} claude`, shell, letter: 'N', color: '#a9c3df', env: [],
+    session: { startArgs: '{sessionId}', resumeArgs: '{sessionId}' } }],
   hosts: [
     { id: 'local', name: '本机', addr: '', user: '', os: 'Local', on: true, port: 22, platform: process.platform === 'win32' ? 'windows' : 'linux', auth: 'key', color: 'blue' },
     { id: 'remote', name: '离线机器', addr: 'example.invalid', user: 'test', os: 'Linux', on: false, port: 22, platform: 'linux', auth: 'key', color: 'purple' }
@@ -58,13 +60,11 @@ const db = {
   activeTab: { p1: 'shell-check', p3: 'remote-term' }
 }
 fs.writeFileSync(path.join(data, 'workbench.json'), JSON.stringify(db, null, 2))
-const exported = path.join(data, 'complete-history.ansi')
 const env = { ...process.env, AWB_USER_DATA: data }
 delete env.ELECTRON_RUN_AS_NODE
-if (process.env.AWB_SHELL === 'tauri') env.AWB_SAVE_PATH = exported
 
 const launch = async () => {
-  const app = await launchWorkbench({ args: [root], cwd: root, env })
+  const app = await electron.launch({ args: [root], cwd: root, env })
   const page = await app.firstWindow()
   page.setDefaultTimeout(20000)
   await page.locator('.plist').waitFor()
@@ -86,7 +86,8 @@ try {
   await page.waitForFunction(({ id, marker }) => window.__awbBuffer(id).includes(marker), { id: term, marker })
   await page.waitForTimeout(4000)
   assert.ok((await page.evaluate((id) => window.awb.terminalHistory(id), term)).includes(marker), 'persisted terminal history missing marker')
-  if (app.shell !== 'tauri') await app.evaluate(({ dialog }, file) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: file }) }, exported)
+  const exported = path.join(data, 'complete-history.ansi')
+  await app.evaluate(({ dialog }, file) => { dialog.showSaveDialog = async () => ({ canceled: false, filePath: file }) }, exported)
   await page.evaluate((id) => window.awb.exportTerminalHistory(id), term)
   assert.ok(fs.readFileSync(exported, 'utf8').includes(marker), 'full output journal must be exportable')
 
@@ -102,8 +103,9 @@ try {
 
   // Pin lives in the project menu and orders the sidebar immediately.
   const pinMenu = page.getByLabel('打开项目 置顶项目', { exact: true })
+  await installDocumentHarness(app, page, false)
+  await app.evaluate(() => { globalThis.__documentMenuCommand = 'pin' })
   await pinMenu.click({ button: 'right' })
-  await page.getByRole('menuitem', { name: '置顶项目', exact: true }).click()
   await page.waitForFunction(() => document.querySelector('.sidebar-projects .proj')?.getAttribute('data-id') === 'p2')
   assert.equal(await page.locator('.sidebar-projects .project-pin').count(), 1)
 

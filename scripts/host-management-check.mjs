@@ -2,19 +2,15 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { launchWorkbench } from './fixtures/launch-workbench.mjs'
+import { _electron as electron } from 'playwright'
 import { assertSettingsDialogPosition } from './fixtures/settings-dialog-position.mjs'
 
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'awb-host-management-'))
 fs.writeFileSync(path.join(data, 'workbench.json'), JSON.stringify({ settings: { autoCheckUpdates: false }, hosts: [{ id: 'offline', name: 'Offline host', addr: '127.0.0.1', port: 1, user: 'tester', auth: 'password', on: false, os: 'Linux', platform: 'linux' }] }))
 const env = { ...process.env, AWB_USER_DATA: data }
 delete env.ELECTRON_RUN_AS_NODE
-// Without an explicit DPI the page takes the desktop's own scale: a forced
-// factor below the desktop's leaves the window too few physical pixels for
-// the page sizes below, as `app.resize` refuses with the reason.
-const dpiArg = process.argv.find((arg) => arg.startsWith('--dpi='))?.slice(6)
-const dpi = Number(dpiArg || 1)
-const app = await launchWorkbench({ args: ['.'], env, scale: dpiArg ? dpi : null })
+const dpi = Number(process.argv.find((arg) => arg.startsWith('--dpi='))?.slice(6) || 1)
+const app = await electron.launch({ args: ['.', `--force-device-scale-factor=${dpi}`], env })
 try {
   const page = await app.firstWindow()
   await page.locator('[data-a=newproj]').locator('..').hover()
@@ -73,10 +69,10 @@ try {
     const addMachine = page.getByRole('button', { name: title, exact: true })
     const addDialog = page.getByRole('dialog', { name: title, exact: true })
     const name = addDialog.getByLabel(language === 'en' ? 'Name' : '名称', { exact: true })
-    await app.resize(1440, 900)
+    await page.setViewportSize({ width: 1440, height: 900 })
     await addMachine.click()
     await name.fill('Fixture machine')
-    await app.resize(width, height)
+    await page.setViewportSize({ width, height })
     if (narrow) await page.locator('.scol').evaluate((column) => { column.style.maxWidth = '420px' })
     await assertSettingsDialogPosition(addDialog)
     assert.equal(await name.inputValue(), 'Fixture machine')
