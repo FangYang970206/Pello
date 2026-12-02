@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { _electron as electron } from 'playwright'
-import { installDocumentHarness } from './fixtures/document-harness.mjs'
+import { installDocumentHarness, openNativeMenu } from './fixtures/document-harness.mjs'
 import { loadTypeScript } from './fixtures/load-ts.mjs'
 
 const { splitTile } = await loadTypeScript(new URL('../src/renderer/terminal-layout.ts', import.meta.url))
@@ -56,13 +56,11 @@ try {
   await page.locator('[data-a=side-session]').waitFor()
   assert.equal(await page.locator('.proj.on').count(), 0)
   assert.equal(await page.locator('.sidebar-session.on').count(), 1)
-  await page.getByLabel('打开项目 Layout', { exact: true }).click({ button: 'right' })
-  const projectMenuX = (await page.getByRole('menu').boundingBox()).x
-  await page.keyboard.press('Escape')
-  await page.locator('[data-a=side-session]').locator('..').hover()
-  await page.locator('[data-a=side-session]').click({ button: 'right' })
-  assert.equal((await page.getByRole('menu').boundingBox()).x, projectMenuX)
-  await page.keyboard.press('Escape')
+  const projectMenu = await openNativeMenu(app, page.getByLabel('打开项目 Layout', { exact: true }))
+  const sessionMenu = await openNativeMenu(app, page.locator('[data-a=side-session]'))
+  assert.ok(projectMenu.labels.includes('重命名项目') && sessionMenu.labels.includes('重命名会话'))
+  assert.ok(Number.isFinite(projectMenu.x))
+  assert.equal(sessionMenu.x, projectMenu.x)
   console.log('PASS native idle/working states, no phantom work on Enter, protocol precedence, Agent jump expansion, session-only selection and aligned menus')
 
   await tab('s').click()

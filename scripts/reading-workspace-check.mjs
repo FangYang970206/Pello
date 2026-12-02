@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { _electron as electron } from 'playwright'
-import { installDocumentHarness, documentCommand } from './fixtures/document-harness.mjs'
+import { installDocumentHarness, documentCommand, openNativeMenu } from './fixtures/document-harness.mjs'
 
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pello-reading-'))
 const original = '# 阅读测试\n\n- Java 21\n- Spring Boot\n\n[跳到第二节](#第二节)\n\n' + '长文导航回归段落。\n\n'.repeat(30) + '## 第二节\n\n```json\n{"answer": 42, "enabled": true}\n```\n\n```mermaid\ngraph LR\n  A[输入] --> B[输出]\n```\n\n```plantuml\n@startuml\nAlice -> Bob: Hello\n@enduml\n```\n\n' + '后续内容。\n\n'.repeat(30)
@@ -62,21 +62,31 @@ try {
     } finally { await page.click('[data-a=preview][data-id="guide.md"]'); await page.getByRole('textbox', { name: 'Markdown 内容', exact: true }).waitFor() }
   })
   await check('local project menu offers Explorer and path copy instead of file creation', async () => {
-    await page.getByLabel('打开项目 Reading', { exact: true }).click({ button: 'right' })
+    const project = page.getByLabel('打开项目 Reading', { exact: true })
+    const previousClipboard = await app.evaluate(({ clipboard }) => clipboard.readText())
+    await app.evaluate(({ shell }) => {
+      globalThis.__projectOpenPath = ''
+      globalThis.__projectOriginalOpenPath = shell.openPath
+      shell.openPath = async (target) => { globalThis.__projectOpenPath = target; return '' }
+    })
     try {
-      assert.equal(await page.getByRole('menuitem', { name: '新建文件', exact: true }).count(), 0)
-      assert.equal(await page.getByRole('menuitem', { name: '新建文件夹', exact: true }).count(), 0)
-      assert.equal(await page.getByRole('menuitem', { name: '在资源管理器中打开', exact: true }).count(), 1)
-      await page.getByRole('menuitem', { name: '复制路径', exact: true }).click()
-      assert.equal(await app.evaluate(({ clipboard }) => clipboard.readText()), data)
-      await app.evaluate(({ shell }) => { globalThis.__projectOpenPath = ''; globalThis.__projectOriginalOpenPath = shell.openPath; shell.openPath = async (target) => { globalThis.__projectOpenPath = target; return '' } })
-      try {
-        await page.getByLabel('打开项目 Reading', { exact: true }).click({ button: 'right' })
-        await page.getByRole('menuitem', { name: '在资源管理器中打开', exact: true }).click()
-        await page.waitForFunction(() => !document.querySelector('[role=menu]'))
-        assert.equal(await app.evaluate(() => globalThis.__projectOpenPath), data)
-      } finally { await app.evaluate(({ shell }) => { shell.openPath = globalThis.__projectOriginalOpenPath }) }
-    } finally { await page.keyboard.press('Escape') }
+      const { labels } = await openNativeMenu(app, project, 'copy-full')
+      assert.ok(labels.includes('复制路径') && labels.includes('在资源管理器中打开'))
+      assert.ok(!labels.includes('新建文件') && !labels.includes('新建文件夹'))
+      await openNativeMenu(app, project, 'reveal')
+      const result = await app.evaluate(async ({ clipboard }, target) => {
+        for (let attempt = 0; attempt < 60 && (clipboard.readText() !== target || globalThis.__projectOpenPath !== target); attempt++) {
+          await new Promise((resolve) => setTimeout(resolve, 25))
+        }
+        return { copied: clipboard.readText(), opened: globalThis.__projectOpenPath }
+      }, data)
+      assert.deepEqual(result, { copied: data, opened: data })
+    } finally {
+      await app.evaluate(({ clipboard, shell }, previous) => {
+        clipboard.writeText(previous)
+        shell.openPath = globalThis.__projectOriginalOpenPath
+      }, previousClipboard)
+    }
   })
   await check('list markers share the first text line', async () => {
     const offset = await page.locator('.milkdown-list-item-block').first().evaluate((node) => {
