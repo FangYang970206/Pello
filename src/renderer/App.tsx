@@ -1401,7 +1401,7 @@ export function App() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (document.querySelector('dialog[open]')) return
+      if (event.defaultPrevented || document.querySelector('dialog[open]')) return
       const target = event.target instanceof Element ? event.target : null
       const field = !!target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT')
       const inTerm = !!target?.closest('.xterm')
@@ -1454,7 +1454,7 @@ export function App() {
   useEffect(() => {
     if (route !== 'settings' || modal) return
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Tab' || document.querySelector('dialog[open]')) return
+      if (event.key !== 'Tab' || document.querySelector('dialog[open], .radix-menu[data-state=open]')) return
       const root = document.querySelector('.settings')
       if (!root) return
       const items = focusableIn(root)

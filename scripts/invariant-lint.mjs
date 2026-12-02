@@ -201,7 +201,9 @@ export function checkInvariants(files) {
   require(rightPanelModes.includes('<InlineNameForm operation="create"') && !rightPanelModes.includes('CreateEntryDialog') && snippetTree.includes('<InlineNameForm') && snippetTree.includes('else onOpen(entry)') && snippetTree.includes('onClick={() => onPaste(entry.text)}') && !snippetTree.includes('onDoubleClick=') && app.text.includes('onOpenSnippet={openSnippet}'),
     'AWB113', 'src/renderer/RightPanel.tsx', '文件及常用文本在树中行内新建，文本条目打开文档，粘贴使用行尾发送按钮')
   require(!main.text.includes('Menu.buildFromTemplate(') && files.get('src/main/native-context-menu.ts')?.includes('Menu.buildFromTemplate(items).popup(') &&
-    ['RightPanel', 'ResourceItemMenu', 'ProjectSidebar', 'TerminalContextMenu', 'WorkspaceTabs', 'Dialogs', 'SettingsView'].every((name) => files.get(`src/renderer/${name}.tsx`)?.includes('<MenuSurface')) &&
+    ['RightPanel', 'ProjectSidebar', 'TerminalContextMenu', 'WorkspaceTabs', 'Dialogs', 'SettingsView'].every((name) => files.get(`src/renderer/${name}.tsx`)?.includes('<MenuSurface')) &&
+    files.get('src/renderer/ResourceItemMenu.tsx')?.includes('<DropdownMenu.Content className="menu-surface ') &&
+    files.get('src/renderer/MenuSurface.tsx')?.includes('<RovingFocus.Root') &&
     files.get('src/renderer/useAnchoredMenu.ts')?.includes('mountMenuPopover(') && files.get('src/renderer/TerminalContextMenu.tsx')?.includes('mountMenuPopover('),
     'AWB114', 'src/renderer/MenuSurface.tsx', '应用原生右键菜单统一由主进程模块弹出，渲染端菜单和列表共用顶层外观及键盘交互')
   require(files.get('src/renderer/ProjectSidebar.tsx')?.includes('Number(!!b.project.pinned) - Number(!!a.project.pinned)') && hasString(main, '取消置顶') && hasString(main, '置顶项目') && files.get('src/main/store.ts')?.includes('project.pinned === true'),
@@ -299,7 +301,7 @@ export function checkInvariants(files) {
   require(files.get('src/renderer/FilePane.tsx')?.includes('<MediaPreview') && media.includes('task?.destroy()') && files.get('electron.vite.config.ts')?.includes('bundled-pdf-assets') && scripts.check?.includes('scripts/media-preview-check.mjs'),
     'AWB068', 'src/renderer/MediaPreview.tsx', '媒体在文件标签中预览，PDF 资源离线分发，离开时释放任务并保留行为回归')
   const picker = files.get('src/renderer/DirectoryBrowser.tsx') || ''
-  require(picker.includes('<ResourceDialog') && picker.includes('onDoubleClick=') && files.get('src/renderer/Dialogs.tsx')?.includes("if (document.querySelector('dialog[open]')) return") && scripts.check?.includes('scripts/directory-browser-check.mjs'),
+  require(picker.includes('<ResourceDialog') && picker.includes('onDoubleClick=') && files.get('src/renderer/Dialogs.tsx')?.includes("if (document.querySelector('dialog[open]')) {") && scripts.check?.includes('scripts/directory-browser-check.mjs'),
     'AWB069', 'src/renderer/DirectoryBrowser.tsx', '远程目录浏览使用独立模态窗口，双击进入，外层焦点约束让位给选择器')
   require(media.includes('usePreviewWheel(viewport') && media.includes('target.scrollTop + target.clientHeight') && files.get('src/renderer/usePreviewWheel.ts')?.includes('passive: false') && files.get('src/renderer/FilePane.tsx')?.includes('useContentZoom()') && files.get('src/renderer/DiffPane.tsx')?.includes('useContentZoom()') && scripts.check?.includes('scripts/preview-wheel-check.mjs'),
     'AWB070', 'src/renderer/usePreviewWheel.ts', 'PDF 滚轮在页面边缘翻页，媒体、文件及 Diff 支持局部 Ctrl+滚轮缩放并保留行为回归')
@@ -355,7 +357,7 @@ export function checkInvariants(files) {
     'AWB082', mainFile, 'Ctrl+W 在原生菜单之前拦截并转交当前标签确认，长按不关闭窗口，保留原生按键回归')
   const diffPane = source('src/renderer/DiffPane.tsx')
   const diffActions = nodes(diffPane, (node) => ts.isJsxElement(node) && attrText(node.openingElement, 'className') === 'diff-actions')[0]
-  const actionButtons = diffActions && nodes(diffActions, (node) => ts.isJsxElement(node) && node.openingElement.tagName.getText() === 'button')
+  const actionButtons = diffActions && nodes(diffActions, (node) => ts.isJsxElement(node) && ['button', 'RadioGroup.Item'].includes(node.openingElement.tagName.getText()))
   require(actionButtons?.length === 3 && actionButtons.every((node) => attr(node.openingElement, 'aria-label') && attr(node.openingElement, 'title') && nodes(node, (child) => ts.isJsxSelfClosingElement(child) && child.tagName.getText() === 'Icon').length),
     'AWB083', 'src/renderer/DiffPane.tsx', 'Diff 保存、视图与放弃操作使用带无障碍名称和提示的图标')
   require(called(named(pty, 'testExecutor'), 'spawn').some((call) => call.expression.getText() === 'session.spawn') &&

@@ -1,3 +1,4 @@
+import * as Tabs from '@radix-ui/react-tabs'
 import { useEffect, useRef, useState } from 'react'
 import { executorForHost, executorTemplate, templateCompatible } from '../shared/executor'
 import { t } from '../shared/i18n'
@@ -117,29 +118,32 @@ export function ExecutorSettings({ state, hostId, onHost, onDatabase, installed,
     <option value="">{builtin ? t("原生默认") : t("未选择模板")}</option>
     {templates.filter((item) => templateCompatible(item, id)).map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
   </select>
-  return <>
-    <div className="executor-tabs" role="group" aria-label={t("执行器设置")}>
-      <button aria-pressed={!manage} onClick={() => setManage(false)}>{t("执行器列表")}</button>
-      <button aria-pressed={manage} onClick={() => setManage(true)}>{t("模板管理")}</button>
-    </div>
+  return <Tabs.Root value={manage ? 'templates' : 'executors'} onValueChange={(value) => setManage(value === 'templates')} activationMode="manual">
+    <Tabs.List className="executor-tabs" aria-label={t("执行器设置")}>
+      <Tabs.Trigger value="executors">{t("执行器列表")}</Tabs.Trigger>
+      <Tabs.Trigger value="templates">{t("模板管理")}</Tabs.Trigger>
+    </Tabs.List>
     <div className="settings-toolbar">
       <ResourceMachineSelect showIcon hosts={state.hosts} value={hostId} onChange={(id) => { onHost(id); setError('') }} disabled={pending} />
       {manage ? <button className="btn pri" onClick={() => setEditing({ id: '', hostId, name: '', skillPath: '', mcpPath: '', format: 'standard', skillAdapter: 'portable', env: [] })}><Icon name="plus" />{t("新建模板")}</button> : null}
     </div>
     {error && !deleting ? <p className="file-error" role="alert">{error}</p> : null}
-    {manage ? <section className="group"><div className="card">
-      {templates.length ? <>
-        <div className="executor-template-heading"><span>{t("模板")}</span><span>{t("使用此模板的执行器")}</span></div>
-        {templates.map((item) => <div className="srow executor-template-row" key={item.id}>
-          <div className="executor-template-name"><span className="settings-item-icon"><Icon name="file" /></span><div className="lt"><b>{item.name}</b><small>{formats[item.format]}</small></div></div>
-          <small className="template-usage">{usedBy(item.id).map((executor) => executor.name).join(t("、")) || t("未使用")}</small>
-          <div className="settings-actions">
-            <button className="ib" aria-label={t("编辑模板 {{0}}", item.name)} onClick={() => setEditing(item)}><Icon name="sliders" /></button>
-            <button className="ib danger-text" aria-label={t("删除模板 {{0}}", item.name)} onClick={() => { setError(''); setDeleting(item) }}><Icon name="trash" /></button>
-          </div>
-        </div>)}
-      </> : <div className="settings-empty"><strong>{t("这台机器还没有模板")}</strong>{t("新建模板后，可在执行器列表中选用。")}</div>}
-    </div></section> : <>
+    <Tabs.Content value="templates">
+      <section className="group"><div className="card">
+        {templates.length ? <>
+          <div className="executor-template-heading"><span>{t("模板")}</span><span>{t("使用此模板的执行器")}</span></div>
+          {templates.map((item) => <div className="srow executor-template-row" key={item.id}>
+            <div className="executor-template-name"><span className="settings-item-icon"><Icon name="file" /></span><div className="lt"><b>{item.name}</b><small>{formats[item.format]}</small></div></div>
+            <small className="template-usage">{usedBy(item.id).map((executor) => executor.name).join(t("、")) || t("未使用")}</small>
+            <div className="settings-actions">
+              <button className="ib" aria-label={t("编辑模板 {{0}}", item.name)} onClick={() => setEditing(item)}><Icon name="sliders" /></button>
+              <button className="ib danger-text" aria-label={t("删除模板 {{0}}", item.name)} onClick={() => { setError(''); setDeleting(item) }}><Icon name="trash" /></button>
+            </div>
+          </div>)}
+        </> : <div className="settings-empty"><strong>{t("这台机器还没有模板")}</strong>{t("新建模板后，可在执行器列表中选用。")}</div>}
+      </div></section>
+    </Tabs.Content>
+    <Tabs.Content value="executors">
       <section className="group"><div className="settings-section-heading"><h2>{t("内置预设")}</h2><small>{t("高级属性模板")}</small></div><div className="card">
         {PRESETS.map((preset) => <div className="srow executor-binding-row" key={preset.id}>
           <Mark letter={preset.id === 'omp' ? 'Ω' : preset.letter} color={preset.id === 'omp' ? '#edbd96' : preset.color} size="md" /><div className="lt"><b>{preset.name}</b><small className="mono">{preset.cmd}</small></div>
@@ -160,7 +164,7 @@ export function ExecutorSettings({ state, hostId, onHost, onDatabase, installed,
           </div>
         }) : <div className="settings-empty">{t("还没有自定义执行器")}</div>}
       </div></section>
-    </>}
+    </Tabs.Content>
     {editing ? <TemplateEditor state={state} initial={editing} onClose={() => setEditing(undefined)} onSave={async (draft) => {
       onDatabase(await window.awb.saveTemplate(draft)); onHost(draft.hostId); setEditing(undefined)
     }} /> : null}
@@ -173,5 +177,5 @@ export function ExecutorSettings({ state, hostId, onHost, onDatabase, installed,
       <p className="resource-help">{t("机器上的 Skill 和 MCP 文件会保留。")}</p>
       {error ? <p className="file-error" role="alert">{error}</p> : null}
     </ResourceDialog> : null}
-  </>
+  </Tabs.Root>
 }

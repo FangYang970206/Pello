@@ -1,6 +1,6 @@
 import { useLayoutEffect, useRef, type CSSProperties } from 'react'
 import { t } from '../shared/i18n'
-import { MenuSurface } from './MenuSurface'
+import { MenuItem, MenuSurface } from './MenuSurface'
 import { mountMenuPopover } from './menu-interaction'
 
 export const HIGHLIGHT_COLORS = [
@@ -27,22 +27,22 @@ export function TerminalContextMenu({ state, highlighted, selectedColor, onActio
       menu.style.left = `${Math.max(8, Math.min(state.x, innerWidth - box.width - 8))}px`
       menu.style.top = `${Math.max(8, Math.min(state.y, innerHeight - box.height - 8))}px`
     }
-    return mountMenuPopover(menu, { position, close: (restore) => dismiss.current(restore), observe: [menu, host], horizontal: true, dismissTab: true })
+    return mountMenuPopover(menu, { position, close: (restore) => dismiss.current(restore), observe: [menu, host], dismissTab: true })
   }, [state])
-  return <MenuSurface ref={ref} className="terminal-context-menu" label={t("终端文字操作")}>
-    <button role="menuitem" data-command="copy" disabled={!state.selection} onClick={() => onAction('copy')}>{t("复制")}</button>
-    <button role="menuitem" data-command="paste" onClick={() => onAction('paste')}>{t("粘贴")}</button>
-    <button role="menuitem" data-command="select-all" onClick={() => onAction('select-all')}>{t("全选")}</button>
-    <button role="menuitem" data-command="search" onClick={() => onAction('search')}>{t("搜索")}</button>
+  return <MenuSurface ref={ref} horizontal className="terminal-context-menu" label={t("终端文字操作")}>
+    <MenuItem role="menuitem" data-command="copy" disabled={!state.selection} onClick={() => onAction('copy')}>{t("复制")}</MenuItem>
+    <MenuItem role="menuitem" data-command="paste" onClick={() => onAction('paste')}>{t("粘贴")}</MenuItem>
+    <MenuItem role="menuitem" data-command="select-all" onClick={() => onAction('select-all')}>{t("全选")}</MenuItem>
+    <MenuItem role="menuitem" data-command="search" onClick={() => onAction('search')}>{t("搜索")}</MenuItem>
     <div role="separator" className="menu-separator" />
     <div className="terminal-highlight-label">{t("高亮所选文本")}</div>
     <div className="terminal-highlight-colors" role="group" aria-label={t("高亮所选文本")}>
-      {HIGHLIGHT_COLORS.map((color) => <button key={color.id} role="menuitemradio" aria-checked={selectedColor === color.id}
+      {HIGHLIGHT_COLORS.map((color) => <MenuItem key={color.id} role="menuitemradio" aria-checked={selectedColor === color.id}
         data-command={`highlight-${color.id}`} disabled={!state.selection} aria-label={color.name} title={color.name}
         style={{ '--highlight-color': `var(--${color.id})` } as CSSProperties} onClick={() => onAction(`highlight-${color.id}`)}>
         <span className="terminal-color-ball" />
-      </button>)}
+      </MenuItem>)}
     </div>
-    <button role="menuitem" data-command="clear-highlight" disabled={!highlighted} onClick={() => onAction('clear-highlight')}>{t("清除高亮")}</button>
+    <MenuItem role="menuitem" data-command="clear-highlight" disabled={!highlighted} onClick={() => onAction('clear-highlight')}>{t("清除高亮")}</MenuItem>
   </MenuSurface>
 }

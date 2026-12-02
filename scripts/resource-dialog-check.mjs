@@ -43,6 +43,16 @@ try {
     assert.ok(geometry.inside && geometry.footerVisible && !geometry.overflow, JSON.stringify(geometry))
     if (compact) assert.ok(geometry.height <= geometry.pageHeight * .6 + 1 && geometry.scrollable, JSON.stringify(geometry))
   }
+  await section('skills')
+  const claudeTab = page.getByRole('tab', { name: 'Claude Code', exact: true })
+  const codexTab = page.getByRole('tab', { name: 'Codex CLI', exact: true })
+  await claudeTab.press('ArrowRight')
+  await page.waitForFunction((node) => node === document.activeElement, await codexTab.elementHandle())
+  assert.equal(await claudeTab.getAttribute('aria-selected'), 'true')
+  await page.keyboard.press('Space')
+  assert.equal(await codexTab.getAttribute('aria-selected'), 'true')
+  assert.ok(await codexTab.evaluate((node) => node === document.activeElement && !document.getElementById(node.getAttribute('aria-controls')).hidden))
+
   for (const theme of ['dark', 'light', 'nord', 'dracula', 'catppuccin', 'solarized-light']) {
     await section('look'); await page.click(`[data-a=theme][data-id=${theme}]`)
     for (const [width, height] of [[1440, 900], [1024, 680]]) {

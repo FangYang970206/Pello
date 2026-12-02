@@ -90,8 +90,8 @@
 
 .executor-tabs { display: flex; align-items: flex-end; gap: 20px; border-bottom: 1px solid var(--settings-line); margin-bottom: 18px; }
 .executor-tabs button { position: relative; color: var(--muted); padding: 8px 2px 10px; font-weight: 560; }
-.executor-tabs button:is(:hover, [aria-pressed=true]) { color: var(--settings-accent); }
-.executor-tabs button[aria-pressed=true]::after {
+.executor-tabs button:is(:hover, [aria-selected=true]) { color: var(--settings-accent); }
+.executor-tabs button[aria-selected=true]::after {
   content: "";
   position: absolute;
   inset: auto 0 -1px;
@@ -133,7 +133,7 @@
 .settings-resource-page .resource-controls .tx { height: 34px; }
 .resource-controls > span { flex: none; }
 .settings-resource-page .resource-item b { font-weight: 600; }
-.settings-resource-page .resource-item .switch.on { background: var(--settings-accent); border-color: var(--settings-accent); }
+.settings-resource-page .resource-item .switch[data-state=checked] { background: var(--settings-accent); border-color: var(--settings-accent); }
 
 .dlg.settings-dialog { overflow: hidden; border: 1px solid var(--settings-border); }
 .dlg.lg.settings-dialog-wide { width: 720px; }

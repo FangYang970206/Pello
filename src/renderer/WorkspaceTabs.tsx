@@ -1,5 +1,5 @@
 import { contextMenuPoint, isContextMenuKey } from './menu-interaction'
-import { MenuSurface } from './MenuSurface'
+import { MenuItem, MenuSurface } from './MenuSurface'
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent } from 'react'
 import { t } from '../shared/i18n'
 import { resolveAgent, shellLabel, shellLetter, type AgentInfo } from '../shared/types'
@@ -211,12 +211,12 @@ export function WorkspaceTabs({ groupId, index, tabs, activeId, focused, style, 
           <MenuSurface ref={menuRef} className="tabs-popover" role="listbox" label={t("全部标签")}>
             {tabs.map((tab) => {
               const label = tab.type === 'term' ? tab.name || (tab.kind === 'shell' ? shellLabel(tab.shell) : agentOf(tab.kind).name) : (tab.type === 'file' ? tab.name : undefined) || tab.path.split('/').pop()
-              return <button key={tab.id} role="option" aria-selected={tab.id === activeId} className={`row ${tab.id === activeId ? 'on' : ''}`} title={tab.type === 'term' || (tab.type === 'file' && tab.name) ? label : tab.path}
+              return <MenuItem key={tab.id} role="option" aria-selected={tab.id === activeId} className={`row ${tab.id === activeId ? 'on' : ''}`} title={tab.type === 'term' || (tab.type === 'file' && tab.name) ? label : tab.path}
                 onClick={() => { onSelect(tab.id); setMenu(false) }}>
                 <span style={{ width: 14, flex: 'none', color: 'var(--muted)' }}>{tab.id === activeId ? '✓' : ''}</span>
                 <span className="nm grow">{label}</span>
                 {tab.type === 'term' ? <span className={`dot terminal-status ${terminalStatus(tab).color}${terminalStatus(tab).spinning ? ' spinning' : ''}`} role="img" aria-label={terminalStatus(tab).label} /> : <FileIcon path={tab.path} />}
-              </button>
+              </MenuItem>
             })}
           </MenuSurface>
         ) : null}

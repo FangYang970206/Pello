@@ -1,3 +1,4 @@
+import * as Toggle from '@radix-ui/react-toggle'
 import { isContextMenuKey } from './menu-interaction'
 import { useEffect, useRef, useState, type RefObject } from 'react'
 import type { Terminal } from '@xterm/xterm'
@@ -121,7 +122,7 @@ export function useTerminalSearch({ root, terminal, id, visible, focused }: {
     {open ? <div className="document-search terminal-search" role="search" aria-label={t("终端搜索")} onContextMenu={(event) => event.stopPropagation()}>
       <div className="document-search-row">
         <div className="search-input"><input ref={input} className="tx search-query" aria-label={t("查找内容")} placeholder={t("查找内容")} value={query} onChange={(event) => setQuery(event.target.value)} />
-          <button className={`ib search-case${sensitive ? ' on' : ''}`} aria-label={t("区分大小写")} title={t("区分大小写")} aria-pressed={sensitive} onClick={() => setSensitive(!sensitive)}>Aa</button></div>
+          <Toggle.Root className={`ib search-case${sensitive ? ' on' : ''}`} aria-label={t("区分大小写")} title={t("区分大小写")} pressed={sensitive} onPressedChange={setSensitive}>Aa</Toggle.Root></div>
         <span className="search-count" role="status" title={count}>{count}</span>
         <button className="ib" aria-label={t("上一个匹配")} title={t("上一个匹配")} disabled={!result.resultCount} onClick={() => move(true)}><Icon name="up" /></button>
         <button className="ib search-next" aria-label={t("下一个匹配")} title={t("下一个匹配")} disabled={!result.resultCount} onClick={() => move()}><Icon name="up" /></button>

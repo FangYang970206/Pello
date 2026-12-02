@@ -10,13 +10,12 @@ export function contextMenuPoint(event: { currentTarget: Element } | { currentTa
   return { x: box.left + 8, y: box.bottom }
 }
 
-export function mountMenuPopover(menu: HTMLDivElement, { position, close, anchor, observe, listbox, horizontal, dismissTab, followScroll }: {
+export function mountMenuPopover(menu: HTMLDivElement, { position, close, anchor, observe, listbox, dismissTab, followScroll }: {
   position: () => void
   close: (restore?: boolean) => void
   anchor?: HTMLElement
   observe: Element[]
   listbox?: boolean
-  horizontal?: boolean
   dismissTab?: boolean
   followScroll?: boolean
 }) {
@@ -32,15 +31,6 @@ export function mountMenuPopover(menu: HTMLDivElement, { position, close, anchor
       anchor?.focus()
       return
     }
-    const back = event.key === 'ArrowUp' || (horizontal && event.key === 'ArrowLeft')
-    const forward = event.key === 'ArrowDown' || (horizontal && event.key === 'ArrowRight')
-    if (!back && !forward && event.key !== 'Home' && event.key !== 'End') return
-    event.preventDefault()
-    event.stopPropagation()
-    const items = options()
-    const index = items.indexOf(document.activeElement as HTMLButtonElement)
-    const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (index + (back ? -1 : 1) + items.length) % items.length
-    items[next]?.focus()
   }
   const outside = (event: PointerEvent) => {
     const target = event.target as Node

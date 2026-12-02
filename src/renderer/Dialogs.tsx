@@ -1,6 +1,7 @@
-import { MenuSurface } from './MenuSurface'
+import * as Dialog from '@radix-ui/react-dialog'
+import { MenuItem, MenuSurface } from './MenuSurface'
 import { t } from '../shared/i18n'
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import type { AgentInfo, Database, Executor, Host, OsKind, PathCheck, Settings, ShellKind } from '../shared/types'
 import { EXEC_COLORS, PRESETS, SHELL_AGENT, cmdline, hostDisplayName, hostLine, preferredAgent, shellLabel, uid } from '../shared/types'
 import { useAnchoredMenu } from './useAnchoredMenu'
@@ -66,9 +67,8 @@ export function Frame({
   busy?: boolean
   onClose: () => void
 }) {
-  const headingId = useId()
-  const descriptionId = useId()
   const dialogRef = useRef<HTMLDivElement>(null)
+  const opener = useRef<HTMLElement | null>(null)
   const busyRef = useRef(busy)
   busyRef.current = busy
   const dismiss = () => { if (!busyRef.current) onClose() }
@@ -78,12 +78,12 @@ export function Frame({
   useLayoutEffect(() => {
     const root = dialogRef.current
     if (!root) return
-    const opener = document.activeElement instanceof HTMLElement && !root.contains(document.activeElement) ? document.activeElement : null
-    const first = root.querySelector<HTMLElement>('[data-autofocus], input:not([disabled]), .btn.pri')
-    first?.focus()
     const onKey = (event: KeyboardEvent) => {
-      if (document.querySelector('dialog[open]')) return
-      if (event.key === 'Escape' && busyRef.current) { event.preventDefault(); event.stopPropagation(); return }
+      if (document.querySelector('dialog[open]')) {
+        // Leave the browser's Escape default to the dialog on the native top layer.
+        if (event.key === 'Escape') event.stopImmediatePropagation()
+        return
+      }
       if (event.key !== 'Tab') return
       const items = focusableIn(root)
       if (!items.length) {
@@ -100,36 +100,51 @@ export function Frame({
       items[next].focus()
     }
     document.addEventListener('keydown', onKey, true)
-    return () => {
-      document.removeEventListener('keydown', onKey, true)
-      if (!opener?.isConnected) return
-      if (opener.closest('[inert]')) {
-        dialogOpener.current = opener
-        return
-      }
-      opener.focus()
-    }
+    return () => document.removeEventListener('keydown', onKey, true)
   }, [])
   return (
-    <div
-      className="bd"
-      data-a="bd"
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) dismiss()
-      }}
-    >
-      <div ref={dialogRef} className={`dlg ${wide ? 'lg' : ''} ${small ? 'sm' : ''} ${alignToSettings ? 'settings-positioned-dialog' : ''} ${className}`} role="dialog" tabIndex={-1} aria-busy={busy || undefined} aria-modal="true" aria-labelledby={headingId} aria-describedby={sub ? descriptionId : undefined}>
-        <header>
-          <h2 id={headingId}>{title}</h2>
-          <button className="ib" data-a="mclose" aria-label={t("关闭")} disabled={busy} onClick={dismiss}>
-            <Icon name="x" />
-          </button>
-        </header>
-        {sub ? <p id={descriptionId} className={`sub ${subClass || ''}`}>{sub}</p> : null}
-        <div className="bdy" inert={busy ? true : undefined}>{children}</div>
-        <footer inert={busy ? true : undefined}>{footer}</footer>
+    <Dialog.Root open modal={false}>
+      <div
+        className="bd"
+        data-a="bd"
+        onMouseDown={(event) => {
+          if (event.target === event.currentTarget) dismiss()
+        }}
+      >
+        <Dialog.Content ref={dialogRef} className={`dlg ${wide ? 'lg' : ''} ${small ? 'sm' : ''} ${alignToSettings ? 'settings-positioned-dialog' : ''} ${className}`} aria-busy={busy || undefined} aria-modal="true"
+          {...(sub ? {} : { 'aria-describedby': undefined })}
+          onOpenAutoFocus={(event) => {
+            opener.current = document.activeElement instanceof HTMLElement ? document.activeElement : null
+            const initial = dialogRef.current?.querySelector<HTMLElement>('[data-autofocus], input:not([disabled]), .btn.pri')
+            if (!initial) return
+            event.preventDefault()
+            initial.focus()
+          }}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault()
+            const target = opener.current
+            if (!target?.isConnected) return
+            if (target.closest('[inert]')) dialogOpener.current = target
+            else target.focus()
+          }}
+          onInteractOutside={(event) => event.preventDefault()}
+          onEscapeKeyDown={(event) => {
+            event.preventDefault()
+            if (event.isComposing || document.querySelector('.menu-surface:popover-open')) return
+            dismiss()
+          }}>
+          <header>
+            <Dialog.Title>{title}</Dialog.Title>
+            <button className="ib" data-a="mclose" aria-label={t("关闭")} disabled={busy} onClick={dismiss}>
+              <Icon name="x" />
+            </button>
+          </header>
+          {sub ? <Dialog.Description className={`sub ${subClass || ''}`}>{sub}</Dialog.Description> : null}
+          <div className="bdy" inert={busy ? true : undefined}>{children}</div>
+          <footer inert={busy ? true : undefined}>{footer}</footer>
+        </Dialog.Content>
       </div>
-    </div>
+    </Dialog.Root>
   )
 }
 
@@ -441,7 +456,7 @@ export function NewProjectDialog({
               {agents.map((item) => {
                 const off = !item.installed
                 return (
-                  <button
+                  <MenuItem
                     type="button"
                     key={item.id}
                     role="option"
@@ -457,7 +472,7 @@ export function NewProjectDialog({
                   >
                     {item.name}
                     {off ? t("（未找到命令）") : ''}
-                  </button>
+                  </MenuItem>
                 )
               })}
             </MenuSurface>

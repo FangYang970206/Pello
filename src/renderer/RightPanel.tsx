@@ -1,5 +1,8 @@
+import * as RadioGroup from '@radix-ui/react-radio-group'
+import * as Toggle from '@radix-ui/react-toggle'
+import { activateRadioOnEnter } from './radio-interaction'
 import { contextMenuPoint, isContextMenuKey } from './menu-interaction'
-import { MenuSurface } from './MenuSurface'
+import { MenuItem, MenuSurface } from './MenuSurface'
 import { t } from '../shared/i18n'
 import type { MenuPoint } from '../shared/api'
 import type { GitFile, GitPanel, Host, Project, ProjectSearchOptions, SearchLocation, TerminalLibraryEntry, TransferSnapshot, TreeNode } from '../shared/types'
@@ -238,10 +241,14 @@ export function RightPanel({
       input?.focus(); input?.select()
     }
   }, [searchFocus, mode, project.id])
-  useEffect(() => { if (mode === 'search') contentInput.current?.focus() }, [mode])
-  function searchAction() {
-    onMode('search')
-    contentInput.current?.focus()
+  const focusContentOnModeChange = useRef(false)
+  useLayoutEffect(() => {
+    if (mode === 'search' && focusContentOnModeChange.current) contentInput.current?.focus()
+    focusContentOnModeChange.current = false
+  }, [mode])
+  function focusContentSearch() {
+    if (mode === 'search') contentInput.current?.focus()
+    else focusContentOnModeChange.current = true
   }
   const [search, setSearch] = useState<{ projectId: string; query: string; items: TreeNode[]; loading: boolean; error: string }>({ projectId: '', query: '', items: [], loading: false, error: '' })
   useEffect(() => {
@@ -548,9 +555,9 @@ export function RightPanel({
         <div className="project-search-input">
           <input ref={contentInput} aria-label={t("搜索内容")} placeholder={t("搜索")} maxLength={500} value={contentQuery} onChange={(event) => setContentQueries((current) => ({ ...current, [project.id]: event.target.value }))} />
           <div className="project-search-options" role="group" aria-label={t("搜索选项")}>
-            <button className="ib" aria-label={t("区分大小写")} title={t("区分大小写")} aria-pressed={sensitive} onClick={() => updateSearch({ sensitive: !sensitive })}><Icon name="match-case" /></button>
-            <button className="ib" aria-label={t("全字匹配")} title={t("全字匹配")} aria-pressed={whole} onClick={() => updateSearch({ whole: !whole })}><Icon name="whole-word" /></button>
-            <button className="ib" aria-label={t("使用正则表达式")} title={t("使用正则表达式")} aria-pressed={regex} onClick={() => updateSearch({ regex: !regex })}><Icon name="regex" /></button>
+            <Toggle.Root className="ib" aria-label={t("区分大小写")} title={t("区分大小写")} pressed={sensitive} onPressedChange={(sensitive) => updateSearch({ sensitive })}><Icon name="match-case" /></Toggle.Root>
+            <Toggle.Root className="ib" aria-label={t("全字匹配")} title={t("全字匹配")} pressed={whole} onPressedChange={(whole) => updateSearch({ whole })}><Icon name="whole-word" /></Toggle.Root>
+            <Toggle.Root className="ib" aria-label={t("使用正则表达式")} title={t("使用正则表达式")} pressed={regex} onPressedChange={(regex) => updateSearch({ regex })}><Icon name="regex" /></Toggle.Root>
           </div>
         </div>
       </div>
@@ -617,20 +624,30 @@ export function RightPanel({
           }
         }} />
       <div className="rh">
-        <div className="mode-cluster seg plain-seg" role="radiogroup" aria-label={t("文件面板模式")}>
-          <button className={mode === 'files' ? 'on' : ''} role="radio" aria-checked={mode === 'files'} aria-label={t("文件")} title={t("文件")} data-a="rmode" data-id="files" onClick={() => onMode('files')}>
+        <RadioGroup.Root className="mode-cluster seg plain-seg" aria-label={t("文件面板模式")} orientation="horizontal" value={mode} onValueChange={(value) => onMode(value as RightPanelMode)}
+          onKeyDown={(event) => activateRadioOnEnter(event, (item) => {
+            if (item === searchButton.current) focusContentSearch()
+          })}>
+          <RadioGroup.Item value="files" className={mode === 'files' ? 'on' : ''} aria-label={t("文件")} title={t("文件")} data-a="rmode" data-id="files">
             <Icon name="file" className="s" />
-          </button>
-          <button className={mode === 'changes' ? 'on' : ''} role="radio" aria-checked={mode === 'changes'} aria-label={t("变更")} title={t("变更")} data-a="rmode" data-id="changes" onClick={() => onMode('changes')}>
+          </RadioGroup.Item>
+          <RadioGroup.Item value="changes" className={mode === 'changes' ? 'on' : ''} aria-label={t("变更")} title={t("变更")} data-a="rmode" data-id="changes">
             <Icon name="changes" className="s" />
-          </button>
-          <button ref={searchButton} className={mode === 'search' ? 'on' : ''} role="radio" aria-checked={mode === 'search'} data-a="file-search" aria-label={t("搜索内容")} title={t("搜索内容")} onClick={searchAction}>
+          </RadioGroup.Item>
+          <RadioGroup.Item ref={searchButton} value="search" className={mode === 'search' ? 'on' : ''} data-a="file-search" aria-label={t("搜索内容")} title={t("搜索内容")} onClick={(event) => { if (event.detail > 0) focusContentSearch() }}
+            onKeyDown={(event) => {
+              if (event.key === ' ' && !event.nativeEvent.isComposing) {
+                event.preventDefault()
+                focusContentSearch()
+                onMode('search')
+              }
+            }}>
             <Icon name="search" className="s" />
-          </button>
-          <button className={mode === 'snippets' ? 'on' : ''} role="radio" aria-checked={mode === 'snippets'} data-a="rmode" data-id="snippets" aria-label={t("常用文本")} title={t("常用文本")} onClick={() => onMode('snippets')}>
+          </RadioGroup.Item>
+          <RadioGroup.Item value="snippets" className={mode === 'snippets' ? 'on' : ''} data-a="rmode" data-id="snippets" aria-label={t("常用文本")} title={t("常用文本")}>
             <Icon name="snippets" className="s" />
-          </button>
-        </div>
+          </RadioGroup.Item>
+        </RadioGroup.Root>
         <span className="grow" />
         <button className="ib" data-a="right" title={t("收起面板")} aria-label={t("收起文件面板")} onClick={onCollapse}>
           <Icon name="panel" />
@@ -638,18 +655,18 @@ export function RightPanel({
       </div>
       {context && mode !== 'snippets' ? <div className="terminal-file-context" role="status" title={`${context.user}@${context.hostname} · ${context.cwd}`}><Icon name="server" className="s" /><span>{context.user}@{context.hostname}<small>{context.cwd}</small></span></div> : null}
       {menu ? <MenuSurface ref={menuRef} className="git-change-menu" label={t("Git 变更操作")}>
-        <button type="button" className="row" role="menuitem" disabled={!menuPaths.length} onClick={() => {
+        <MenuItem type="button" className="row" role="menuitem" disabled={!menuPaths.length} onClick={() => {
           setChangeMenu(undefined)
           onRevertChanges(project.id, menuPaths)
-        }}>{t("还原")}</button>
-        <button type="button" className="row" role="menuitem" disabled={!menuPaths.length} onClick={() => {
+        }}>{t("还原")}</MenuItem>
+        <MenuItem type="button" className="row" role="menuitem" disabled={!menuPaths.length} onClick={() => {
           setChangeMenu(undefined)
           onTrash(project.id, menu.row.path.replace(/\/$/, ''), !menu.row.file)
-        }}>{t("删除")}</button>
-        <button type="button" className="row" role="menuitem" disabled={!menuPaths.length} onClick={() => {
+        }}>{t("删除")}</MenuItem>
+        <MenuItem type="button" className="row" role="menuitem" disabled={!menuPaths.length} onClick={() => {
           setChangeMenu(undefined)
           onIgnoreChange(project.id, menu.row.path.replace(/\/$/, ''), !menu.row.file, menu.repository)
-        }}>{t("忽略")}</button>
+        }}>{t("忽略")}</MenuItem>
       </MenuSurface> : null}
       {body}
       {moving ? <MoveEntryDialog projectId={moving.projectId} path={moving.path} directory={moving.dir} onCancel={() => setMoving(null)} onMove={async (parent) => { await onMove(moving.projectId, moving.path, parent, moving.dir); setMoving(null) }} /> : null}

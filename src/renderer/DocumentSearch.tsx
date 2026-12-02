@@ -1,3 +1,4 @@
+import * as Toggle from '@radix-ui/react-toggle'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { t } from '../shared/i18n'
 import { replaceMatches, textMatches, type TextMatch } from '../shared/search'
@@ -86,7 +87,7 @@ export function DocumentSearch({ search, scope }: { search: DocumentSearchState;
     <div className="document-search-row">
       <div className="search-input">
       <input ref={search.input} className="tx search-query" aria-label={t("查找内容")} placeholder={t("查找内容")} value={search.query} onChange={(event) => search.setQuery(event.target.value)} />
-      <button className={`ib search-case${search.sensitive ? ' on' : ''}`} aria-label={t("区分大小写")} title={t("区分大小写")} aria-pressed={search.sensitive} onClick={() => search.setSensitive(!search.sensitive)}>Aa</button>
+      <Toggle.Root className={`ib search-case${search.sensitive ? ' on' : ''}`} aria-label={t("区分大小写")} title={t("区分大小写")} pressed={search.sensitive} onPressedChange={search.setSensitive}>Aa</Toggle.Root>
       </div>
       <span className="search-count" role="status" aria-live="polite" title={count}>{count}</span>
       <button className="ib" aria-label={t("上一个匹配")} title={t("上一个匹配")} disabled={!search.matches.length} onClick={() => search.move(-1)}><Icon name="up" /></button>

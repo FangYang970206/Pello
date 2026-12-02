@@ -1,4 +1,5 @@
-import { MenuSurface } from './MenuSurface'
+import { SettingsSwitch } from './SettingsSwitch'
+import { MenuItem, MenuSurface } from './MenuSurface'
 import { t } from '../shared/i18n'
 import { useState, type ReactNode } from 'react'
 import { useAnchoredMenu } from './useAnchoredMenu'
@@ -147,12 +148,12 @@ export function SettingsView({
             <Row
               title={t("结束进程前确认")}
               desc={t("防止误杀正在运行的 Agent")}
-              control={<button className={`switch ${settings.confirmKill ? 'on' : ''}`} role="switch" aria-checked={settings.confirmKill} aria-label={t("结束进程前确认")} data-a="swset" data-k="confirmKill" onClick={() => onSettings({ ...settings, confirmKill: !settings.confirmKill })} />}
+              control={<SettingsSwitch checked={settings.confirmKill} aria-label={t("结束进程前确认")} data-a="swset" data-k="confirmKill" onCheckedChange={(confirmKill) => void onSettings({ ...settings, confirmKill })} />}
             />
             <Row
               title={t("启动时恢复终端")}
               desc={t("重新打开项目时按原命令启动")}
-              control={<button className={`switch ${settings.restore ? 'on' : ''}`} role="switch" aria-checked={settings.restore} aria-label={t("启动时恢复终端")} data-a="swset" data-k="restore" onClick={() => onSettings({ ...settings, restore: !settings.restore })} />}
+              control={<SettingsSwitch checked={settings.restore} aria-label={t("启动时恢复终端")} data-a="swset" data-k="restore" onCheckedChange={(restore) => void onSettings({ ...settings, restore })} />}
             />
           </div>
         </div>
@@ -174,7 +175,7 @@ export function SettingsView({
                       {agentChoices.map((item) => {
                         const off = !item.installed
                         return (
-                          <button
+                          <MenuItem
                             type="button"
                             key={item.id}
                             role="option"
@@ -191,7 +192,7 @@ export function SettingsView({
                           >
                             {item.name}
                             {off ? t("（未找到命令）") : ''}
-                          </button>
+                          </MenuItem>
                         )
                       })}
                     </MenuSurface>

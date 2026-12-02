@@ -52,7 +52,7 @@ try {
     return {
       width: tabs.width, subtitleGap: lead.top - heading.bottom, tabsGap: tabs.top - lead.bottom,
       labelGap: label.top - tabs.bottom, selectGap: host.top - label.bottom, hostWidth: host.width,
-      underline: getComputedStyle(column.querySelector('.executor-tabs [aria-pressed=true]'), '::after').height
+      underline: getComputedStyle(column.querySelector('.executor-tabs [aria-selected=true]'), '::after').height
     }
   })
   for (const [key, expected] of Object.entries({ width: 760, subtitleGap: 6, tabsGap: 24, labelGap: 18, selectGap: 5, hostWidth: 218 })) {
@@ -60,7 +60,13 @@ try {
   }
   assert.equal(header.underline, '2px')
   await page.screenshot({ path: path.join(output, 'executors.png'), animations: 'disabled' })
-  await page.getByRole('button', { name: '模板管理', exact: true }).click()
+  const executorsTab = page.getByRole('tab', { name: '执行器列表', exact: true })
+  const templatesTab = page.getByRole('tab', { name: '模板管理', exact: true })
+  await executorsTab.press('ArrowRight')
+  assert.equal(await executorsTab.getAttribute('aria-selected'), 'true')
+  assert.equal(await templatesTab.evaluate((node) => document.activeElement === node), true)
+  await page.keyboard.press('Enter')
+  assert.equal(await templatesTab.getAttribute('aria-selected'), 'true')
   await page.getByText('使用此模板的执行器', { exact: true }).waitFor()
   await page.screenshot({ path: path.join(output, 'templates.png'), animations: 'disabled' })
   await page.getByRole('button', { name: '新建模板', exact: true }).click()
@@ -80,7 +86,7 @@ try {
   await dialog.waitFor({ state: 'detached' })
   const template = (await state()).templates.find((item) => item.name === 'Team profile')
   assert.equal(template.mcpPath, mcpPath)
-  await page.getByRole('button', { name: '执行器列表' }).click()
+  await page.getByRole('tab', { name: '执行器列表' }).click()
   await page.getByLabel('Claude Code 的高级属性模板').selectOption(template.id)
   await page.waitForFunction(async (id) => (await window.awb.getState()).db.templateBindings.some((row) => row.executorId === 'claude' && row.templateId === id), template.id)
   await page.getByLabel('Legacy executor 的高级属性模板').selectOption(template.id)
@@ -137,7 +143,7 @@ try {
     assert.ok(fit.wraps && fit.fits && Math.abs(fit.width - fit.available) < 1, JSON.stringify(fit))
     await page.screenshot({ path: path.join(output, `executors-narrow-${theme}-${width}.png`), animations: 'disabled' })
     await page.evaluate(() => { document.querySelector('.scol').style.maxWidth = '' })
-    await page.getByRole('button', { name: /^(Templates|模板管理)$/ }).click()
+    await page.getByRole('tab', { name: /^(Templates|模板管理)$/ }).click()
     const edit = page.getByRole('button', { name: /^(Edit template|编辑模板) Team profile$/ })
     await edit.click()
     dialog = page.getByRole('dialog')
@@ -189,7 +195,7 @@ try {
   assert.ok((await state()).templates.some((item) => item.id === template.id))
   assert.ok((await state()).templateBindings.some((item) => item.templateId === template.id))
   await page.click('[data-a=sec][data-id=agents]')
-  await page.getByRole('button', { name: '模板管理', exact: true }).click()
+  await page.getByRole('tab', { name: '模板管理', exact: true }).click()
   await page.getByRole('button', { name: '删除模板 Team profile', exact: true }).click()
   dialog = page.getByRole('dialog')
   assert.match(await dialog.innerText(), /Claude Code.*原生默认位置/s)

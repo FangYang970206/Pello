@@ -75,6 +75,9 @@ kbd {
 .menu-surface[popover] {
   position: fixed;
   inset: auto;
+}
+
+.menu-surface {
   margin: 0;
   padding: 4px;
   overflow: auto;
@@ -98,6 +101,12 @@ kbd {
   font: inherit;
   text-align: start;
 }
+.radix-menu {
+  z-index: 55;
+  width: min(180px, var(--radix-dropdown-menu-content-available-width));
+  max-height: min(240px, var(--radix-dropdown-menu-content-available-height));
+}
+.menu-surface button[data-highlighted],
 .menu-surface button:hover:not(:disabled):not([aria-disabled=true]) { background: var(--hover); }
 .menu-surface button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .menu-surface button[aria-selected=true] { background: var(--sel); }

@@ -1,5 +1,5 @@
 import { contextMenuPoint, isContextMenuKey } from './menu-interaction'
-import { MenuSurface } from './MenuSurface'
+import { MenuItem, MenuSurface } from './MenuSurface'
 import { t } from '../shared/i18n'
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import type { AgentInfo, Host, Project, WorkSession } from '../shared/types'
@@ -19,8 +19,8 @@ function MachineFilter({ hosts, value, onChange }: { hosts: Host[]; value: strin
   return <>
     <button type="button" className="sidebar-machine-filter" aria-label={t("按机器筛选")} title={t("按机器筛选")} aria-haspopup="menu" aria-expanded={!!trigger} data-filtered={!!value} onClick={(event) => setTrigger(trigger ? undefined : event.currentTarget)}><Icon name="filter" className="s" /></button>
     {trigger ? <MenuSurface ref={menu} className="sidebar-filter-menu" label={t("按机器筛选")}>
-      <button role="menuitemcheckbox" aria-checked={!value} onClick={() => choose('')}><span className="filter-check">{!value ? <Icon name="check" className="s" /> : null}</span>{t("所有机器")}</button>
-      {hosts.map((host) => <button key={host.id} role="menuitemcheckbox" aria-checked={value === host.id} onClick={() => choose(host.id)}><span className="filter-check">{value === host.id ? <Icon name="check" className="s" /> : null}</span><span className="host-color-mark" data-color={hostColor(host.color)} aria-hidden="true" /><span className="grow">{host.id === 'local' ? t("本机") : host.name}</span></button>)}
+      <MenuItem role="menuitemcheckbox" aria-checked={!value} onClick={() => choose('')}><span className="filter-check">{!value ? <Icon name="check" className="s" /> : null}</span>{t("所有机器")}</MenuItem>
+      {hosts.map((host) => <MenuItem key={host.id} role="menuitemcheckbox" aria-checked={value === host.id} onClick={() => choose(host.id)}><span className="filter-check">{value === host.id ? <Icon name="check" className="s" /> : null}</span><span className="host-color-mark" data-color={hostColor(host.color)} aria-hidden="true" /><span className="grow">{host.id === 'local' ? t("本机") : host.name}</span></MenuItem>)}
     </MenuSurface> : null}
   </>
 }
@@ -152,7 +152,7 @@ export function ProjectSidebar(props: Props) {
       {temporaryOpen ? <div className="sidebar-sessions">{temporaryProjects.flatMap((project) => (sessions[project.id] ?? [{ id: legacySessionId(project.id), name: project.name }]).map((session) => sessionRow(project, session, true)))}{!temporaryProjects.length && temporaryFilter ? <p className="sidebar-empty">{t("此机器暂无临时会话")}</p> : null}</div> : null}
     </section>
     <div className="sidebar-section-heading agents-heading" {...recentContext}><button ref={recentTrigger} data-a="agents-toggle" aria-expanded={agentsOpen} onClick={() => setAgentsOpen(!agentsOpen)} onKeyDown={(event) => { if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); setAgentsOpen(event.key === 'ArrowRight') } }}><span className="sidebar-heading-label">{t("最近")}</span><Icon name="chev" className={`s chev sidebar-disclosure${agentsOpen ? ' open' : ''}`} /></button>
-      {menuId === 'agents-filter' ? <MenuSurface ref={recentMenu} label={t("筛选最近终端")}>{FILTERS.map((filter) => <button key={filter.id} role="menuitemcheckbox" aria-checked={filters.includes(filter.id)} onClick={() => setFilters((value) => value.includes(filter.id) ? value.filter((item) => item !== filter.id) : [...value, filter.id])}><span className="filter-check">{filters.includes(filter.id) ? <Icon name="check" className="s" /> : null}</span>{filter.name}</button>)}</MenuSurface> : null}
+      {menuId === 'agents-filter' ? <MenuSurface ref={recentMenu} label={t("筛选最近终端")}>{FILTERS.map((filter) => <MenuItem key={filter.id} role="menuitemcheckbox" aria-checked={filters.includes(filter.id)} onClick={() => setFilters((value) => value.includes(filter.id) ? value.filter((item) => item !== filter.id) : [...value, filter.id])}><span className="filter-check">{filters.includes(filter.id) ? <Icon name="check" className="s" /> : null}</span>{filter.name}</MenuItem>)}</MenuSurface> : null}
     </div>
     {agentsOpen ? <div className="sidebar-agents">{visible.map((term) => {
       const project = projects.find((item) => item.id === term.projectId)

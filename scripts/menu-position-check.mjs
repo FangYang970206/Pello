@@ -59,7 +59,8 @@ try {
     }, selector)
   }
   async function measure(name, anchor, theme, width, alignSidebar = false) {
-    const menu = page.locator('.menu-surface:popover-open')
+    const selector = name.startsWith('skill') ? '.resource-menu[data-state=open]' : '.menu-surface:popover-open'
+    const menu = page.locator(selector)
     await menu.waitFor()
     const surface = await menu.evaluate((element) => {
       const container = getComputedStyle(element), item = getComputedStyle(element.querySelector('button'))
@@ -71,7 +72,7 @@ try {
     assert.equal(surface[6], surface[7])
     // Wait for layout/focus scroll events, rather than accepting initial inline coordinates.
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
-    const g = await geometry(anchor, ':popover-open'), { anchor: a, menu: m, viewport: v } = g
+    const g = await geometry(anchor, selector), { anchor: a, menu: m, viewport: v } = g
     const expectedX = alignSidebar ? await page.locator('.plist').evaluate((node) => node.getBoundingClientRect().left) : a.x
     const x = Math.max(12, Math.min(expectedX, v.width - m.width - 12))
     const below = v.height - a.y - a.height - 12
@@ -84,7 +85,8 @@ try {
     measurements.push({ name, theme, width, ...g })
     await page.screenshot({ path: path.join(shots, `${name}-${theme}-${width}.png`) })
     await page.keyboard.press('Escape')
-    assert.equal(await anchor.evaluate((node) => node === document.activeElement), true, `${label}: Escape returns focus`)
+    await page.waitForFunction((node) => document.activeElement === node, await anchor.elementHandle())
+    assert.equal(await menu.count(), 0, `${label}: Escape dismisses the open menu`)
   }
   async function checkNative(name, owner, command, theme, width, sidebar = false) {
     await app.evaluate(() => { globalThis.__nativePlacement = null })
@@ -108,6 +110,19 @@ try {
       await page.click('[data-a=sec][data-id=skills]')
       const trigger = page.getByRole('button', { name: 'Skill 菜单 fixture-00', exact: true })
       await trigger.click(); await measure('skill', trigger, theme, width)
+      if (theme === 'light') {
+        await trigger.press('ArrowDown')
+        const actions = page.locator('.resource-menu').getByRole('menuitem')
+        await actions.first().waitFor()
+        await page.keyboard.press('End')
+        await page.waitForFunction((node) => document.activeElement === node, await actions.last().elementHandle())
+        await page.keyboard.press('Enter')
+        const confirm = page.getByRole('dialog', { name: '删除 Skill' })
+        await confirm.waitFor()
+        await page.keyboard.press('Escape')
+        await confirm.waitFor({ state: 'hidden' })
+        await page.waitForFunction((node) => document.activeElement === node, await trigger.elementHandle())
+      }
       await trigger.click()
       await page.locator('.scontent').evaluate((node) => { node.scrollTop += 40 })
       await measure('skill-after-scroll', trigger, theme, width)

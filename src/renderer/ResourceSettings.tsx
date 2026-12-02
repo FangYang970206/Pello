@@ -1,5 +1,7 @@
+import * as Tabs from '@radix-ui/react-tabs'
+import { SettingsSwitch } from './SettingsSwitch'
 import { t } from '../shared/i18n'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { PRESETS, hostDisplayName, type ResourcePage, type ResourceTarget, type ResourceItem, type ResourceDetail } from '../shared/types'
 import { executorTemplate } from '../shared/executor'
 import { ResourceMachineSelect } from './ResourceMachineSelect'
@@ -14,15 +16,27 @@ export function ResourceSettings({ kind, state, hostId, onHost, onManageTemplate
   kind: ResourceKind; state: ResourceSettingsState; hostId: string; onHost: (id: string) => void; onManageTemplate: (agent: string, id?: string) => void
 }) {
   const [agent, setAgent] = useState('claude')
+  const restoreAgentFocus = useRef(false)
+  const tabs = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    if (!restoreAgentFocus.current) return
+    restoreAgentFocus.current = false
+    tabs.current?.querySelector<HTMLElement>('[role=tab][aria-selected=true]')?.focus()
+  }, [agent])
   const currentAgent = [...PRESETS, ...state.custom].some((item) => item.id === agent) ? agent : 'claude'
   const template = executorTemplate(state, hostId, currentAgent)
   const host = state.hosts.find((item) => item.id === hostId)
   const key = JSON.stringify([host, currentAgent, template?.id, template?.name, template?.mcpPath, template?.skillPath, template?.skillConfigPath, template?.format, template?.skillAdapter])
-  return <ResourceScopeList key={key} kind={kind} state={state} hostId={hostId} agent={currentAgent} onAgent={setAgent} onHost={onHost} onManageTemplate={onManageTemplate} />
+  return <Tabs.Root ref={tabs} value={currentAgent} activationMode="manual" onValueChange={(next) => {
+    restoreAgentFocus.current = true
+    setAgent(next)
+  }}>
+    <ResourceScopeList key={key} kind={kind} state={state} hostId={hostId} agent={currentAgent} onHost={onHost} onManageTemplate={onManageTemplate} />
+  </Tabs.Root>
 }
 
-function ResourceScopeList({ kind, state, hostId, agent, onAgent, onHost, onManageTemplate }: {
-  kind: ResourceKind; state: ResourceSettingsState; hostId: string; agent: string; onAgent: (id: string) => void;
+function ResourceScopeList({ kind, state, hostId, agent, onHost, onManageTemplate }: {
+  kind: ResourceKind; state: ResourceSettingsState; hostId: string; agent: string;
   onHost: (id: string) => void; onManageTemplate: (agent: string, id?: string) => void
 }) {
   const scope = { hostId, executorId: agent }
@@ -106,39 +120,41 @@ function ResourceScopeList({ kind, state, hostId, agent, onAgent, onHost, onMana
       <span className="resource-header-actions">{kind === 'skills' ? <button className="btn" onClick={() => setRecommending(true)}>{t("推荐")}</button> : null}
         <button className="btn pri" aria-label={kind === 'mcp' ? t("添加 MCP") : undefined} onClick={() => setAdding(true)}>{t("添加")}</button></span>
     </div>
-    <div className="resource-agents" role="tablist" aria-label="Code Agent">
-      {choices.map((item) => <button key={item.id} className="btn" role="tab" aria-selected={agent === item.id}
-        onClick={() => onAgent(item.id)}>{item.name}</button>)}
-    </div>
-    <div className="resource-location"><Icon name={missing ? 'info' : 'file'} /><div>
-      {missing ? <span>{template ? t("模板尚未填写资源路径") : t("请为当前机器上的执行器选择模板")}</span> : <>
-        <b>{template?.name || t("原生默认")}</b>
-        {resourcePath ? <div className="mono resource-help">{resourcePath}</div> : null}
-      </>}
-    </div><button className="btn ghost settings-link" onClick={() => onManageTemplate(agent, missing ? template?.id : undefined)}>{template && missing ? t("编辑模板") : missing ? t("选择模板") : t("管理模板")}</button></div>
-    {adding ? <ResourceDistribution kind={kind} state={state} current={scope} currentValid={!missing && !!state.hosts.find((host) => host.id === hostId)?.on} onRefresh={() => setTick((value) => value + 1)} onClose={() => setAdding(false)} /> : null}
-    {error ? <p role="alert" className="file-error">{error}</p> : null}
-    {!error && !resourcePath && locationError ? <p role="alert" className="file-error">{locationError}</p> : null}
-    <div className="resource-controls">
-      <div className="settings-icon-field"><Icon name="search" /><input className="tx" type="search" aria-label={searchLabel} placeholder={searchLabel} value={query}
-        onChange={(event) => { setQuery(event.target.value); setPage(1) }} /></div>
-      {listing ? <span className="resource-help" role="status">{t("{{0}} 项", listing.total)}</span> : null}
-    </div>
-    {listing?.errors.map((value) => <p key={value} className="file-error" role="alert">{value}</p>)}
-    <div className="card" role="tabpanel" aria-label={`${target?.name || agent} ${kind}`}>
-      {!listing ? missing || error ? <div className="settings-empty"><strong>{missing ? t("尚未配置资源位置") : t("无法读取资源")}</strong>
-        {missing ? t("为当前机器和执行器选择模板后即可查看。") : null}</div> : <div className="settings-empty" role="status">{t("正在读取…")}</div> : listing.items.length ? listing.items.map((item) => <div className="srow resource-item" key={item.path + item.name}>
-        {kind === 'skills' ? <button className="resource-name resource-open" disabled={!!pending} onClick={(event) => void inspect(item, event.currentTarget)}>{item.name}</button> : <b className="resource-name">{item.name}</b>}<span className="grow" />
-        <button className="ib" aria-label={t("查看 {{0}} 详情", item.name)} disabled={!!pending} onClick={(event) => void inspect(item, event.currentTarget)}><Icon name="eye" /></button>
-        <button className={`switch ${item.enabled !== false ? 'on' : ''}`} role="switch" aria-checked={item.enabled !== false} aria-label={t("启用 {{0}}", item.name)} disabled={!!pending}
-          onClick={() => void toggle(item)} />
-        {kind === 'skills' && hostId === 'local' ? <ResourceItemMenu name={item.name} disabled={!!pending || busy} onOpen={() => void openFolder(item)} onDelete={() => { setDeleteError(''); setDeleting(item) }} /> : null}
-      </div>) : <div className="settings-empty"><strong>{query ? t("没有匹配的结果") : t("尚未发现 {{0}}", kind === 'mcp' ? 'MCP' : 'Skill')}</strong>
-        {query ? t("试试其他搜索词。") : t("使用「添加」把资源分发到这台机器。")}</div>}
-    </div>
-    {listing && listing.pages > 1 ? <div className="resource-pagination"><span>{t('共 {{0}} 项 · 第 {{1}} / {{2}} 页', listing.total, listing.page, listing.pages)}</span><span className="grow" />
-      <button className="btn sm" disabled={listing.page <= 1} onClick={() => setPage(listing.page - 1)}>{t("上一页")}</button>
-      <button className="btn sm" disabled={listing.page >= listing.pages} onClick={() => setPage(listing.page + 1)}>{t("下一页")}</button>
-    </div> : null}
+    <Tabs.List className="resource-agents" aria-label="Code Agent">
+      {choices.map((item) => <Tabs.Trigger key={item.id} className="btn" value={item.id}>{item.name}</Tabs.Trigger>)}
+    </Tabs.List>
+    {choices.filter((item) => item.id !== agent).map((item) => <Tabs.Content key={item.id} value={item.id} />)}
+    <Tabs.Content value={agent}>
+      <div className="resource-location"><Icon name={missing ? 'info' : 'file'} /><div>
+        {missing ? <span>{template ? t("模板尚未填写资源路径") : t("请为当前机器上的执行器选择模板")}</span> : <>
+          <b>{template?.name || t("原生默认")}</b>
+          {resourcePath ? <div className="mono resource-help">{resourcePath}</div> : null}
+        </>}
+      </div><button className="btn ghost settings-link" onClick={() => onManageTemplate(agent, missing ? template?.id : undefined)}>{template && missing ? t("编辑模板") : missing ? t("选择模板") : t("管理模板")}</button></div>
+      {adding ? <ResourceDistribution kind={kind} state={state} current={scope} currentValid={!missing && !!state.hosts.find((host) => host.id === hostId)?.on} onRefresh={() => setTick((value) => value + 1)} onClose={() => setAdding(false)} /> : null}
+      {error ? <p role="alert" className="file-error">{error}</p> : null}
+      {!error && !resourcePath && locationError ? <p role="alert" className="file-error">{locationError}</p> : null}
+      <div className="resource-controls">
+        <div className="settings-icon-field"><Icon name="search" /><input className="tx" type="search" aria-label={searchLabel} placeholder={searchLabel} value={query}
+          onChange={(event) => { setQuery(event.target.value); setPage(1) }} /></div>
+        {listing ? <span className="resource-help" role="status">{t("{{0}} 项", listing.total)}</span> : null}
+      </div>
+      {listing?.errors.map((value) => <p key={value} className="file-error" role="alert">{value}</p>)}
+      <div className="card">
+        {!listing ? missing || error ? <div className="settings-empty"><strong>{missing ? t("尚未配置资源位置") : t("无法读取资源")}</strong>
+          {missing ? t("为当前机器和执行器选择模板后即可查看。") : null}</div> : <div className="settings-empty" role="status">{t("正在读取…")}</div> : listing.items.length ? listing.items.map((item) => <div className="srow resource-item" key={item.path + item.name}>
+          {kind === 'skills' ? <button className="resource-name resource-open" disabled={!!pending} onClick={(event) => void inspect(item, event.currentTarget)}>{item.name}</button> : <b className="resource-name">{item.name}</b>}<span className="grow" />
+          <button className="ib" aria-label={t("查看 {{0}} 详情", item.name)} disabled={!!pending} onClick={(event) => void inspect(item, event.currentTarget)}><Icon name="eye" /></button>
+          <SettingsSwitch checked={item.enabled !== false} aria-label={t("启用 {{0}}", item.name)} disabled={!!pending}
+            onCheckedChange={() => void toggle(item)} />
+          {kind === 'skills' && hostId === 'local' ? <ResourceItemMenu name={item.name} disabled={!!pending || busy} onOpen={() => void openFolder(item)} onDelete={() => { setDeleteError(''); setDeleting(item) }} /> : null}
+        </div>) : <div className="settings-empty"><strong>{query ? t("没有匹配的结果") : t("尚未发现 {{0}}", kind === 'mcp' ? 'MCP' : 'Skill')}</strong>
+          {query ? t("试试其他搜索词。") : t("使用「添加」把资源分发到这台机器。")}</div>}
+      </div>
+      {listing && listing.pages > 1 ? <div className="resource-pagination"><span>{t('共 {{0}} 项 · 第 {{1}} / {{2}} 页', listing.total, listing.page, listing.pages)}</span><span className="grow" />
+        <button className="btn sm" disabled={listing.page <= 1} onClick={() => setPage(listing.page - 1)}>{t("上一页")}</button>
+        <button className="btn sm" disabled={listing.page >= listing.pages} onClick={() => setPage(listing.page + 1)}>{t("下一页")}</button>
+      </div> : null}
+    </Tabs.Content>
   </div>
 }

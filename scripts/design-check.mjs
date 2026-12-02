@@ -119,7 +119,7 @@ try {
       await page.click('[data-a=ce-more]')
       await shot('executor', theme, size)
       await closeDialog()
-      await page.getByRole('button', { name: '模板管理', exact: true }).click()
+      await page.getByRole('tab', { name: '模板管理', exact: true }).click()
       await page.getByRole('button', { name: '新建模板', exact: true }).click()
       await page.getByRole('button', { name: '添加变量', exact: true }).click()
       await shot('executor-template', theme, size)

@@ -1,3 +1,4 @@
+import { SettingsSwitch } from './SettingsSwitch'
 import { useEffect, useState } from 'react'
 import { t } from '../shared/i18n'
 import type { AppUpdateState, Settings } from '../shared/types'
@@ -40,9 +41,9 @@ export function AppUpdate({ settings, onSettings }: { settings: Settings; onSett
     setError(''); setActing(true)
     void action().catch(() => setError('action')).finally(() => setActing(false))
   }
-  const toggle = async () => {
+  const toggle = async (checked: boolean) => {
     setError(''); setSaving(true)
-    try { if (!await onSettings({ ...settings, autoCheckUpdates: !settings.autoCheckUpdates }, { inlineError: true })) setError('save') }
+    try { if (!await onSettings({ ...settings, autoCheckUpdates: checked }, { inlineError: true })) setError('save') }
     catch { setError('save') }
     finally { setSaving(false) }
   }
@@ -51,7 +52,7 @@ export function AppUpdate({ settings, onSettings }: { settings: Settings; onSett
     <div className="card">
       <div className="srow">
         <div className="lt"><b>{t("自动检查更新")}</b><small>{t("启动后及每6小时检查新版本，关闭后仍可手动检查")}</small></div>
-        <button type="button" className={`switch ${settings.autoCheckUpdates ? 'on' : ''}`} role="switch" aria-checked={settings.autoCheckUpdates} aria-label={t("自动检查更新")} disabled={saving} onClick={() => void toggle()} />
+        <SettingsSwitch checked={settings.autoCheckUpdates} aria-label={t("自动检查更新")} disabled={saving} onCheckedChange={(checked) => void toggle(checked)} />
       </div>
       <div className="srow app-update-status">
         <div className="lt" role="status"><b>{updateStatus(state)}</b>{state.phase === 'error' && state.version ? <small>{t("可用版本 {{0}}", state.version)}</small> : null}</div>

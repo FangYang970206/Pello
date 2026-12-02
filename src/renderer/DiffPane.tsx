@@ -1,3 +1,5 @@
+import * as RadioGroup from '@radix-ui/react-radio-group'
+import { activateRadioOnEnter } from './radio-interaction'
 import { t } from '../shared/i18n'
 import type { FileDiff } from '../shared/types'
 import { lcs, lineStats, segments, splitLines, type Seg, type SideRow } from '../shared/diff'
@@ -213,13 +215,13 @@ export function DiffPane({
         {document && isDirty(document) ? <span className="muted">{t("未保存")}</span> : null}
         <div className="diff-actions">
           <button className="ib" aria-label={t("保存文件")} title={document?.saving ? t("保存中…") : t("保存文件")} aria-busy={document?.saving || undefined} disabled={!document || document.saving || document.replacing} onClick={onSave}><Icon name="save" /></button>
-          <div className="diff-modes" role="radiogroup" aria-label={t("视图")}>
+          <RadioGroup.Root className="diff-modes" aria-label={t("视图")} orientation="horizontal" value={mode} onValueChange={(value) => onMode(value as typeof mode)} onKeyDown={activateRadioOnEnter}>
             {([['unified', t("统一")], ['split', t("并排")]] as const).map(([id, label]) => (
-              <button key={id} className={`ib${mode === id ? ' on' : ''}`} role="radio" aria-label={label} title={label} aria-checked={mode === id} data-a="dmode" data-id={id} onClick={() => onMode(id)}>
+              <RadioGroup.Item key={id} value={id} className={`ib${mode === id ? ' on' : ''}`} aria-label={label} title={label} data-a="dmode" data-id={id}>
                 <Icon name={id === 'split' ? 'split' : 'unified'} />
-              </button>
+              </RadioGroup.Item>
             ))}
-          </div>
+          </RadioGroup.Root>
           <button className="ib" data-a="discard" aria-label={t("还原更改")} title={t("还原更改")} onClick={onDiscard}>
             <Icon name="revert" />
           </button>
