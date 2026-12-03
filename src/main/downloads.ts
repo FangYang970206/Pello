@@ -3,7 +3,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { TransferSnapshot } from '../shared/types'
-import type { Target } from './git'
+import type { Target } from './project-paths'
 import { downloadRemoteDirectory, downloadRemoteFile } from './remote-file'
 
 type Entry = { source: string; destination: string; kind: 'file' | 'directory' | 'tree' }
@@ -16,8 +16,9 @@ export class DownloadManager {
   private pending = new Set<Promise<void>>()
   constructor(private context: (projectId: string) => Context, private update: (snapshot: TransferSnapshot) => void) {}
 
-  async start(projectId: string, source: string, destination: string, directory: boolean): Promise<string> {
+  async start(projectId: string, source: string, destination: string, directory: boolean, identity = this.context(projectId).identity): Promise<string> {
     const anchor = await fs.realpath(directory ? destination : path.dirname(destination))
+    if (this.context(projectId).identity !== identity) throw new Error(t("项目环境已更改"))
     const entry: Entry = { source, destination: directory ? anchor : path.join(anchor, path.basename(destination)), kind: directory ? 'tree' : 'file' }
     return this.run(projectId, anchor, [entry])
   }
@@ -49,9 +50,12 @@ export class DownloadManager {
       if (error) history.failed.push(entry)
       snapshot.items.push({ source: entry.source, destination: entry.destination, status: error ? 'failed' : 'done', ...(error ? { error } : {}) }); emit()
     }
-    const check = async (entry: Entry) => {
+    const validate = () => {
       if (controller.signal.aborted) throw new Error(t("传输已取消"))
       if (this.context(projectId).identity !== identity) throw new Error(t("项目环境已更改"))
+    }
+    const check = async (entry: Entry) => {
+      validate()
       const parent = entry.kind === 'tree' ? entry.destination : path.dirname(entry.destination)
       const relative = path.relative(anchor, parent)
       if (relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) throw new Error(t("下载位置超出所选目录"))
@@ -67,10 +71,10 @@ export class DownloadManager {
           try {
             await check(entry)
             if (entry.kind === 'tree') {
-              await downloadRemoteDirectory(target, entry.source, entry.destination, controller.signal, progress, (source, destination, error, directory) => result({ source, destination, kind: directory ? 'directory' : 'file' }, error))
+              await downloadRemoteDirectory(target, entry.source, entry.destination, controller.signal, progress, (source, destination, error, directory) => result({ source, destination, kind: directory ? 'directory' : 'file' }, error), validate)
             } else {
-              if (entry.kind === 'directory') await fs.mkdir(entry.destination)
-              else await downloadRemoteFile(target, entry.source, entry.destination, controller.signal, (bytes) => progress(entry.source, bytes), true)
+              if (entry.kind === 'directory') { validate(); await fs.mkdir(entry.destination) }
+              else await downloadRemoteFile(target, entry.source, entry.destination, controller.signal, (bytes) => progress(entry.source, bytes), true, validate)
               result(entry)
             }
           } catch (error) {

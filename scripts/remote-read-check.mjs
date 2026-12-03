@@ -72,8 +72,7 @@ try {
 const cleanRelative = (path: string) => path
 const owningRepository = async (target: object, relative: string) => ({ target, relative })
 const showHead = async () => 'base'
-const readRemote = async () => ({ text: '', missing: false, binary: false, tooBig: true })
-const readLocal = readRemote
+const readDiffFile = async () => ({ text: '', missing: false, binary: false, tooBig: true })
 ${source.slice(start, end)}`
   })
   assert.equal((await gitDiff(target, 'too-large.txt', false)).tooBig, true, 'A metadata-only oversized remote file must never appear as an empty editable diff')

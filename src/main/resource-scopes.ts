@@ -8,7 +8,8 @@ import { machine, resourcePath } from './executor-templates'
 import { ResourceDuplicate, ResourceManager, nativeResourceTargets } from './resources'
 import { readMcpImport, parseMcpImport } from './mcp-import'
 import { remoteResource, remoteSnapshot, type RemoteProfile } from './remote-resources'
-import { createTreeEntry, renameTreeEntry, targetFor } from './git'
+import { createTreeEntry, renameTreeEntry } from './project-tree'
+import { targetFor } from './project-paths'
 import { publishRemoteStage, removeRemoteStage, treeEntryVersion } from './remote-replace'
 import { uploadRemoteSources } from './remote-file'
 
@@ -17,6 +18,17 @@ type ResolvedScope = { host: Host; target: ResourceTarget; home: string; guard: 
 const emptyPaths = { mcpPath: '', skillPath: '', format: 'standard' as const }
 const rows = (db: Database) => [...PRESETS, ...db.custom]
 export const scopeOf = (scope: ResourceScope | string): ResourceScope => typeof scope === 'string' ? { hostId: 'local', executorId: scope } : scope
+
+function machineIdentity(host: Host): string {
+  return JSON.stringify([host.id, host.addr, host.user, host.port, host.platform, host.auth])
+}
+
+function resolveBinding(db: Database, scope: ResourceScope) {
+  const host = machine(db, scope.hostId, true)
+  const executor = rows(db).find((item) => item.id === scope.executorId)
+  if (!executor) throw new Error(t("执行器不存在"))
+  return { host, executor, template: executorTemplate(db, host.id, executor.id) }
+}
 
 function localCanonical(input: string): string {
   try { return fs.realpathSync.native(input) }
@@ -33,13 +45,13 @@ export class ScopedResources {
   constructor(private data: string, private database: () => Database) { this.local = new ResourceManager(data) }
 
   private guard(scope: ResourceScope) {
-    const material = () => {
-      const db = this.database(), host = machine(db, scope.hostId, true)
-      if (!rows(db).some((item) => item.id === scope.executorId)) throw new Error(t("执行器不存在"))
-      return JSON.stringify([host.id, host.addr, host.user, host.port, host.platform, host.auth, executorTemplate(db, host.id, scope.executorId)])
+    const identity = ({ host, template }: ReturnType<typeof resolveBinding>) => JSON.stringify([machineIdentity(host), template])
+    const before = identity(resolveBinding(this.database(), scope))
+    return () => {
+      const current = resolveBinding(this.database(), scope)
+      if (identity(current) !== before) throw new Error(t("资源目标已改变，请刷新后重试"))
+      return current
     }
-    const before = material()
-    return () => { if (material() !== before) throw new Error(t("资源目标已改变，请刷新后重试")) }
   }
   private async native(host: Host, signal?: AbortSignal) {
     if (host.id === 'local') return { targets: this.local.nativeTargets(), home: '' }
@@ -47,35 +59,30 @@ export class ScopedResources {
     const paths = host.platform === 'windows' ? path.win32 : path.posix
     return { targets: nativeResourceTargets(profile.home, profile.env, paths, (file) => file === profile.jsonc), home: profile.home }
   }
-  private describe(db: Database, scope: ResourceScope, defaults: ResourceTarget[]): ResourceTarget {
-    const id = scope.executorId
-    const executor = rows(db).find((item) => item.id === id)
-    if (!executor) throw new Error(t("执行器不存在"))
-    const template = executorTemplate(db, scope.hostId, id)
+  private describe({ host, executor, template }: ReturnType<typeof resolveBinding>, defaults: ResourceTarget[]): ResourceTarget {
+    const { id, name } = executor
     const resources = template ? { mcpPath: template.mcpPath, skillPath: template.skillPath, skillConfigPath: template.skillConfigPath,
       format: template.format, skillAdapter: template.skillAdapter } : defaults.find((item) => item.id === id) || emptyPaths
-    return { ...resources, id, name: executor.name, hostId: scope.hostId, templateName: template?.name }
+    return { ...resources, id, name, hostId: host.id, templateName: template?.name }
   }
   async targets(hostId: string): Promise<ResourceTarget[]> {
     const db = this.database(), host = machine(db, hostId, true)
     const { targets } = await this.native(host)
     const current = this.database()
     const updatedHost = machine(current, hostId, true)
-    if (['addr', 'user', 'port', 'platform', 'auth'].some((key) => host[key as keyof Host] !== updatedHost[key as keyof Host])) throw new Error(t("资源目标已改变，请刷新后重试"))
-    return rows(current).map((executor) => this.describe(current, { hostId, executorId: executor.id }, targets))
+    if (machineIdentity(host) !== machineIdentity(updatedHost)) throw new Error(t("资源目标已改变，请刷新后重试"))
+    return rows(current).map((executor) => this.describe({ host: updatedHost, executor, template: executorTemplate(current, hostId, executor.id) }, targets))
   }
   private async resolve(scope: ResourceScope, profiles = new Map<string, ReturnType<ScopedResources['native']>>(), guard = this.guard(scope), signal?: AbortSignal): Promise<ResolvedScope> {
-    guard()
-    const db = this.database(), host = machine(db, scope.hostId, true)
+    const { host, template } = guard()
     // An explicit template needs no profile lookup. Native targets share one per host and distribution.
     let profile = profiles.get(host.id)
-    if (!profile && !executorTemplate(db, host.id, scope.executorId) && PRESETS.some((item) => item.id === scope.executorId)) {
+    if (!profile && !template && PRESETS.some((item) => item.id === scope.executorId)) {
       profile = this.native(host, signal)
       profiles.set(host.id, profile)
     }
     const { targets, home } = profile ? await profile : { targets: [], home: '' }
-    guard()
-    return { host, target: this.describe(db, scope, targets), home, guard }
+    return { host, target: this.describe(guard(), targets), home, guard }
   }
   private async manager(context: ResolvedScope, kind: ResourceKind, signal?: AbortSignal) {
     const { host, target, home, guard } = context
@@ -119,7 +126,7 @@ export class ScopedResources {
     const file = resourcePath(source, host.platform)
     const snapshot = await remoteSnapshot(host, [file], [])
     const current = machine(this.database(), hostId, true)
-    if (['addr', 'user', 'port', 'platform', 'auth'].some((key) => host[key as keyof Host] !== current[key as keyof Host])) throw new Error(t("资源目标已改变，请刷新后重试"))
+    if (machineIdentity(host) !== machineIdentity(current)) throw new Error(t("资源目标已改变，请刷新后重试"))
     const content = snapshot.read(file)
     if (!snapshot.exists(file)) throw new Error(t("文件不存在"))
     return parseMcpImport(file, content)

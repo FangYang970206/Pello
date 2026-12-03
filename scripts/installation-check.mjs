@@ -20,7 +20,7 @@ const runtime = fs.mkdtempSync(path.join(root, 'runtime-'))
 const identity = randomUUID()
 const executableBase = `PelloInstallationCheck-${identity}`
 const executableName = executableBase + '.exe'
-fs.cpSync(path.resolve('dist/win-unpacked'), runtime, { recursive: true })
+fs.cpSync(path.resolve(process.env.AWB_INSTALLATION_RUNTIME || 'dist/win-unpacked'), runtime, { recursive: true })
 fs.renameSync(path.join(runtime, 'Pello.exe'), path.join(runtime, executableName))
 await run(process.execPath, ['node_modules/electron-builder/out/cli/cli.js', '--win', 'nsis', '--x64', '--prepackaged', runtime, '--publish', 'never',
   `-c.appId=com.pello.installationcheck.${identity}`, '-c.productName=PelloInstallationCheck', `-c.directories.output=${artifacts}`,

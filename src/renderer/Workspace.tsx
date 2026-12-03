@@ -1,13 +1,13 @@
 import { contextMenuPoint, isContextMenuKey } from './menu-interaction'
 import { t } from '../shared/i18n'
-import { useEffect, useRef, useState, type ComponentProps } from 'react'
+import { useEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
 import type { AgentInfo, FileDiff, ProcState, Project, SearchLocation, ShellKind, ThemeName } from '../shared/types'
 import { resolveAgent } from '../shared/types'
 import { Icon, Mark } from './icons'
 import { TerminalPane } from './TerminalPane'
 import { DiffPane } from './DiffPane'
 import { FilePane } from './FilePane'
-import { documentKey, type DocumentDraft } from './documents'
+import { documentKey, isDirty, type DocumentDraft } from './documents'
 import type { MenuPoint, PaneLayoutOptions } from '../shared/api'
 import { sessionOf, workspaceKey } from '../shared/work-sessions'
 import { reconcileGroups, splitGroup, mergeGroups, moveGroupTab } from './workspace-layout'
@@ -33,8 +33,8 @@ export type TermTab = {
   agentSessionId?: string
   context?: import('../shared/types').TerminalContext | null
 }
-export type DiffTab = { id: string; type: 'diff'; projectId: string; sessionId: string; targetId?: string; path: string; dirty?: boolean; untracked?: boolean }
-export type FileTab = { id: string; type: 'file'; projectId: string; sessionId: string; targetId?: string; path: string; name?: string; dirty?: boolean; anchor?: string; location?: SearchLocation }
+export type DiffTab = { id: string; type: 'diff'; projectId: string; sessionId: string; targetId?: string; path: string; untracked?: boolean }
+export type FileTab = { id: string; type: 'file'; projectId: string; sessionId: string; targetId?: string; path: string; name?: string; anchor?: string; location?: SearchLocation }
 export type Tab = TermTab | DiffTab | FileTab
 export const fileTarget = (tab: Tab): string => tab.type !== 'term' && tab.targetId || tab.projectId
 export const tabWorkspace = (tab: Tab): string => workspaceKey(tab.projectId, sessionOf(tab))
@@ -131,6 +131,8 @@ export function Workspace({
   const mine = tabs.filter((tab) => tabWorkspace(tab) === layoutKey)
   const shown = mine.find((tab) => tab.id === active?.id) ?? mine[0]
   const tabById = new Map(mine.map((tab) => [tab.id, tab]))
+  const dirtyDocuments = useMemo(() => new Set(Object.keys(documents).filter((key) => isDirty(documents[key]))), [documents])
+  const isTabDirty = (tab: FileTab | DiffTab) => dirtyDocuments.has(documentKey(fileTarget(tab), tab.path))
   // Tab content keeps one parent and stable keys when its group changes.
   const terms = tabs.filter((tab): tab is TermTab => tab.type === 'term')
   const htmlTabs = tabs.filter((tab) => tab.type === 'file' && /\.html?$/i.test(tab.path))
@@ -207,7 +209,7 @@ export function Workspace({
         <>
           {!shown ? <WorkspaceTabs groupId="empty" index={0} focused style={{ width: '100%' }} tabs={[]} activeId="" agents={agents} installed={installed}
             rightOpen={rightOpen} onToggleRight={onToggleRight} onSelect={onSelect} onClose={onClose} onPaneMenu={(id, point) => void paneMenu(id, point)} onRenameTerm={onRenameTerm}
-            renaming={renaming} setRenaming={setRenaming} onMoveTab={(id) => moveTab(id, 'empty')} onNewTerm={onNewTerm} /> : null}
+            renaming={renaming} setRenaming={setRenaming} onMoveTab={(id) => moveTab(id, 'empty')} onNewTerm={onNewTerm} isTabDirty={isTabDirty} /> : null}
           {!shown ? (
             <div className="empty">
               <div className="in">
@@ -234,7 +236,7 @@ export function Workspace({
             <div className="panes" data-split={groups.length > 1} hidden={!project || !shown} aria-busy={splitting || undefined}>
               {groups.map((group, index) => <WorkspaceTabs key={`group:${group.id}`} groupId={group.id} index={index} focused={group.tabs.includes(shown?.id || '')}
                 style={{ gridColumn: `${group.x + 1} / span ${group.width}`, gridRow: `${group.y + 1} / span ${group.height}` }}
-                tabs={group.tabs.map((id) => tabById.get(id)!)} activeId={group.active} agents={agents} installed={installed}
+                tabs={group.tabs.map((id) => tabById.get(id)!)} activeId={group.active} agents={agents} installed={installed} isTabDirty={isTabDirty}
                 rightOpen={rightOpen} onToggleRight={onToggleRight} onSelect={onSelect} onClose={onClose} onPaneMenu={(id, point) => void paneMenu(id, point)} onRenameTerm={onRenameTerm}
                 renaming={renaming} setRenaming={setRenaming} onMoveTab={(id, before) => moveTab(id, group.id, before)}
                 onNewTerm={() => { onSelect(group.active); onNewTerm() }} />)}

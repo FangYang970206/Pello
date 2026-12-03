@@ -1,7 +1,7 @@
 import { createInterface } from 'node:readline'
 import type { ContentSearchBatch, ContentSearchFile } from '../shared/types'
 import { t } from '../shared/i18n'
-import type { Target } from './git'
+import type { Target } from './project-paths'
 import { openRemoteStream } from './ssh'
 import { bashQuote } from './platform'
 import { contentPattern } from '../shared/content-matches'

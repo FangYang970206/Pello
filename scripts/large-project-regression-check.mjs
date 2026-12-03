@@ -32,7 +32,9 @@ const load = (file) => {
   new Function('require', 'module', 'exports', code)(require, module, module.exports)
   return module.exports
 }
-const { gitStatus, targetFor, readFile, writeFile, localFileNameCandidates } = load('src/main/git.ts')
+const { gitStatus, localFileNameCandidates } = load('src/main/git.ts')
+const { targetFor } = load('src/main/project-paths.ts')
+const { readFile, writeFile } = load('src/main/file-content.ts')
 const { ContentSearch } = load('src/main/content-search.ts')
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pello-scan-performance-'))
 const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', windowsHide: true })

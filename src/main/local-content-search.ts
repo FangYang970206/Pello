@@ -3,7 +3,7 @@ import type { ContentSearchFile } from '../shared/types'
 import { contentPattern, scanContent } from '../shared/content-matches'
 import { SearchPatternError } from './search-matcher'
 import { t } from '../shared/i18n'
-import type { Target } from './git'
+import type { Target } from './project-paths'
 
 type Event = { file?: ContentSearchFile; skipped?: number; errors?: number; limited?: boolean }
 type Config = { root: string; source: string; flags: string; regex: boolean; ignored: string[] }

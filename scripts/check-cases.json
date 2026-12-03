@@ -28,6 +28,7 @@
       "hotspot-performance-check",
       "hotspot-ui-check",
       "background-work-check",
+      "remote-filename-search-check",
       "large-project-regression-check"
     ],
     "installation": [

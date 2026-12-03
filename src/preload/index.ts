@@ -1,26 +1,32 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
-import type { PtyEvent } from '../shared/types'
 import type { WorkbenchApi } from '../shared/api'
 
+function subscribe<Args extends unknown[]>(channel: string, callback: (...args: Args) => void): () => void {
+  const listener = (_event: Electron.IpcRendererEvent, ...args: Args) => callback(...args)
+  ipcRenderer.on(channel, listener)
+  return () => { ipcRenderer.removeListener(channel, listener) }
+}
+
 const api: WorkbenchApi = {
+  // Desktop application and settings
   openHomepage: () => ipcRenderer.invoke('app:homepage'),
   appUpdateState: () => ipcRenderer.invoke('app:update-state'),
   checkAppUpdate: () => ipcRenderer.invoke('app:update-check'),
   downloadAppUpdate: () => ipcRenderer.invoke('app:update-download'),
   installAppUpdate: () => ipcRenderer.invoke('app:update-install'),
-  onAppUpdate: (cb) => {
-    const listener = (_event: unknown, state: import('../shared/types').AppUpdateState) => cb(state)
-    ipcRenderer.on('app:update', listener)
-    return () => { ipcRenderer.removeListener('app:update', listener) }
-  },
+  onAppUpdate: (cb) => subscribe('app:update', cb),
   getState: () => ipcRenderer.invoke('db:get'),
   updateTerminalLibrary: (change) => ipcRenderer.invoke('db:terminal-library', change),
   terminalLibraryMenu: (kind, x, y) => ipcRenderer.invoke('terminal-library:menu', kind, x, y),
   localShells: () => ipcRenderer.invoke('shells:local'),
   saveSettings: (settings) => ipcRenderer.invoke('db:settings', settings),
+
+  // Workspace and machines
   saveProjects: (projects) => ipcRenderer.invoke('db:projects', projects),
   saveCustom: (custom, bindings) => ipcRenderer.invoke('db:custom', custom, bindings),
   saveHosts: (hosts) => ipcRenderer.invoke('db:hosts', hosts),
+
+  // Executor templates and resources
   resourceTargets: (hostId) => ipcRenderer.invoke('resources:targets', hostId),
   saveTemplate: (template) => ipcRenderer.invoke('templates:save', template),
   bindTemplate: (scope, templateId) => ipcRenderer.invoke('templates:bind', scope, templateId),
@@ -46,6 +52,8 @@ const api: WorkbenchApi = {
   createTemporarySession: (root, hostId) => ipcRenderer.invoke('temporary:create', root, hostId),
   checkPath: (hostId, input) => ipcRenderer.invoke('path:check', hostId, input),
   listDir: (hostId, input) => ipcRenderer.invoke('path:list', hostId, input),
+
+  // Git and project files
   gitStatus: (projectId, rescan) => ipcRenderer.invoke('git:status', projectId, rescan),
   gitDiff: (projectId, rel, untracked) => ipcRenderer.invoke('git:diff', projectId, rel, untracked),
   gitDiscard: (projectId, rel, untracked) => ipcRenderer.invoke('git:discard', projectId, rel, untracked),
@@ -57,6 +65,8 @@ const api: WorkbenchApi = {
   treeRename: (projectId, rel, name, directory) => ipcRenderer.invoke('tree:rename', projectId, rel, name, directory),
   treeMove: (projectId, rel, parent, directory) => ipcRenderer.invoke('tree:move', projectId, rel, parent, directory),
   treeTrash: (projectId, rel, directory) => ipcRenderer.invoke('tree:trash', projectId, rel, directory),
+
+  // Transfers and replacement confirmation
   transferPick: (projectId, parent, kind) => ipcRenderer.invoke('transfer:pick', projectId, parent, kind),
   droppedFilePath: (file) => webUtils.getPathForFile(file),
   transferDrop: (projectId, parent, sources) => ipcRenderer.invoke('transfer:drop', projectId, parent, sources),
@@ -64,25 +74,21 @@ const api: WorkbenchApi = {
   transferDownload: (projectId, rel, directory) => ipcRenderer.invoke('transfer:download', projectId, rel, directory),
   transferDecide: (id, choice, applyToBatch) => ipcRenderer.invoke('transfer:decide', id, choice, applyToBatch),
   replacementReady: (id, allow) => ipcRenderer.send('file:replacement-ready', id, allow),
-  onReplacement: (cb) => {
-    const listener = (_event: Electron.IpcRendererEvent, event: Parameters<typeof cb>[0]) => cb(event)
-    ipcRenderer.on('file:replacement', listener)
-    return () => { ipcRenderer.removeListener('file:replacement', listener) }
-  },
+  onReplacement: (cb) => subscribe('file:replacement', cb),
   transferRetry: (id) => ipcRenderer.invoke('transfer:retry', id),
   transferKeepBoth: (id) => ipcRenderer.invoke('transfer:keep-both', id),
   transferDismiss: (id) => ipcRenderer.invoke('transfer:dismiss', id),
-  onTransfer: (cb) => {
-    const listener = (_event: unknown, payload: import('../shared/types').TransferSnapshot) => cb(payload)
-    ipcRenderer.on('transfer:update', listener)
-    return () => ipcRenderer.removeListener('transfer:update', listener)
-  },
+  onTransfer: (cb) => subscribe('transfer:update', cb),
+
+  // Project search
   treeSearchStart: (projectId, id, query) => ipcRenderer.invoke('tree:search-start', projectId, id, query),
   treeSearchNext: (id) => ipcRenderer.invoke('tree:search-next', id),
   treeSearchCancel: (id) => ipcRenderer.invoke('tree:search-cancel', id),
   contentSearchStart: (projectId, id, query, sensitive, regex, whole) => ipcRenderer.invoke('content:search-start', projectId, id, query, sensitive, regex, whole),
   contentSearchNext: (id) => ipcRenderer.invoke('content:search-next', id),
   contentSearchCancel: (id) => ipcRenderer.invoke('content:search-cancel', id),
+
+  // Documents and previews
   gitRefresh: (projectId, rel, stamp) => ipcRenderer.invoke('git:refresh', projectId, rel, stamp),
   gitRead: (projectId, rel) => ipcRenderer.invoke('git:read', projectId, rel),
   gitWrite: (projectId, rel, text, version) => ipcRenderer.invoke('git:write', projectId, rel, text, version),
@@ -97,11 +103,9 @@ const api: WorkbenchApi = {
   documentMenu: (options, point) => ipcRenderer.invoke('file:menu', options, point),
   documentLink: (projectId, source, href) => ipcRenderer.invoke('file:link', projectId, source, href),
   paneMenu: (options, point) => ipcRenderer.invoke('workspace:menu', options, point),
-  onPreviewCommand: (cb) => {
-    const listener = (_event: Electron.IpcRendererEvent, url: string, command: 'source' | 'reload') => cb(url, command)
-    ipcRenderer.on('file:preview-command', listener)
-    return () => ipcRenderer.removeListener('file:preview-command', listener)
-  },
+  onPreviewCommand: (cb) => subscribe('file:preview-command', cb),
+
+  // Terminal sessions and history
   ptyCreate: (req) => ipcRenderer.invoke('pty:create', req),
   ptyWrite: (id, data, binary) => ipcRenderer.send('pty:write', id, data, binary),
   ptyShiftEnter: (id) => ipcRenderer.send('pty:shift-enter', id),
@@ -113,26 +117,18 @@ const api: WorkbenchApi = {
   terminalHistory: (id) => ipcRenderer.invoke('terminal:history', id),
   exportTerminalHistory: (id) => ipcRenderer.invoke('terminal:export', id),
   saveTerminalHistory: (id, text) => ipcRenderer.send('terminal:history-save', id, text),
-  onFlushTerminalHistory: (cb) => {
-    const listener = () => { void cb().finally(() => ipcRenderer.send('terminal:history-flushed')) }
-    ipcRenderer.on('terminal:history-flush', listener)
-    return () => ipcRenderer.removeListener('terminal:history-flush', listener)
-  },
-  onPty: (cb) => {
-    const listener = (_event: unknown, payload: PtyEvent) => cb(payload)
-    ipcRenderer.on('pty:event', listener)
-    return () => ipcRenderer.removeListener('pty:event', listener)
-  },
+  onFlushTerminalHistory: (cb) => subscribe('terminal:history-flush', () => {
+    void cb().finally(() => ipcRenderer.send('terminal:history-flushed'))
+  }),
+  onPty: (cb) => subscribe('pty:event', cb),
   testExec: (req) => ipcRenderer.invoke('exec:test', req),
   testHost: (host) => ipcRenderer.invoke('host:test', host),
+
+  // Native window
   winMin: () => ipcRenderer.invoke('win:min'),
   winMax: () => ipcRenderer.invoke('win:max'),
   winClose: () => ipcRenderer.invoke('win:close'),
-  onCloseTab: (cb) => {
-    const listener = () => cb()
-    ipcRenderer.on('app:close-tab', listener)
-    return () => { ipcRenderer.removeListener('app:close-tab', listener) }
-  },
+  onCloseTab: (cb) => subscribe('app:close-tab', cb),
   winResize: (width, height) => ipcRenderer.invoke('win:resize', width, height),
   shot: (name) => ipcRenderer.invoke('app:shot', name),
   meta: () => ipcRenderer.invoke('app:meta')

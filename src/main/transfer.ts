@@ -8,7 +8,7 @@ import { pipeline } from 'node:stream/promises'
 import type { TransferItem, TransferSnapshot } from '../shared/types'
 
 import { ConflictPolicy, type ConflictChoice as Choice } from '../shared/file-conflicts'
-type Task = { controller: AbortController; snapshot: TransferSnapshot; root: string; keepBoth: boolean; decide?: (choice: Choice, applyToBatch: boolean) => void; completion?: Promise<void> }
+type Task = { controller: AbortController; snapshot: TransferSnapshot; root: string; keepBoth: boolean; validate?: () => void; decide?: (choice: Choice, applyToBatch: boolean) => void; completion?: Promise<void> }
 type Entry = { source: string; destination: string }
 
 /** Tracks local imports. The caller is responsible for authorizing sources and validating the project destination. */
@@ -17,15 +17,15 @@ export class TransferManager {
   private update: (snapshot: TransferSnapshot) => void
   constructor(update: (snapshot: TransferSnapshot) => void, private replace?: (projectId: string, destination: string, operation: () => Promise<void>, signal: AbortSignal) => Promise<void>) { this.update = update }
 
-  start(sources: string[], destination: string, projectId = ''): string {
+  start(sources: string[], destination: string, projectId = '', validate?: () => void): string {
     if (!sources.length) throw new Error(t("请选择文件或文件夹"))
-    return this.startEntries(sources.map((source) => ({ source, destination: path.join(destination, path.basename(source)) })), destination, projectId)
+    return this.startEntries(sources.map((source) => ({ source, destination: path.join(destination, path.basename(source)) })), destination, projectId, false, validate)
   }
 
-  private startEntries(entries: Entry[], destination: string, projectId: string, keepBoth = false): string {
+  private startEntries(entries: Entry[], destination: string, projectId: string, keepBoth: boolean, validate?: () => void): string {
     for (const [key, task] of this.tasks) if (this.tasks.size >= 50 && (task.snapshot.state === 'completed' || task.snapshot.state === 'cancelled')) this.tasks.delete(key)
     const id = randomUUID()
-    const task: Task = { controller: new AbortController(), root: destination, keepBoth, snapshot: { id, projectId, state: 'running', current: '', destination, bytes: 0, total: 0, items: [] } }
+    const task: Task = { controller: new AbortController(), root: destination, keepBoth, validate, snapshot: { id, projectId, state: 'running', current: '', destination, bytes: 0, total: 0, items: [] } }
     this.tasks.set(id, task)
     task.completion = this.execute(task, entries, destination)
     return id
@@ -46,6 +46,7 @@ export class TransferManager {
   context(id: string): { projectId: string; root: string } {
     const task = this.tasks.get(id)
     if (!task) throw new Error(t("传输任务不存在"))
+    task.validate?.()
     return { projectId: task.snapshot.projectId, root: task.root }
   }
   retry(id: string): string {
@@ -53,14 +54,14 @@ export class TransferManager {
     if (!task || (task.snapshot.state !== 'completed' && task.snapshot.state !== 'cancelled')) throw new Error(t("传输任务不存在或尚未结束"))
     const entries = task.snapshot.items.filter((item) => item.status === 'failed' && item.source && item.error !== '部分内容未能复制').map(({ source, destination }) => ({ source, destination }))
     if (!entries.length) throw new Error(t("没有可重试的失败项"))
-    return this.startEntries(entries, task.root, task.snapshot.projectId)
+    return this.startEntries(entries, task.root, task.snapshot.projectId, false, task.validate)
   }
   keepBoth(id: string): string {
     const task = this.tasks.get(id)
     if (!task || (task.snapshot.state !== 'completed' && task.snapshot.state !== 'cancelled')) throw new Error(t("传输任务不存在或尚未结束"))
     const entries = task.snapshot.items.filter((item) => item.status === 'conflict').map(({ source, destination }) => ({ source, destination }))
     if (!entries.length) throw new Error(t("没有同名冲突项"))
-    return this.startEntries(entries, task.root, task.snapshot.projectId, true)
+    return this.startEntries(entries, task.root, task.snapshot.projectId, true, task.validate)
   }
   private emit(task: Task): void { this.update({ ...task.snapshot, items: task.snapshot.items.map((item) => ({ ...item })) }) }
 
@@ -81,6 +82,7 @@ export class TransferManager {
       const resolved = await fsp.realpath(parent)
       const same = process.platform === 'win32' ? resolved.toLowerCase() === parent.toLowerCase() : resolved === parent
       if (!same) throw new Error(t("目标目录已变更或包含链接"))
+      task.validate?.()
     }
     const result = (source: string, target: string, status: TransferItem['status'], error?: string) => {
       task.snapshot.items.push({ source, destination: target, status, ...(error ? { error } : {}) })
@@ -110,6 +112,7 @@ export class TransferManager {
               await checkParent(path.join(target, '_'))
               break
             }
+            task.validate?.()
             try { await fsp.mkdir(target); break } catch (error) {
               if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
               if (!keepBoth) { result(source, target, 'conflict'); return }
@@ -145,6 +148,7 @@ export class TransferManager {
               await checkParent(target)
               const current = await fsp.lstat(target)
               if (!current.isFile() || current.isSymbolicLink() || current.dev !== expected.dev || current.ino !== expected.ino || current.size !== expected.size || current.mtimeMs !== expected.mtimeMs || current.ctimeMs !== expected.ctimeMs) throw new Error(t("目标文件已更改，请重新检查冲突"))
+              task.validate?.()
               await fsp.rename(temp, target)
             }, signal)
             result(source, target, 'done')
@@ -152,6 +156,7 @@ export class TransferManager {
           }
           const original = target
           for (let index = 0; ; index++) {
+            task.validate?.()
             try { await fsp.link(temp, target); break } catch (error) {
               if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
               if (!keepBoth) { result(source, target, 'conflict'); return }

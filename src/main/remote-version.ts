@@ -1,5 +1,5 @@
 import { t } from '../shared/i18n'
-import { treePath, type Target } from './git'
+import { treePath, type Target } from './project-paths'
 import { psQuote } from './platform'
 import { openRemoteStream } from './ssh'
 

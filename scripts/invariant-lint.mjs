@@ -74,26 +74,41 @@ export function checkInvariants(files) {
     'AWB006', ptyFile, 'Windows 关闭必须等待原生 PTY 退出回调，不能只等待 taskkill')
   require(hasString(named(pty, 'write'), 'latin1'), 'AWB007', ptyFile, '二进制鼠标输入必须保留字节，不转换为 UTF-8 文本')
   const mainFile = 'src/main/index.ts', main = source(mainFile)
-  const windowClose = called(main, 'on').find((call) => call.arguments[0]?.text === 'close' && called(call, 'closeAllSessions').length)
-  require(windowClose && called(windowClose, 'finally').some((call) => called(call, 'destroy').length) &&
-    called(windowClose, 'destroy').every((call) => call.pos > called(windowClose, 'closeAllSessions')[0].pos), 'AWB008', mainFile, '窗口销毁前完成会话清理；取消退出不清理进程')
-  const hostsWrite = nodes(main, (node) => ts.isBinaryExpression(node) && node.left.getText() === 'draft.hosts')[0]
-  require(hostsWrite && called(hostsWrite, 'rememberPassword').length && called(hostsWrite, 'publicHost').length, 'AWB009', mainFile, '密码加密保存，普通配置与 IPC 数据使用脱敏 Host')
+  const shutdownFile = 'src/main/app-shutdown.ts', shutdown = source(shutdownFile)
+  const quit = named(shutdown, 'quit'), drain = named(shutdown, 'drain')
+  const windowClose = called(shutdown, 'on').find((call) => call.arguments[0]?.text === 'close' && called(call, 'quit').length)
+  const cleanup = called(quit, 'drain')[0]
+  require(windowClose && called(main, 'attach').some((call) => call.expression.getText() === 'shutdown.attach') &&
+    cleanup && quit.getText().includes('if (this.closing || !this.approve(window)) return') &&
+    called(quit, 'finally').some((call) => called(call, 'destroy').length) &&
+    called(quit, 'destroy').every((call) => call.pos > cleanup.pos) &&
+    called(drain, 'closeTasks').length && called(main, 'closeAllSessions').length, 'AWB008', shutdownFile, '窗口销毁前完成会话清理；取消退出不清理进程')
+  const machineFile = 'src/main/machine-ipc.ts', machines = source(machineFile)
+  const resourceIpcFile = 'src/main/resource-ipc.ts', resourceIpc = source(resourceIpcFile)
+  const menusFile = 'src/main/workbench-menus.ts', menus = source(menusFile)
+  const terminalIpcFile = 'src/main/terminal-ipc.ts'
+  const projectSearchFile = 'src/main/project-search.ts'
+  const hostsWrite = nodes(machines, (node) => ts.isBinaryExpression(node) && node.left.getText() === 'draft.hosts')[0]
+  require(hostsWrite && called(hostsWrite, 'rememberPassword').length && called(hostsWrite, 'publicHost').length, 'AWB009', machineFile, '密码加密保存，普通配置与 IPC 数据使用脱敏 Host')
 
   const typesFile = 'src/shared/types.ts', types = source(typesFile)
   const presets = nodes(types, (node) => ts.isVariableDeclaration(node) && node.name.getText() === 'PRESETS')[0]
   const ids = presets ? nodes(presets, (node) => ts.isPropertyAssignment(node) && node.name.getText() === 'id').map((node) => node.initializer.text).sort() : []
   require(JSON.stringify(ids) === JSON.stringify(['claude', 'codex', 'omp', 'opencode', 'pi']), 'AWB010', typesFile, '内置预设仅 claude/codex/opencode/pi/omp')
-  const gitFile = 'src/main/git.ts', git = source(gitFile), tree = named(git, 'fileTree'), write = named(git, 'writeFile')
-  require(tree && !called(tree, 'fileTree').length && !/(-Recurse|-maxdepth|MAX_TREE|depth\s*>)/.test(tree.getText()), 'AWB011', gitFile, '文件树必须逐层加载，不能以深度或全局数量静默截断')
+  const gitFile = 'src/main/git.ts', git = source(gitFile)
+  const treeFile = 'src/main/project-tree.ts', tree = named(source(treeFile), 'fileTree')
+  const contentFile = 'src/main/file-content.ts', content = source(contentFile), write = named(content, 'writeFile')
+  require(tree && !called(tree, 'fileTree').length && !/(-Recurse|-maxdepth|MAX_TREE|depth\s*>)/.test(tree.getText()), 'AWB011', treeFile, '文件树必须逐层加载，不能以深度或全局数量静默截断')
   const versionChecks = write ? nodes(write, (node) => ts.isBinaryExpression(node) && node.operatorToken.kind === ts.SyntaxKind.ExclamationEqualsEqualsToken && node.right.getText() === 'version' && called(node.left, 'versionOf').length) : []
   require(write && called(write, 'cleanRelative').length && called(write, 'localPath').length && versionChecks.length >= 2 && called(write, 'rename').length &&
-    called(write, 'run').some((call) => call.arguments.length === 3), 'AWB012', gitFile, '保存须真实路径校验、版本检查、原子替换；远程载荷走 stdin')
+    called(write, 'run').some((call) => call.arguments.length === 3), 'AWB012', contentFile, '保存须真实路径校验、版本检查、原子替换；远程载荷走 stdin')
   const rightFile = 'src/renderer/RightPanel.tsx', right = source(rightFile)
   const separator = nodes(right, (node) => ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node)).find((node) => attrText(node, 'role') === 'separator')
   require(separator && ['onPointerDown', 'onPointerMove', 'onKeyDown'].every((name) => attr(separator, name)), 'AWB013', rightFile, '保留文件侧栏的鼠标与键盘调宽')
   const documentFile = 'src/renderer/documents.ts', documents = source(documentFile)
-  const app = source('src/renderer/App.tsx'), save = named(app, 'saveFile')
+  const app = source('src/renderer/App.tsx')
+  const documentLifecycleFile = 'src/renderer/useDocumentLifecycle.ts', documentLifecycle = source(documentLifecycleFile)
+  const save = named(documentLifecycle, 'saveDocument'), refresh = named(documentLifecycle, 'refreshDocument')
   const preservesHistory = save && called(save, 'putDocument').some((call) => {
     const value = call.arguments[1]
     return value && ts.isObjectLiteralExpression(value) && value.properties.some((prop) => ts.isSpreadAssignment(prop) && prop.expression.getText() === 'latest') &&
@@ -114,16 +129,19 @@ export function checkInvariants(files) {
     'AWB094', 'src/renderer/SkillRecommendations.tsx', 'Skill 推荐使用固定仓库入口并由主进程打开浏览器，导入仍使用独立的添加入口')
   require(recommendations.includes('name="github"') && recommendations.includes('{owner}') && recommendations.includes('{item.description}'),
     'AWB094', 'src/renderer/SkillRecommendations.tsx', 'Skill 推荐卡片显示 GitHub 图标、维护者和简介')
-  require(named(save, 'saveFile')?.getText().includes('gitWrite(fileTarget(tab),') || named(source('src/renderer/App.tsx'), 'saveFile')?.getText().includes('gitWrite(fileTarget(tab),'),
+  require(called(named(app, 'saveFile'), 'saveDocument').some((call) => call.arguments[0]?.getText() === 'fileTarget(tab)') &&
+    called(save, 'gitWrite').some((call) => call.arguments[0]?.getText() === 'target'),
     'AWB095', 'src/renderer/App.tsx', '文件保存必须绑定打开时的终端目标，不能使用后来切换的机器或目录')
-  const recommendationHandler = files.get('src/main/index.ts')?.split("ipcMain.handle('resources:open-recommendation'")[1]?.split('ipcMain.handle(')[0] || ''
+  const recommendationHandler = files.get(resourceIpcFile)?.split("ipcMain.handle('resources:open-recommendation'")[1]?.split('ipcMain.handle(')[0] || ''
   require(recommendationHandler.includes('SKILL_REPOSITORIES.find((entry) => entry.id === id)') && recommendationHandler.includes('if (!item) throw') && recommendationHandler.includes('shell.openExternal(`https://github.com/${item.repository}`)'),
-    'AWB096', 'src/main/index.ts', '只允许在系统浏览器打开固定的 GitHub 推荐仓库')
+    'AWB096', resourceIpcFile, '只允许在系统浏览器打开固定的 GitHub 推荐仓库')
   const preview = source('src/main/preview.ts')
   require(called(preview, 'listen').some((call) => call.arguments[1]?.text === '127.0.0.1') && called(preview, 'readAsset').length &&
     called(preview, 'openExternal').every((call) => call.arguments[0]?.getText() === 'url'), 'AWB021', 'src/main/preview.ts', '浏览器预览限本机、项目资源与受控 URL')
-  require(save && called(save, 'has').some((call) => call.expression.getText() === 'savingDocuments.current.has' && call.arguments[0]?.getText() === 'key') &&
-    called(save, 'add').length && called(save, 'delete').length, 'AWB022', 'src/renderer/App.tsx', '按文件串行保存，写入期间的新草稿与保存失败状态必须保留')
+  require(called(save, 'isSaving').some((call) => call.arguments[0]?.getText() === 'key') &&
+    called(named(documentLifecycle, 'isSaving'), 'has').some((call) => call.expression.getText() === 'saving.current.has' && call.arguments[0]?.getText() === 'key') &&
+    ['add', 'delete'].every((method) => called(save, method).some((call) => call.expression.getText() === 'saving.current.' + method && call.arguments[0]?.getText() === 'key')),
+  'AWB022', documentLifecycleFile, '按文件串行保存，写入期间的新草稿与保存失败状态必须保留')
   const markdown = source('src/renderer/MarkdownEditor.tsx')
   require(nodes(markdown, (node) => ts.isNewExpression(node) && node.expression.getText() === 'Plugin').length &&
     nodes(markdown, (node) => ts.isPrefixUnaryExpression(node) && node.operator === ts.SyntaxKind.ExclamationToken && node.operand.getText() === 'interacted.current').length,
@@ -150,8 +168,8 @@ export function checkInvariants(files) {
   require(called(resourceDialog, 'positionSettingsDialog').length && called(named(source('src/renderer/Dialogs.tsx'), 'Frame'), 'positionSettingsDialog').length,
     'AWB028', resourceDialogFile, '资源弹窗与设置内执行器、机器表单共用内容区定位')
   const resourceMain = source('src/main/resources.ts')
-  require(called(named(resourceMain, 'skillDirectory'), 'listed').length && called(main, 'trashItem').some((call) => called(call, 'skillDirectory').some((check) => check.arguments.at(-1)?.kind === ts.SyntaxKind.TrueKeyword)),
-    'AWB033', 'src/main/index.ts', 'Skill 删除必须在主进程校验实际发现目录并移入系统回收站')
+  require(called(named(resourceMain, 'skillDirectory'), 'listed').length && called(resourceIpc, 'trashItem').some((call) => called(call, 'skillDirectory').some((check) => check.arguments.at(-1)?.kind === ts.SyntaxKind.TrueKeyword)),
+    'AWB033', resourceIpcFile, 'Skill 删除必须在主进程校验实际发现目录并移入系统回收站')
   require(called(terminal, 'load').some((call) => call.expression.getText() === 'document.fonts.load') && nodes(terminal, (node) => ts.isBinaryExpression(node) && node.left.getText() === 'term.options.fontFamily').length,
     'AWB029', terminalFile, '字体加载后更新现有终端字体，不能重建会话')
   require(iframe && attr(iframe, 'key')?.initializer?.getText() === '{preview.url}' && files.get('src/renderer/FilePane.tsx')?.includes('preview.content === document.draft'),
@@ -172,8 +190,8 @@ export function checkInvariants(files) {
   require(named(pty, 'beginCommand')?.getText().includes('this.programWaiting = !!this.activeAgent') && named(pty, 'write')?.getText().includes('this.programWaiting = !!this.activeAgent'),
     'AWB097', ptyFile, '未收到可靠活动报告的 Agent 默认可用，仅由原生事件切换运行状态')
   require(files.get('src/main/remote-read.ts')?.includes('pending.get(key)') && files.get('src/main/remote-read.ts')?.includes('remoteReadProgram(this.target.platform)') && files.get('src/main/remote-read.ts')?.includes('remoteReadRelay(remoteCommand(host, program))') &&
-    files.get('src/main/remote-read-program.ts')?.includes('os.O_NOFOLLOW') && files.get('src/main/remote-read-program.ts')?.includes('ReparsePoint') && called(named(git, 'readRemote'), 'readRemoteBytes').length &&
-    called(named(git, 'readAsset'), 'readRemoteBytes').length && files.get('src/main/terminal-context.ts')?.includes('notifyRouteClosed(item.host.id, item.route)') && files.get('src/main/remote-read.ts')?.includes('onTerminalRouteClosed(closeRemoteReaders)'),
+    files.get('src/main/remote-read-program.ts')?.includes('os.O_NOFOLLOW') && files.get('src/main/remote-read-program.ts')?.includes('ReparsePoint') && called(named(content, 'readRemote'), 'readRemoteBytes').length &&
+    called(named(content, 'readAsset'), 'readRemoteBytes').length && files.get('src/main/terminal-context.ts')?.includes('notifyRouteClosed(item.host.id, item.route)') && files.get('src/main/remote-read.ts')?.includes('onTerminalRouteClosed(closeRemoteReaders)'),
     'AWB098', 'src/main/remote-read.ts', '远程读取复用认证、合并请求、二进制传输，保留路径边界并随 SSH 层级退出清理')
   require(files.get('src/main/preview.ts')?.includes('takeAsset(project.target, rel,') && files.get('src/renderer/MediaPreview.tsx')?.includes('attempt ? undefined : assetToken') &&
     files.get('src/main/asset-snapshots.ts')?.includes('value.identity !== readTargetKey(target)') && files.get('src/main/preview.ts')?.includes('${projectId}:${readTargetKey(target)}'), 'AWB099', 'src/main/preview.ts', '媒体预览复用绑定实际目标的短期快照，重试重新读取')
@@ -185,17 +203,17 @@ export function checkInvariants(files) {
   require(openFile && called(openFile, 'uid').length && !called(openFile, 'setDocuments').length && !openFile.getText().includes('pinned') && !files.get(workspaceFile)?.includes('tab.preview'), 'AWB043', 'src/renderer/App.tsx', '单击文件创建或定位独立标签，不能复用预览标签或删除其他文件的草稿')
   require(files.get('src/renderer/styles/markdown.css')?.includes('.markdown-outline{position:absolute;') && files.get('src/renderer/MarkdownEditor.tsx')?.includes('data-compact={compact}') && !files.get('src/renderer/ProjectSidebar.tsx')?.includes('onCreateEntry') && files.get('src/renderer/ProjectSidebar.tsx')?.includes("if (action === 'reveal' || action === 'copy-full') onProjectAction(project.id, action)"), 'AWB044', 'src/renderer/MarkdownEditor.tsx', '目录悬浮正文左侧且适配窄内容区；项目菜单仅提供项目操作，文件创建留在文件树')
   require(markdown.getText().includes('view.nodeDOM(position)') && !/\bnode\.id\s*=/.test(markdown.getText()) && files.get('src/renderer/markdown-code-layout.ts')?.includes("'--pello-code-height'") && files.get('src/renderer/styles/markdown.css')?.includes('height:var(--pello-code-height,auto)') && files.get('src/renderer/styles/markdown.css')?.includes('.cm-activeLine{background:transparent}'), 'AWB045', 'src/renderer/MarkdownEditor.tsx', '目录从编辑器模型定位，不能改写 DOM ID；代码虚拟化保留高度，代码行底色一致')
-  require(files.get('src/renderer/App.tsx')?.includes('prependTermHistory(id, entry.text)') && files.get('src/renderer/App.tsx')?.includes('if (existingId)') && files.get('src/renderer/App.tsx')?.includes('无法恢复会话') && files.get('src/renderer/App.tsx')?.includes('window.awb.terminalHistory(id)'),
+  require(files.get('src/renderer/terms.ts')?.includes('await prependTermHistory(id, text)') && called(app, 'prepareTerminalHistory').length && called(app, 'scheduleTerminalHistoryReplay').length && called(app, 'replayTerminalHistory').length && files.get('src/renderer/App.tsx')?.includes('if (existingId)') && files.get('src/renderer/App.tsx')?.includes('无法恢复会话') && files.get('src/renderer/terms.ts')?.includes('window.awb.terminalHistory(id)'),
     'AWB050', 'src/renderer/App.tsx', '启动恢复须回放终端历史；本机或远程恢复失败保留会话、提示错误并提供重新连接')
-  require(files.get('src/main/terminal-history.ts')?.includes('export function saveTerminalHistory') && files.get('src/renderer/terms.ts')?.includes('window.awb.saveTerminalHistory(id, text)') && files.get('src/main/index.ts')?.includes('pruneTerminalHistory(Object.values(db().sessions)') && files.get('src/main/index.ts')?.includes('deleteTerminalHistory(id)'),
+  require(files.get('src/main/terminal-history.ts')?.includes('export function saveTerminalHistory') && files.get('src/renderer/terms.ts')?.includes('window.awb.saveTerminalHistory(id, text)') && files.get('src/main/index.ts')?.includes('pruneTerminalHistory(Object.values(db().sessions)') && files.get(terminalIpcFile)?.includes('deleteTerminalHistory(id)'),
     'AWB051', 'src/main/terminal-history.ts', '终端输出按会话持久化，启动清理失效记录，显式关闭标签时删除对应历史')
-  require(files.get('src/main/index.ts')?.includes("if (!node.name.startsWith('.')) search.pending.push(node.path)") && files.get('src/renderer/FileSearchSettings.tsx')?.includes('以 . 开头的文件夹始终跳过'),
-    'AWB052', 'src/main/index.ts', '文件搜索始终跳过以点开头的目录，并在设置中说明')
+  require(files.get(projectSearchFile)?.includes("if (!node.name.startsWith('.')) pending.push(node.path)") && files.get('src/renderer/FileSearchSettings.tsx')?.includes('以 . 开头的文件夹始终跳过'),
+    'AWB052', projectSearchFile, '文件搜索始终跳过以点开头的目录，并在设置中说明')
   const rightPanelModes = files.get('src/renderer/RightPanel.tsx') || ''
   require(rightPanelModes.includes('mode-cluster seg plain-seg') && rightPanelModes.includes('data-a="file-search"') && rightPanelModes.includes('<Icon name="search"') && rightPanelModes.includes('data-a="rmode" data-id="snippets"') && rightPanelModes.includes("} else if (mode === 'snippets') {") && !/>\s*文件\s*<\/button>/.test(rightPanelModes) && !rightPanelModes.includes("{mode === 'files' ? <button") && !rightPanelModes.includes('files.length ? <span className="c">') && files.get('src/renderer/icons.tsx')?.includes('changes: \'M15 18a3 3 0 1 0 6 0'),
     'AWB053', 'src/renderer/RightPanel.tsx', '文件、变更、内容搜索和常用文本使用同级的无边框图标入口；变更图标不显示数量')
   const snippetTree = files.get('src/renderer/TerminalSnippets.tsx') || ''
-  const snippetMenu = called(main, 'handle').find((call) => call.arguments[0]?.text === 'terminal-library:menu')
+  const snippetMenu = called(menus, 'handle').find((call) => call.arguments[0]?.text === 'terminal-library:menu')
   require(snippetTree.includes('window.awb.terminalLibraryMenu(') && snippetTree.includes('terminalLibraryChildren(entries)') && snippetTree.includes('onDragStart=') && snippetTree.includes('onDrop={drop}') && !snippetTree.includes('snippet-toolbar') && !snippetTree.includes('<Icon name="plus"') && snippetMenu && !hasString(snippetMenu, 'move'),
     'AWB112', 'src/renderer/TerminalSnippets.tsx', '常用文本以可折叠分类树显示，保留原生右键菜单，移动仅通过拖拽，无工具栏或行内加号')
   require(rightPanelModes.includes('<InlineNameForm operation="create"') && !rightPanelModes.includes('CreateEntryDialog') && snippetTree.includes('<InlineNameForm') && snippetTree.includes('else onOpen(entry)') && snippetTree.includes('onClick={() => onPaste(entry.text)}') && !snippetTree.includes('onDoubleClick=') && app.text.includes('onOpenSnippet={openSnippet}'),
@@ -206,7 +224,7 @@ export function checkInvariants(files) {
     files.get('src/renderer/MenuSurface.tsx')?.includes('<RovingFocus.Root') &&
     files.get('src/renderer/useAnchoredMenu.ts')?.includes('mountMenuPopover(') && files.get('src/renderer/TerminalContextMenu.tsx')?.includes('mountMenuPopover('),
     'AWB114', 'src/renderer/MenuSurface.tsx', '应用原生右键菜单统一由主进程模块弹出，渲染端菜单和列表共用顶层外观及键盘交互')
-  require(files.get('src/renderer/ProjectSidebar.tsx')?.includes('Number(!!b.project.pinned) - Number(!!a.project.pinned)') && hasString(main, '取消置顶') && hasString(main, '置顶项目') && files.get('src/main/store.ts')?.includes('project.pinned === true'),
+  require(files.get('src/renderer/ProjectSidebar.tsx')?.includes('Number(!!b.project.pinned) - Number(!!a.project.pinned)') && hasString(menus, '取消置顶') && hasString(menus, '置顶项目') && files.get('src/main/store.ts')?.includes('project.pinned === true'),
     'AWB054', 'src/renderer/ProjectSidebar.tsx', '置顶项目排在最前、可从项目菜单切换并在重启后保留')
   require(files.get('src/main/pty.ts')?.includes('windowsDescendants(roots)') && files.get('src/main/pty.ts')?.includes('session.disposeRoot()') && files.get('src/main/pty.ts')?.includes('proc.kill()'),
     'AWB055', 'src/main/pty.ts', '退出时先按进程快照叶子优先结束子孙，再串行结束根进程并等待原生退出，避免 taskkill 与 ConPTY 并发析构')
@@ -240,13 +258,13 @@ export function checkInvariants(files) {
     const suite = /^node scripts\/check-suite\.mjs(?: (\w+))?$/.exec(command)
     if (suite) scripts[name] = (checkSuites[suite[1] ?? 'all'] ?? []).map((entry) => `node scripts/${entry}.mjs`).join(' && ')
   }
-  require(nodes(named(main, 'startRemoteUpload'), (node) => ts.isPropertyAssignment(node) && node.name.getText() === 'automatic' && node.initializer.getText() === '!keepBoth').length && called(source('src/main/remote-file.ts'), 'publishRemoteStage').length,
-    'AWB037', mainFile, '远程上传默认自动覆盖，同名目录经临时上传完成后整体替换')
+  require(nodes(named(source('src/main/project-transfers.ts'), 'startRemoteUpload'), (node) => ts.isPropertyAssignment(node) && node.name.getText() === 'automatic' && node.initializer.getText() === '!keepBoth').length && called(source('src/main/remote-file.ts'), 'publishRemoteStage').length,
+    'AWB037', 'src/main/project-transfers.ts', '远程上传默认自动覆盖，同名目录经临时上传完成后整体替换')
   const uploadFile = 'src/renderer/UploadStatus.tsx', upload = source(uploadFile)
   const uploadTags = nodes(upload, (node) => ts.isJsxOpeningElement(node) || ts.isJsxSelfClosingElement(node))
   require(!nodes(upload, (node) => ts.isPropertyAccessExpression(node) && ['task.current', 'task.destination', 'task.overallBytes', 'task.overallTotal'].includes(node.getText())).length && !uploadTags.some((node) => node.tagName.getText() === 'progress') && hasString(upload, '上传中') && hasString(upload, '上传成功') && called(upload, 'transferCancel').length &&
     nodes(upload, (node) => ts.isVariableDeclaration(node) && node.name.getText() === 'TRANSFER_SUCCESS_DURATION' && node.initializer?.getText() === '2000').length &&
-    called(app, 'setTimeout').some((call) => call.arguments[1]?.getText() === 'TRANSFER_SUCCESS_DURATION') && named(upload, 'transferSucceeded')?.getText().includes('!task.warnings?.length') && called(named(upload, 'transferSucceeded'), 'every').length,
+    called(source('src/renderer/useTransferFeedback.ts'), 'setTimeout').some((call) => call.arguments[1]?.getText() === 'TRANSFER_SUCCESS_DURATION') && named(upload, 'transferSucceeded')?.getText().includes('!task.warnings?.length') && called(named(upload, 'transferSucceeded'), 'every').length,
   'AWB038', uploadFile, '上传只显示状态与取消，全部成功且无警告才在 2 秒后移除，不能恢复路径或进度明细')
   require(declarations('.tree-drop-hint').get('position') === 'absolute' && declarations('.tree-drop-hint').get('pointer-events') === 'none' && source('src/renderer/RightPanel.tsx').text.includes('transfers.filter(transferNeedsAttention)') && hasString(upload, '详情') && hasString(upload, '关闭传输提示') && !named(upload, 'transferSucceeded')?.getText().includes("task.direction === 'upload'") && scripts['check:files']?.includes('scripts/transfer-feedback-check.mjs') && scripts['check:files']?.includes('scripts/download-replace-check.mjs'),
     'AWB102', uploadFile, '拖放提示不改变列表布局或命中，传输失败聚合并按需展开详情，上传下载成功均自动关闭，保留实际回归')
@@ -261,9 +279,9 @@ export function checkInvariants(files) {
   require(scripts.check?.includes('scripts/terminal-input-check.mjs'), 'AWB018', 'package.json', '保留输入法组合、确认、取消和终端几何稳定性回归')
   require(files.get('src/renderer/SplitDiffEditor.tsx')?.includes("revertControls: 'a-to-b'") && files.get('src/renderer/SplitDiffEditor.tsx')?.includes('target.scrollDOM.scrollTop = source.scrollDOM.scrollTop') && files.get('src/renderer/SplitDiffEditor.tsx')?.includes('target.scrollDOM.scrollLeft = source.scrollDOM.scrollLeft') && files.get('src/renderer/SplitDiffEditor.tsx')?.includes('setPointerCapture(event.pointerId)') && scripts.check?.includes('scripts/diff-editor-check.mjs'),
     'AWB056', 'src/renderer/SplitDiffEditor.tsx', '并排差异支持双侧编辑、双轴滚动联动、分块还原和可拖动分隔线，保留行为用例')
-  require(files.get('src/main/agent-resume.ts')?.includes('--session-dir ${directory} --continue') && files.get('src/main/pty.ts')?.includes('createCodexThread(this.cwd') && files.get('src/main/terminal-history.ts')?.includes('await handle.write(batch, written, batch.length - written, null)') && files.get('src/main/terminal-history.ts')?.includes('chunk.subarray(written)') && files.get('src/main/pty.ts')?.includes('await flushTerminalRecording(id)') && files.get('src/main/pty.ts')?.includes('Promise.allSettled([flushTerminalRecording()])') && files.get('src/main/index.ts')?.includes('await flushTerminalRecording(id)') && !files.get('src/main/terminal-history.ts')?.includes('MAX_BYTES') && scripts.check?.includes('scripts/agent-resume-check.mjs'),
+  require(files.get('src/main/agent-resume.ts')?.includes('--session-dir ${directory} --continue') && files.get('src/main/pty.ts')?.includes('createCodexThread(this.cwd') && files.get('src/main/terminal-history.ts')?.includes('await handle.write(batch, written, batch.length - written, null)') && files.get('src/main/terminal-history.ts')?.includes('chunk.subarray(written)') && files.get('src/main/pty.ts')?.includes('await flushTerminalRecording(id)') && files.get('src/main/pty.ts')?.includes('Promise.allSettled([flushTerminalRecording()])') && files.get(terminalIpcFile)?.includes('await flushTerminalRecording(id)') && !files.get('src/main/terminal-history.ts')?.includes('MAX_BYTES') && scripts.check?.includes('scripts/agent-resume-check.mjs'),
     'AWB057', 'src/main/agent-resume.ts', 'Agent 恢复绑定终端原生会话，不回退到项目最近会话；终端记录不静默截断')
-  require(files.get('src/renderer/terms.ts')?.includes('serializer.serialize({ scrollback: 0 })') && files.get('src/main/index.ts')?.includes('flushRendererHistory(closing).then('),
+  require(files.get('src/renderer/terms.ts')?.includes('serializer.serialize({ scrollback: 0 })') && files.get(mainFile)?.includes('new AppShutdown(() => win, flushRendererHistory,') && drain.getText().includes('await this.flushHistory(window)'),
     'AWB058', 'src/renderer/terms.ts', '历史回放保留当前终端画面和光标；退出等待渲染队列快照落盘')
   require(files.get('src/main/legacy-agent-session.ts')?.includes('other.candidate.id !== candidate.id') && files.get('src/main/legacy-agent-session.ts')?.includes('size === 1') && files.get('src/main/pty.ts')?.includes('if (!match) throw new Error'),
     'AWB059', 'src/main/legacy-agent-session.ts', '旧记录只能按独有消息绑定原生对话，不猜测最近会话或静默创建空白对话')
@@ -274,7 +292,7 @@ export function checkInvariants(files) {
     'AWB061', 'src/shared/i18n.ts', '中英文配置持久化，共享翻译保留插值，切换不重建工作区并保留行为回归')
   require(files.get('src/main/index.ts')?.startsWith("import './app-paths'") && files.get('src/main/app-paths.ts')?.includes("path.join(installationDirectory, 'data')") && files.get('src/main/app-paths.ts')?.includes("app.setPath('sessionData', dataDirectory)") && files.get('src/main/data-directory.ts')?.includes('fs.renameSync(staged, directory)') && files.get('assets/installer.nsh')?.includes('${AndIf} $R1 != "data"') && files.get('assets/installer.nsh')?.includes('${AndIf} $R1 != "pello.config.json"'),
     'AWB062', 'src/main/app-paths.ts', '启动前配置安装目录数据及缓存，完整迁移并在升级和卸载时保留')
-  require(files.get('src/main/app-updates.ts')?.includes('driver.autoDownload = false') && files.get('src/main/app-updates.ts')?.includes('driver.autoInstallOnAppQuit = false') && files.get('src/main/app-updates.ts')?.includes('driver.installDirectory = installationDirectory') && files.get('src/main/index.ts')?.includes("'app:update-install': () => appUpdates.install(async () =>") && files.get('electron-builder.yml')?.includes('provider: github') && scripts.check?.includes('scripts/app-update-check.mjs'),
+  require(files.get('src/main/app-updates.ts')?.includes('driver.autoDownload = false') && files.get('src/main/app-updates.ts')?.includes('driver.autoInstallOnAppQuit = false') && files.get('src/main/app-updates.ts')?.includes('driver.installDirectory = installationDirectory') && files.get(mainFile)?.includes("'app:update-install': () => appUpdates.install(() => shutdown.prepareUpdate())") && called(named(shutdown, 'prepareUpdate'), 'drain').length && files.get('electron-builder.yml')?.includes('provider: github') && scripts.check?.includes('scripts/app-update-check.mjs'),
     'AWB063', 'src/main/app-updates.ts', '更新必须显式下载与安装，安装前复用关闭流程，保留更新行为回归')
   const installerProcesses = files.get('assets/installer-process.nsh') || ''
   require(installerProcesses.includes('ExecutablePath -eq $$env:PELLO_INSTALLER_APP_EXE') && !installerProcesses.includes('StartsWith(') &&
@@ -317,7 +335,7 @@ export function checkInvariants(files) {
     'AWB090', 'src/renderer/styles/markdown.css', 'Markdown 代码选区使用主题半透明背景，关闭叠加的原生背景并使用清晰的主题正文色')
   require(groupTabs.includes('useAnchoredMenu(menu && overflow') && groupTabs.includes("el.addEventListener('wheel', wheel, { passive: false })") && groupTabs.includes('event.ctrlKey || event.metaKey || event.altKey || renaming') && groupTabs.includes('role="listbox"') && declarations('.menu-surface[popover]').get('position') === 'fixed' && scripts.check?.includes('scripts/tab-navigation-check.mjs'),
     'AWB081', 'src/renderer/WorkspaceTabs.tsx', '标签滚轮切换只影响当前栏，全部标签列表锚定箭头并复用外侧关闭与键盘导航，保留行为回归')
-  require(workspaceText.includes('[...terms, ...htmlTabs, ...mine.filter') && workspaceText.includes('documents[key]') && workspaceText.includes('diffs[key]') && workspaceText.includes('onBaseline(tab.id, text)') && workspaceText.includes('reconcileGroups(') && workspaceText.includes('tabs={group.tabs.map((id) => tabById.get(id)!)}') && groupTabs.includes('tabs.map((tab)') && !workspaceText.includes('pane-caption') && declarations('.panes').get('display') === 'grid' && search.includes("closest('.pane:not(.focus)')") && files.get('src/main/index.ts')?.includes('...layoutMenuItems(options.layout, resolve)') && scripts.check?.includes('scripts/workspace-split-check.mjs') && scripts.check?.includes('scripts/editor-groups-check.mjs'),
+  require(workspaceText.includes('[...terms, ...htmlTabs, ...mine.filter') && workspaceText.includes('documents[key]') && workspaceText.includes('diffs[key]') && workspaceText.includes('onBaseline(tab.id, text)') && workspaceText.includes('reconcileGroups(') && workspaceText.includes('tabs={group.tabs.map((id) => tabById.get(id)!)}') && groupTabs.includes('tabs.map((tab)') && !workspaceText.includes('pane-caption') && declarations('.panes').get('display') === 'grid' && search.includes("closest('.pane:not(.focus)')") && files.get(menusFile)?.includes('...layoutMenuItems(options.layout, resolve)') && scripts.check?.includes('scripts/workspace-split-check.mjs') && scripts.check?.includes('scripts/editor-groups-check.mjs'),
     'AWB077', workspaceFile, '终端、文件与 Diff 统一分栏，按内容管理草稿与比较基准，查找只接管当前栏并保留混合分栏回归')
   require(files.get('src/renderer/MarkdownEditor.tsx')?.includes('revealSearchRect(scroller') && scripts.check?.includes('scripts/search-navigation-check.mjs'),
     'AWB072', 'src/renderer/MarkdownEditor.tsx', '查找和上下导航定位实际匹配文字，使用所属视口并保留长文档及虚拟代码块回归')
@@ -333,6 +351,15 @@ export function checkInvariants(files) {
     'AWB074', 'src/main/content-search.ts', '文件页常驻名称搜索，内容搜索独立并提供框内选项；沿用边界、取消与定位回归')
   require(files.get('src/main/content-search.ts')?.includes('remoteSearch : localContentSearch') && files.get('src/main/local-content-search.ts')?.includes('new Worker(') && files.get('src/main/local-content-search.ts')?.includes('}, 500)') && files.get('src/main/local-content-search.ts')?.includes('worker.terminate()') && files.get('src/renderer/App.tsx')?.includes('onSearchKey') && files.get('src/renderer/App.tsx')?.includes('event.isComposing') && files.get('src/renderer/SettingsView.tsx')?.includes("'Ctrl E'") && files.get('src/renderer/SettingsView.tsx')?.includes("'Ctrl Shift F'"),
     'AWB075', 'src/main/local-content-search.ts', '磁盘扫描与正则在可终止 Worker 中限时执行，两个项目搜索快捷键同步列入设置并跳过输入法组合')
+  const filenameScanFile = 'src/main/remote-filename-search.ts'
+  const filenameScan = named(source(filenameScanFile), 'remoteFileNameSearch')
+  require(called(named(source('src/main/project-search.ts'), 'searchNames'), 'remoteFileNameSearch').length === 1 &&
+    called(filenameScan, 'openRemoteStream').length === 1 &&
+    called(filenameScan, 'write').some((call) => call.expression.getText() === 'stream.stdin.write') &&
+    files.get(filenameScanFile)?.includes('os.O_NOFOLLOW') &&
+    files.get(filenameScanFile)?.includes('[IO.FileAttributes]::ReparsePoint') &&
+    scripts['check:performance']?.includes('scripts/remote-filename-search-check.mjs'),
+    'AWB115', filenameScanFile, '远端名称搜索使用单次 SSH 流，经 stdin 传入查询，保持链接边界并接入性能回归')
   const resultView = files.get('src/renderer/ContentSearchResults.tsx') || ''
   require(!resultView.includes('content-search-count') && !resultView.includes('content-search-line') && !resultView.includes('state.skipped ?') && !resultView.includes('分布于') && declarations('.file-name-search .tx').get('height') === '24px' && declarations('.project-search-input input').get('height') === '24px' && declarations('.content-search-hit').get('font') === 'inherit' && declarations('.content-search-hit mark').get('font') === 'inherit' && !declarations('.content-search-hit mark').has('font-weight'),
     'AWB076', 'src/renderer/ContentSearchResults.tsx', '搜索输入框保持紧凑，结果不显示跳过统计、文件分布、行号或文件内匹配数')
@@ -367,7 +394,7 @@ export function checkInvariants(files) {
   const templates = source('src/main/executor-templates.ts')
   require(called(named(templates, 'bindTemplate'), 'checkCompatibility').length &&
     named(templates, 'bindTemplate')?.getText().includes('template.hostId !== hostId') &&
-    called(named(main, 'registerIpc'), 'pruneTemplateBindings').length >= 2 &&
+    called(machines, 'pruneTemplateBindings').length && called(source('src/main/executor-ipc.ts'), 'pruneTemplateBindings').length &&
     files.get('src/main/resource-scopes.ts')?.includes('JSON.stringify([context.host.id, identity])') &&
     files.get('src/main/remote-resources.ts')?.includes("guard?.()\n          stream.stdin.end('1\\n')") &&
     scripts['check:executor-templates']?.includes('scripts/executor-templates-check.mjs'),
@@ -403,12 +430,14 @@ export function checkInvariants(files) {
     files.get('src/shared/app-info.ts')?.includes("'zh-CN': '方阳', en: 'FangYang'") && !files.get('src/renderer/styles/extra.css')?.includes('about-nav') &&
     files.get(mainFile)?.includes('version: app.getVersion()') && files.get(mainFile)?.includes('shell.openExternal(APP_HOMEPAGE)') && files.get('src/renderer/styles/extra.css')?.includes('.about-eye, .git-scanning { animation: none; }'),
     'AWB087', 'src/renderer/AboutView.tsx', '关于页展示真实版本和品牌，固定主页经主进程打开，眨眼尊重减少动态效果')
-  const moveHandler = files.get(mainFile)?.split("ipcMain.handle('tree:move'")[1]?.split('ipcMain.handle(')[0] || ''
-  require(moveHandler.includes('await guardReplacement(') && moveHandler.includes('answer.response !== 1') && moveHandler.includes('replaceTreeMove(target, source, next.path, fromVersion, toVersion)') &&
+  const publicationFile = 'src/main/file-publication.ts'
+  const moveHandler = named(source(publicationFile), 'move')?.getText() || ''
+  require(moveHandler.includes('await this.guardReplacement(') && moveHandler.includes('answer.response !== 1') && moveHandler.includes('replaceTreeMove(target, source, next.path, fromVersion, toVersion)') &&
     rightPanel.includes('validMove(destination)') && groupTabs.includes('onMoveTab(id, tabs[index]?.id)') && scripts.check?.includes('scripts/drag-move-check.mjs'),
-    'AWB106', mainFile, '文件移动冲突须确认并按版本发布，标签拖放须按插入位置排序，保留原生拖放回归')
-  require(workspaceText.includes('retain && opened') && /html\?\|json\|ya\?ml/.test(workspaceText) && files.get('src/renderer/App.tsx')?.includes('force ? undefined : previous.fileStamp') &&
-    files.get('src/main/git.ts')?.includes('bytes.length > MAX_DOCUMENT_BYTES') && files.get('src/main/preview.ts')?.includes('Buffer.byteLength(draft) > MAX_DOCUMENT_BYTES') &&
+    'AWB106', publicationFile, '文件移动冲突须确认并按版本发布，标签拖放须按插入位置排序，保留原生拖放回归')
+  require(workspaceText.includes('retain && opened') && /html\?\|json\|ya\?ml/.test(workspaceText) &&
+    called(refresh, 'gitRefresh').some((call) => call.arguments[2]?.getText() === 'force ? undefined : previous.fileStamp') &&
+    files.get(contentFile)?.includes('bytes.length > MAX_DOCUMENT_BYTES') && files.get('src/main/preview.ts')?.includes('Buffer.byteLength(draft) > MAX_DOCUMENT_BYTES') &&
     scripts.check?.includes('scripts/file-tab-refresh-check.mjs'),
     'AWB107', workspaceFile, '保留 HTML 预览实例，按磁盘版本刷新，文本保存与 HTML 草稿沿用同一上限并保留回归')
   require(called(named(pty, 'flushInput'), 'setTimeout').length && called(named(pty, 'flushInput'), 'charCodeAt').length &&

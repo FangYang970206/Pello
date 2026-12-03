@@ -7,17 +7,18 @@ import { Icon, Mark } from './icons'
 import { NameEditor } from './ProjectSidebar'
 import { terminalStatus } from './terminal-state'
 import type { MenuPoint } from '../shared/api'
-import type { Tab } from './Workspace'
+import type { DiffTab, FileTab, Tab } from './Workspace'
 import { useAnchoredMenu } from './useAnchoredMenu'
 import { FileIcon } from './FileIcon'
 
-export function WorkspaceTabs({ groupId, index, tabs, activeId, focused, style, agents, installed, rightOpen, onToggleRight, onSelect, onClose, onPaneMenu, onRenameTerm, onNewTerm, renaming, setRenaming, onMoveTab }: {
+export function WorkspaceTabs({ groupId, index, tabs, activeId, focused, style, agents, installed, rightOpen, onToggleRight, onSelect, onClose, onPaneMenu, onRenameTerm, onNewTerm, renaming, setRenaming, onMoveTab, isTabDirty }: {
   groupId: string; index: number; tabs: Tab[]; activeId: string; focused: boolean; style: CSSProperties
   agents: AgentInfo[]; installed: Record<string, boolean>; rightOpen: boolean
   onToggleRight: () => void; onSelect: (id: string) => void; onClose: (id: string) => void
   onPaneMenu: (id: string, point: MenuPoint) => void; onRenameTerm: (id: string, name: string) => Promise<void>
   onNewTerm: () => void; renaming: string | null; setRenaming: (id: string | null) => void
   onMoveTab: (id: string, before?: string) => void
+  isTabDirty: (tab: FileTab | DiffTab) => boolean
 }) {
   const scroller = useRef<HTMLDivElement>(null)
   const [overflow, setOverflow] = useState(false)
@@ -174,7 +175,7 @@ export function WorkspaceTabs({ groupId, index, tabs, activeId, focused, style, 
                 >
                   <FileIcon path={tab.path} />
                   <span className="lbl" title={tab.type === 'file' && tab.name || tab.path}>{label}</span>
-                  {tab.dirty ? <span className="dot unsaved" role="img" aria-label={t("有未保存的更改")} /> : null}
+                  {isTabDirty(tab) ? <span className="dot unsaved" role="img" aria-label={t("有未保存的更改")} /> : null}
                 </button>
                 <button className="x" data-a="close" data-id={tab.id} aria-label={t("关闭")} onClick={() => onClose(tab.id)}>
                   <Icon name="x" className="s" />

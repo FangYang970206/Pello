@@ -10,7 +10,8 @@ const historyTimers = new Map<string, ReturnType<typeof setTimeout>>()
 const historyHolds = new Set<string>()
 const retainedHistories = new Map<string, string>()
 const replaying = new Map<string, string[]>()
-const replayPromises = new Map<string, Promise<void>>()
+type HistoryRestore = { history: Promise<string>; timer?: ReturnType<typeof setTimeout>; replay?: Promise<void> }
+const historyRestores = new Map<string, HistoryRestore>()
 let historyEnabled = true
 
 export function setTerminalHistoryEnabled(enabled: boolean): void {
@@ -88,6 +89,8 @@ export function dropTerm(id: string): void {
   historyHolds.delete(id)
   retainedHistories.delete(id)
   replaying.delete(id)
+  clearTimeout(historyRestores.get(id)?.timer)
+  historyRestores.delete(id)
   const timer = historyTimers.get(id)
   if (timer) clearTimeout(timer)
   historyTimers.delete(id)
@@ -125,25 +128,51 @@ export function snapshotTerm(id: string): void {
 }
 
 /** Keep the persisted copy until a restored buffer is visible and repainted. */
-export function holdTermHistory(id: string): void {
+export async function prepareTerminalHistory(id: string): Promise<void> {
   historyHolds.add(id)
+  const entry: HistoryRestore = { history: window.awb.terminalHistory(id).catch(() => '') }
+  historyRestores.set(id, entry)
+  const text = await entry.history
+  if (historyRestores.get(id) !== entry) return
+  if (text) retainedHistories.set(id, text)
+  else { historyRestores.delete(id); historyHolds.delete(id) }
 }
 
-export function retainTermHistory(id: string, text: string): void {
-  retainedHistories.set(id, text)
+export function scheduleTerminalHistoryReplay(id: string): void {
+  const entry = historyRestores.get(id)
+  // Keep startup screen setup out of the historical scrollback transaction.
+  if (entry && !entry.replay && !entry.timer) entry.timer = setTimeout(() => { void replayTerminalHistory(id) }, 1200)
+}
+
+export function replayTerminalHistory(id: string): Promise<void> {
+  const entry = historyRestores.get(id)
+  if (!entry) return Promise.resolve()
+  if (entry.replay) return entry.replay
+  clearTimeout(entry.timer)
+  entry.replay = entry.history.then(async (text) => {
+    if (text && historyRestores.get(id) === entry) await prependTermHistory(id, text)
+  }).finally(() => {
+    if (historyRestores.get(id) !== entry) return
+    historyRestores.delete(id)
+    historyHolds.delete(id)
+    scheduleSnapshot(id)
+  })
+  return entry.replay
 }
 
 /** Insert old output into normal scrollback without changing the live TUI,
  * cursor, alternate screen, or input modes. Incoming PTY output stays ordered. */
-export function prependTermHistory(id: string, text: string): Promise<void> {
-  const ongoing = replayPromises.get(id)
-  if (ongoing) return ongoing
+function prependTermHistory(id: string, text: string): Promise<void> {
   const term = terms.get(id)
   if (!term) { writeTerm(id, restoreHistoryText(text)); return Promise.resolve() }
   const pending: string[] = []
   replaying.set(id, pending)
-  const operation = new Promise<void>((resolve) => term.write('', () => {
-    if (terms.get(id) !== term) { replaying.delete(id); resolve(); return }
+  return new Promise<void>((resolve) => term.write('', () => {
+    if (terms.get(id) !== term) {
+      if (replaying.get(id) === pending) replaying.delete(id)
+      resolve()
+      return
+    }
     const serializer = new SerializeAddon()
     term.loadAddon(serializer)
     const screen = serializer.serialize({ scrollback: 0 })
@@ -152,26 +181,28 @@ export function prependTermHistory(id: string, text: string): Promise<void> {
     // of the current viewport, then restore the serialized live screen/cursor.
     const history = restoreHistoryText(text)
     term.write(`\x1b[?47l\x1b[H\x1b[2J${history}${'\r\n'.repeat(term.rows)}\x1b[H${screen}`, () => {
-      replaying.delete(id)
-      for (const data of pending) writeTerm(id, data)
-      term.scrollToBottom()
+      if (terms.get(id) === term && replaying.get(id) === pending) {
+        replaying.delete(id)
+        for (const data of pending) writeTerm(id, data)
+        term.scrollToBottom()
+      }
       resolve()
     })
   }))
-  replayPromises.set(id, operation)
-  void operation.finally(() => replayPromises.delete(id))
-  return operation
-}
-
-export function releaseTermHistory(id: string): void {
-  historyHolds.delete(id)
 }
 
 export async function snapshotTerms(): Promise<void> {
-  await Promise.all(replayPromises.values())
+  await Promise.all([...historyRestores.keys()].map(replayTerminalHistory))
   await Promise.all([...terms].map(([id, term]) => new Promise<void>((resolve) => {
     term.write('', () => { snapshotTerm(id); resolve() })
   })))
+}
+
+export function bindTerminalHistorySnapshots(): () => void {
+  const unloading = () => { void snapshotTerms() }
+  window.addEventListener('beforeunload', unloading)
+  const unsubscribe = window.awb.onFlushTerminalHistory(snapshotTerms)
+  return () => { window.removeEventListener('beforeunload', unloading); unsubscribe() }
 }
 
 export function queueSnapshot(id: string): void {

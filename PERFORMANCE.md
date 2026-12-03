@@ -101,6 +101,10 @@ npm run bench:large-project -- --compare=output/performance/github-known-good.js
 
 修复后的完整复测内容扫描为 29,749ms，Git 首次／再次扫描为 1,510／1,088ms，名称查询为 188ms，扫描期间最慢保存为 17ms，Ctrl+S 到提示绘制为 105.9ms，主线程最大间隔为 25ms，文件与变更挂载行数均为 33。常规 10 项及真实项目 9 项预算均通过，未调整预算。失败两轮与修复轮原始记录保存在 `.cache/release-v0.1.14-*`，正式度量与截图在 `output/performance`；以上为单机单轮结果，不作为跨设备保证。搜索回归另验证跨文件匹配上限、无重复结果和最后不足 8 个文件的批次。
 
+## 远程文件名称搜索
+
+`node scripts/remote-filename-search-check.mjs` 和同命令加 `--linux` 分别使用隔离的 Windows PowerShell 与 Ubuntu WSL Python 夹具测试 SSH 搜索。每轮完成三次查询，核对全部 523 个匹配、远端命令次数、回传字节、首批与完成耗时。界面侧同样重复三次，记录键入到首批绘制、主线程最大停顿及挂载行数，并验证键盘能够到达末尾。使用对应旧构建时加 `--baseline` 记录逐目录命令的基线。记录保存在 `output/performance/remote-filename-{windows,linux}-{before,after}.json`。
+
 ## 2026-11-24 功能排查与热点优化
 
 功能分组、实现边界和复现过程见 [PERFORMANCE_AUDIT.md](PERFORMANCE_AUDIT.md)。以任务开始时的实际工作区为基线，保留已有未提交改动；测量使用同机 Windows 11、Node 26.13.0、Electron 33.4.11、1440×900 和 100% DPI。日常重复操作取三次样本及中位数，大项目保留各轮记录。

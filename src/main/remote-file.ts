@@ -9,7 +9,8 @@ import { createInterface } from 'node:readline'
 import { psQuote } from './platform'
 import { openRemoteStream } from './ssh'
 import { LINUX_FILE_VERSION, WINDOWS_FILE_VERSION, remoteFileVersion } from './remote-version'
-import { createTreeEntry, fileTree, treePath, validateEntryName, type Target } from './git'
+import { createTreeEntry, fileTree } from './project-tree'
+import { treePath, validateEntryName, type Target } from './project-paths'
 import { publishRemoteStage, treeEntryVersion, removeRemoteStage } from './remote-replace'
 
 const READ_LINUX = () => `import os, stat, sys
@@ -129,7 +130,7 @@ export async function uploadRemoteFile(target: Target, parent: string, name: str
 
 export type UploadChoice = 'skip' | 'keep' | 'merge' | 'cancel' | 'overwrite'
 export type UploadConflict = { source: string; relative: string; mergeable: boolean; replaceable: boolean }
-type UploadOptions = { automatic?: boolean; planned?: (bytes: number) => void; publishing?: () => void; file?: (relative: string) => void; warning?: (message: string) => void }
+type UploadOptions = { automatic?: boolean; planned?: (bytes: number) => void; publishing?: () => void; file?: (relative: string) => void; warning?: (message: string) => void; validate?: () => void }
 
 /** Plan all destinations and resolve conflicts before creating any remote object. */
 export async function uploadRemoteSources(target: Target, parent: string, sources: string[], signal: AbortSignal, progress: (source: string, bytes: number, total: number) => void, result: (source: string, destination: string, error?: string, skipped?: boolean) => void, decide?: (conflict: UploadConflict) => Promise<UploadChoice>, replace?: (relative: string, operation: () => Promise<void>, directory?: boolean) => Promise<void>, options: UploadOptions = {}): Promise<void> {
@@ -138,7 +139,10 @@ export async function uploadRemoteSources(target: Target, parent: string, source
   const destination = clean === '.' ? '' : clean
   const listings = new Map<string, Map<string, { dir: boolean; reserved?: boolean }>>()
   const key = (name: string) => target.platform === 'windows' ? name.toLowerCase() : name
-  const check = () => { if (signal.aborted) throw new Error(t("传输已取消")) }
+  const check = () => {
+    if (signal.aborted) throw new Error(t("传输已取消"))
+    options.validate?.()
+  }
   const plan = async (source: string, remoteParent: string, virtual: boolean): Promise<Plan> => {
     check()
     const original = path.basename(source)
@@ -234,7 +238,7 @@ export async function uploadRemoteSources(target: Target, parent: string, source
             else {
               options.file?.(logicalPaths.get(item.source) || item.relative)
               const emptyVersion = await remoteFileVersion(target, staged.relative, signal)
-              await uploadRemoteFile(target, item.parent, stage, item.source, signal, (bytes, total) => progress(item.source, bytes, total), emptyVersion)
+              await uploadRemoteFile(target, item.parent, stage, item.source, signal, (bytes, total) => progress(item.source, bytes, total), emptyVersion, check)
               buffered.push([item.source, staged.relative])
             }
             if (!copied) throw new Error(buffered.find((entry) => entry[2])?.[2] || t("上传未完成"))
@@ -262,7 +266,10 @@ export async function uploadRemoteSources(target: Target, parent: string, source
         if (!allDone) { report(item.source, item.relative, t("部分内容未能上传")); return false }
       } else {
         options.file?.(logicalPaths.get(item.source) || item.relative)
-        const send = () => uploadRemoteFile(target, item.parent, item.name, item.source, signal, (bytes, total) => progress(item.source, bytes, total), item.expectedVersion, report === result ? options.publishing : undefined)
+        const send = () => uploadRemoteFile(target, item.parent, item.name, item.source, signal, (bytes, total) => progress(item.source, bytes, total), item.expectedVersion, () => {
+          check()
+          if (report === result) options.publishing?.()
+        })
         if (item.expectedVersion) { if (!replace) throw new Error(t("覆盖保护不可用")); await replace(item.relative, send) }
         else await send()
       }
@@ -337,7 +344,7 @@ async function remoteDirectoryEntries(target: Target, rel: string, signal: Abort
 }
 
 /** Enumerate before creating a destination, then download descendants without replacing existing paths. */
-export async function downloadRemoteDirectory(target: Target, rel: string, localParent: string, signal: AbortSignal, progress: (path: string, bytes: number) => void, result: (source: string, destination: string, error?: string, directory?: boolean) => void): Promise<void> {
+export async function downloadRemoteDirectory(target: Target, rel: string, localParent: string, signal: AbortSignal, progress: (path: string, bytes: number) => void, result: (source: string, destination: string, error?: string, directory?: boolean) => void, validate?: () => void): Promise<void> {
   const relative = treePath(target, rel).relative
   if (relative === '.') throw new Error(t("请选择项目中的子目录"))
   const name = relative.split('/').pop()!
@@ -346,6 +353,7 @@ export async function downloadRemoteDirectory(target: Target, rel: string, local
   if (signal.aborted) throw new Error(t("传输已取消"))
   const parent = await fsp.realpath(localParent)
   const destination = path.join(parent, name)
+  validate?.()
   await fsp.mkdir(destination)
   const root = await fsp.realpath(destination)
   if ((process.platform === 'win32' ? root.toLowerCase() : root) !== (process.platform === 'win32' ? destination.toLowerCase() : destination)) throw new Error(t("目标目录已更改或包含链接"))
@@ -357,8 +365,9 @@ export async function downloadRemoteDirectory(target: Target, rel: string, local
       const actualParent = await fsp.realpath(path.dirname(local))
       const expectedParent = path.dirname(local)
       if ((process.platform === 'win32' ? actualParent.toLowerCase() : actualParent) !== (process.platform === 'win32' ? expectedParent.toLowerCase() : expectedParent)) throw new Error(t("目标目录已更改或包含链接"))
+      validate?.()
       if (entry.dir) await fsp.mkdir(local)
-      else await downloadRemoteFile(target, source, local, signal, (bytes) => progress(source, bytes))
+      else await downloadRemoteFile(target, source, local, signal, (bytes) => progress(source, bytes), false, validate)
       result(source, local, undefined, entry.dir)
     } catch (error) {
       if (signal.aborted) throw error
@@ -368,7 +377,7 @@ export async function downloadRemoteDirectory(target: Target, rel: string, local
 }
 
 /** Publish complete downloads; replacement is allowed only after the save dialog confirms it. */
-export async function downloadRemoteFile(target: Target, rel: string, destination: string, signal: AbortSignal, progress: (bytes: number) => void, replaceExisting = false): Promise<void> {
+export async function downloadRemoteFile(target: Target, rel: string, destination: string, signal: AbortSignal, progress: (bytes: number) => void, replaceExisting = false, validate?: () => void): Promise<void> {
   if (!target.host || target.host.id === 'local') throw new Error(t("请选择远程文件"))
   const resolved = treePath(target, rel)
   if (resolved.relative === '.') throw new Error(t("请选择文件"))
@@ -397,8 +406,9 @@ export async function downloadRemoteFile(target: Target, rel: string, destinatio
     if (expected) {
       const current = await fsp.lstat(destination)
       if (!current.isFile() || current.isSymbolicLink() || current.dev !== expected.dev || current.ino !== expected.ino || current.size !== expected.size || current.mtimeMs !== expected.mtimeMs || current.ctimeMs !== expected.ctimeMs) throw new Error(t("目标文件已更改，请重新检查冲突"))
+      validate?.()
       await fsp.rename(temp, destination)
-    } else await fsp.link(temp, destination)
+    } else { validate?.(); await fsp.link(temp, destination) }
   } catch (error) { remote?.close(); await writing?.catch(() => undefined); throw error }
   finally { if (reserved) await fsp.unlink(temp).catch(() => undefined) }
 }

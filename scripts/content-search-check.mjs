@@ -87,6 +87,26 @@ try {
   assert.equal((await page.evaluate(() => window.awb.contentSearchNext('cancel-fixture'))).done, true)
   console.log('PASS main-process content scanning: deep paths, CRLF/BOM/Chinese/emoji, literal punctuation, case, bounds, junctions, 2000-limit and cancellation')
 
+  await page.evaluate(async () => {
+    const { db: { projects } } = await window.awb.getState()
+    const other = projects.find((item) => item.id === 'p2')
+    await window.awb.treeSearchStart('p', 'changed-name-target', 'alpha')
+    await window.awb.contentSearchStart('p', 'changed-content-target', 'ordinary', false)
+    await window.awb.saveProjects(projects.map((item) => item.id === 'p' ? { ...item, path: other.path } : item))
+  })
+  try {
+    await assert.rejects(() => page.evaluate(() => window.awb.treeSearchNext('changed-name-target')), /项目环境已更改/)
+    await assert.rejects(() => page.evaluate(() => window.awb.contentSearchNext('changed-content-target')), /项目环境已更改/)
+    assert.deepEqual(await page.evaluate(() => window.awb.treeSearchNext('changed-name-target')), { items: [], done: true })
+    assert.equal((await page.evaluate(() => window.awb.contentSearchNext('changed-content-target'))).done, true)
+  } finally {
+    await page.evaluate(async (originalPath) => {
+      const { db: { projects } } = await window.awb.getState()
+      await window.awb.saveProjects(projects.map((item) => item.id === 'p' ? { ...item, path: originalPath } : item))
+    }, project)
+  }
+  console.log('PASS local name and content searches reject batches from a changed project target and end the old tasks')
+
   // Run the actual Windows remote worker over password-authenticated SSH.
   if (process.platform === 'win32') {
     const hostKey = generateKeyPairSync('rsa', { modulusLength: 2048 }).privateKey.export({ type: 'pkcs1', format: 'pem' })

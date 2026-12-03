@@ -10,9 +10,12 @@ import { _electron as electron } from 'playwright'
 
 if (process.platform !== 'win32') { console.log('SKIP Windows packaged upgrade check'); process.exit(0) }
 const run = promisify(execFile)
-const from = '0.1.13'
+const from = process.argv.find((arg) => arg.startsWith('--from='))?.slice('--from='.length) || '0.1.13'
 const guided = process.argv.includes('--guided')
 const target = process.argv.find((arg) => arg.startsWith('--target='))?.slice(9) || JSON.parse(fs.readFileSync('package.json', 'utf8')).version
+const candidate = process.argv.find((arg) => arg.startsWith('--candidate-runtime='))?.slice('--candidate-runtime='.length)
+const source = process.argv.find((arg) => arg.startsWith('--source-runtime='))?.slice('--source-runtime='.length)
+assert.ok([from, target].every((version) => /^\d+\.\d+\.\d+$/.test(version)), 'Use numeric release versions for the installation fixture')
 const root = path.resolve('.cache/update-upgrade-check')
 fs.mkdirSync(root, { recursive: true })
 const folder = fs.mkdtempSync(path.join(root, `${from}-to-${target}-`))
@@ -26,16 +29,20 @@ fs.mkdirSync(shots, { recursive: true })
 const env = { ...process.env }
 delete env.PSModulePath; delete env.AWB_USER_DATA; delete env.ELECTRON_RUN_AS_NODE
 const options = { windowsHide: true, timeout: 180000, maxBuffer: 4 * 1024 * 1024, env }
-async function build(version, legacy) {
+async function build(version, legacy, localRuntime) {
   const runtime = path.join(folder, `runtime-${version}`)
-  const archive = path.resolve(`dist/Pello-${version}-win-x64.zip`)
-  assert.ok(fs.existsSync(archive), `This deep check requires the original release archive: ${archive}`)
-  const files = unzipSync(fs.readFileSync(archive))
-  for (const [relative, bytes] of Object.entries(files)) {
-    const file = path.resolve(runtime, relative)
-    assert.ok(file.startsWith(runtime + path.sep), 'release archive entry must stay inside its fixture')
-    if (relative.endsWith('/')) fs.mkdirSync(file, { recursive: true })
-    else { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, bytes) }
+  if (localRuntime) {
+    fs.cpSync(path.resolve(localRuntime), runtime, { recursive: true })
+  } else {
+    const archive = path.resolve(`dist/Pello-${version}-win-x64.zip`)
+    assert.ok(fs.existsSync(archive), `This deep check requires the original release archive: ${archive}`)
+    const files = unzipSync(fs.readFileSync(archive))
+    for (const [relative, bytes] of Object.entries(files)) {
+      const file = path.resolve(runtime, relative)
+      assert.ok(file.startsWith(runtime + path.sep), 'release archive entry must stay inside its fixture')
+      if (relative.endsWith('/')) fs.mkdirSync(file, { recursive: true })
+      else { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, bytes) }
+    }
   }
   fs.renameSync(path.join(runtime, 'Pello.exe'), path.join(runtime, executableName))
   const artifacts = path.join(folder, `artifacts-${version}`)
@@ -49,9 +56,9 @@ async function build(version, legacy) {
   console.log(`Built isolated ${version} installer (${legacy ? 'legacy' : 'fixed'})`)
   return path.join(artifacts, fs.readdirSync(artifacts).find((name) => name.endsWith('-setup.exe')))
 }
-const legacyInstaller = await build(from, true)
-const installer = await build(target, false)
-await run(legacyInstaller, ['/S', `/D=${installation}`], options)
+const sourceInstaller = await build(from, !source, source)
+const installer = await build(target, false, candidate)
+await run(sourceInstaller, ['/S', `/D=${installation}`], options)
 const data = path.join(installation, 'data')
 const executable = path.join(installation, executableName)
 fs.mkdirSync(data, { recursive: true })
@@ -132,7 +139,7 @@ try {
     await restored.waitForFunction((version) => document.querySelector('[data-about=version]')?.textContent === `v${version}`, target)
   }
   await restored.screenshot({ path: path.join(shots, 'after-upgrade.png') })
-  console.log(`PASS actual packaged ${from} → ${target}: real download/cache, NSIS handoff, legacy uninstall, automatic restart, installed version, profile/config and terminal content`)
+  console.log(`PASS actual packaged ${from} → ${target}: real download/cache, NSIS handoff, prior uninstall, automatic restart, installed version, profile/config and terminal content`)
 } finally {
   if (!closed) await app.close()
   await new Promise((resolve) => server.close(resolve))

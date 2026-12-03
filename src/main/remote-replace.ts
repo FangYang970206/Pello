@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { promisify } from 'node:util'
 import { psQuote } from './platform'
-import { treePath, type Target } from './git'
+import { treePath, type Target } from './project-paths'
 import { openRemoteStream } from './ssh'
 
 // Versions exclude the top entry's name and ctime so a rename preserves the version.
