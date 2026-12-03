@@ -83,6 +83,8 @@ try {
   await dir('source/bundle').dragTo(dir('target'))
   await waitFor(() => !fs.existsSync(path.join(project, 'source/bundle')))
   assert.deepEqual(fs.readdirSync(path.join(project, 'target/bundle')), ['new.txt'])
+  // The next drag needs its coordinates from the tree after the move is rendered.
+  await dir('source/bundle').waitFor({ state: 'detached' })
   await file('loose.txt').dragTo(dir('source'))
   await waitFor(() => fs.existsSync(path.join(project, 'source/loose.txt')))
   await file('source/loose.txt').dragTo(page.getByRole('group', { name: '文件树', exact: true }), { targetPosition: { x: 30, y: 320 } })
