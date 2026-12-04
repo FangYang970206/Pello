@@ -17,8 +17,9 @@ import { structuredLanguage, transformJson } from './structured-source'
 const MarkdownEditor = lazy(() => import('./MarkdownEditor'))
 const MediaPreview = lazy(() => import('./MediaPreview'))
 
-export function FilePane({ path, anchor, location, onNavigate, document, onEdit, onSave, onReload, onHistory, onCompose, onToggleRight, layout, onLayout, visible = true }: {
+export function FilePane({ path, snippetName, anchor, location, onNavigate, document, onEdit, onSave, onReload, onHistory, onCompose, onToggleRight, layout, onLayout, visible = true }: {
   path: string
+  snippetName?: string
   visible?: boolean
   anchor?: string
   location?: SearchLocation
@@ -213,7 +214,7 @@ export function FilePane({ path, anchor, location, onNavigate, document, onEdit,
         </Suspense> : structured ? <StructuredSource language={structured} value={document.draft} onEdit={onEdit} searchRef={structuredSearch} visible={visible} /> : <div className="file-editor">
           <div className="editor-gutter" ref={gutter} aria-hidden="true">{lineNumbers}</div>
           <div className={`source-editor${plainSource && !search.open && !location ? ' plain-source' : ''}`}>
-          {!plainSource || search.open || location ? <pre ref={highlight} className="source-highlight" aria-hidden="true"><SourceHighlight value={document.draft} path={path} /></pre> : null}
+          {!plainSource || search.open || location ? <pre ref={highlight} className="source-highlight" aria-hidden="true"><SourceHighlight value={document.draft} path={path} snippetName={snippetName} /></pre> : null}
           <textarea ref={source} aria-label={t("文件内容")} value={document.draft} wrap="off" spellCheck={false} autoCorrect="off" autoCapitalize="off"
             onChange={(event) => onEdit(event.target.value)}
             onScroll={(event) => { if (gutter.current) gutter.current.scrollTop = event.currentTarget.scrollTop; if (highlight.current) { highlight.current.scrollTop = event.currentTarget.scrollTop; highlight.current.scrollLeft = event.currentTarget.scrollLeft } }}

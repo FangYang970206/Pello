@@ -5,9 +5,10 @@ import { contextMenuPoint, isContextMenuKey } from './menu-interaction'
 import { MenuItem, MenuSurface } from './MenuSurface'
 import { t } from '../shared/i18n'
 import type { MenuPoint } from '../shared/api'
-import type { GitFile, GitPanel, Host, Project, ProjectSearchOptions, SearchLocation, TerminalLibraryEntry, TransferSnapshot, TreeNode } from '../shared/types'
+import type { GitFile, GitPanel, Host, Project, ProjectSearchOptions, SearchLocation, TerminalLibraryEntry, TransferSnapshot, TreeEntry, TreeNode } from '../shared/types'
 import { hostDisplayName } from '../shared/types'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { topLevelTreeEntries } from '../shared/tree-selection'
 import { Icon } from './icons'
 import type { TermTab } from './Workspace'
 import { FileOperationDialog } from './FileOperationDialog'
@@ -28,25 +29,26 @@ function gitMenuWidth(trigger: HTMLElement): number {
   return Math.max(80, Math.min(140, Math.round(width / 3)))
 }
 
-function MoveEntryDialog({ projectId, path, directory, onCancel, onMove }: { projectId: string; path: string; directory: boolean; onCancel: () => void; onMove: (parent: string) => Promise<void> }) {
+function MoveEntryDialog({ projectId, entries, onCancel, onMove }: { projectId: string; entries: TreeEntry[]; onCancel: () => void; onMove: (parent: string) => Promise<void> }) {
   const [parent, setParent] = useState('')
   const [nodes, setNodes] = useState<TreeNode[]>([])
   const [loading, setLoading] = useState(true)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [loadError, setLoadError] = useState('')
   useEffect(() => {
     let current = true
-    setLoading(true); setError('')
-    void window.awb.gitTree(projectId, parent).then((items) => { if (current) setNodes(items.filter((item) => item.dir)) }).catch((reason: unknown) => { if (current) setError(reason instanceof Error ? reason.message : t("无法读取目录")) }).finally(() => { if (current) setLoading(false) })
+    setLoading(true); setError(''); setLoadError('')
+    void window.awb.gitTree(projectId, parent).then((items) => { if (current) setNodes(items.filter((item) => item.dir)) }).catch((reason: unknown) => { if (current) setLoadError(reason instanceof Error ? reason.message : t("无法读取目录")) }).finally(() => { if (current) setLoading(false) })
     return () => { current = false }
   }, [projectId, parent])
-  const oldParent = path.split('/').slice(0, -1).join('/')
-  return <FileOperationDialog title={t("移动到")} busy={busy} onClose={onCancel} onSubmit={(event) => { event.preventDefault(); if (busy || loading || !!error || parent === oldParent) return; setBusy(true); void onMove(parent).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : t("移动失败"))).finally(() => setBusy(false)) }}
-    footer={<><button type="button" className="btn" disabled={busy} onClick={onCancel}>{t("取消")}</button><button className="btn pri" disabled={busy || loading || !!error || parent === oldParent}>{busy ? t("正在移动…") : t("移动到此处")}</button></>}>
-      <p>{t("对象：")}{path}</p><p>{t("目标：")}{parent || t("项目根目录")}</p>
+  const unchanged = entries.every((entry) => entry.path.split('/').slice(0, -1).join('/') === parent)
+  return <FileOperationDialog title={t("移动到")} busy={busy} onClose={onCancel} onSubmit={(event) => { event.preventDefault(); if (busy || loading || loadError || unchanged) return; setBusy(true); setError(''); void onMove(parent).catch((reason: unknown) => setError(reason instanceof Error ? reason.message : t("移动失败"))).finally(() => setBusy(false)) }}
+    footer={<><button type="button" className="btn" disabled={busy} onClick={onCancel}>{t("取消")}</button><button className="btn pri" disabled={busy || loading || !!loadError || unchanged}>{busy ? t("正在移动…") : t("移动到此处")}</button></>}>
+      <p>{entries.length === 1 ? <>{t("对象：")}{entries[0].path}</> : t("选中 {{0}} 项", entries.length)}</p><p>{t("目标：")}{parent || t("项目根目录")}</p>
       <button type="button" className="btn sm" disabled={!parent || busy} onClick={() => setParent(parent.split('/').slice(0, -1).join('/'))}>{t("上一级")}</button>
-      <div className="move-directories" aria-label={t("目标文件夹")}>{loading ? <p role="status">{t("正在读取…")}</p> : nodes.map((node) => <button type="button" className="row" key={node.path} disabled={busy || (directory && (node.path === path || node.path.startsWith(`${path}/`)))} onClick={() => setParent(node.path)}><Icon name="folder" className="s" />{node.name}</button>)}</div>
-      {error ? <p role="alert" className="bad">{error}</p> : null}
+      <div className="move-directories" aria-label={t("目标文件夹")}>{loading ? <p role="status">{t("正在读取…")}</p> : nodes.map((node) => <button type="button" className="row" key={node.path} disabled={busy || entries.some(({ path, dir }) => dir && (node.path === path || node.path.startsWith(`${path}/`)))} onClick={() => setParent(node.path)}><Icon name="folder" className="s" />{node.name}</button>)}</div>
+      {loadError || error ? <p role="alert" className="bad">{loadError || error}</p> : null}
   </FileOperationDialog>
 }
 
@@ -96,6 +98,7 @@ export function RightPanel({
   repositories = [],
   errors = [],
   tree,
+  treeRevision,
   treeLoaded,
   treeChildren,
   openDirs,
@@ -108,6 +111,8 @@ export function RightPanel({
   setSearchOptions,
   selections,
   setSelections,
+  copiedProject,
+  setCopiedProject,
   scrollPositions,
   width,
   placement = 'right',
@@ -130,6 +135,7 @@ export function RightPanel({
   referenceTerms,
   onReference,
   onTrash,
+  onTrashEntries,
   onRename,
   onMove,
   transfers,
@@ -148,6 +154,7 @@ export function RightPanel({
   repositories?: GitPanel['repositories']
   errors?: string[]
   tree: TreeNode[]
+  treeRevision: number
   treeLoaded: boolean
   treeChildren: Record<string, TreeNode[]>
   openDirs: Record<string, boolean>
@@ -162,8 +169,10 @@ export function RightPanel({
   onOpenSnippet: (entry: Extract<TerminalLibraryEntry, { kind: 'text' }>) => void
   onPasteSnippet: (text: string) => void
   setSearchOptions: React.Dispatch<React.SetStateAction<Record<string, ProjectSearchOptions>>>
-  selections: Record<string, { path: string; dir: boolean }>
-  setSelections: React.Dispatch<React.SetStateAction<Record<string, { path: string; dir: boolean }>>>
+  selections: Record<string, TreeEntry[]>
+  setSelections: React.Dispatch<React.SetStateAction<Record<string, TreeEntry[]>>>
+  copiedProject?: string
+  setCopiedProject: (id: string) => void
   scrollPositions: React.RefObject<Record<string, number>>
   width: number
   placement?: 'left' | 'right'
@@ -182,8 +191,9 @@ export function RightPanel({
   referenceTerms: TermTab[]
   onReference: (id: string, text: string) => void
   onTrash: (projectId: string, path: string, directory: boolean) => void
+  onTrashEntries: (projectId: string, entries: TreeEntry[]) => void
   onRename: (projectId: string, path: string, name: string, directory: boolean) => Promise<void>
-  onMove: (projectId: string, path: string, parent: string, directory: boolean) => Promise<void>
+  onMove: (projectId: string, path: string, parent: string, directory: boolean) => Promise<boolean>
   transfers: TransferSnapshot[]
   onDismissTransfer: (id: string) => void
   onCollapse: () => void
@@ -223,14 +233,15 @@ export function RightPanel({
   const draft = mode === 'files' && creating?.projectId === project.id ? creating : null
   const currentTree = useRef({ projectId: project.id, mode })
   currentTree.current = { projectId: project.id, mode }
-  useEffect(() => { setCreating(null) }, [project.id, mode])
+  useEffect(() => { setCreating(null); setTreeError('') }, [project.id, mode])
   const [referencePath, setReferencePath] = useState<string | null>(null)
   const [renaming, setRenaming] = useState<{ projectId: string; path: string; dir: boolean } | null>(null)
-  const [moving, setMoving] = useState<{ projectId: string; path: string; dir: boolean } | null>(null)
+  const [moving, setMoving] = useState<{ projectId: string; entries: TreeEntry[] } | null>(null)
   const [renameFocus, setRenameFocus] = useState<{ projectId: string; path: string } | null>(null)
   const [dropTarget, setDropTarget] = useState<string | null>(null)
   const [movingDrop, setMovingDrop] = useState(false)
-  const treeDrag = useRef<{ projectId: string; path: string; dir: boolean } | null>(null)
+  const treeDrag = useRef<{ projectId: string; anchor: string; entries: TreeEntry[] } | null>(null)
+  const movingBatch = useRef(false)
   const attention = transfers.filter(transferNeedsAttention)
   const query = queries[project.id] || ''
   const contentQuery = contentQueries[project.id] || ''
@@ -273,8 +284,12 @@ export function RightPanel({
       })()
     }, 250)
     return () => { cancelled = true; window.clearTimeout(timer); void window.awb.treeSearchCancel(id) }
-  }, [project.id, query, mode])
-  const selection = selections[project.id]
+  }, [project.id, query, mode, treeRevision])
+  const selected = selections[project.id]
+  const selectedPaths = useMemo(() => new Set(selected?.map((entry) => entry.path)), [selected])
+  const selection = selected?.at(-1)
+  const normalizePath = (value: string) => host.platform === 'windows' ? value.toLowerCase() : value
+  const entriesAt = (path: string, dir: boolean) => topLevelTreeEntries(selectedPaths.has(path) ? selected! : [{ path, dir }], host.platform === 'windows')
   function parentOf(file: string) { const index = file.lastIndexOf('/'); return index < 0 ? '' : file.slice(0, index) }
   function dragDirectory(element: EventTarget | null, internal = false): string {
     const row = element instanceof Element ? element.closest<HTMLElement>('[data-a="tog"], [data-a="preview"], [data-a="search-file"]') : null
@@ -287,7 +302,7 @@ export function RightPanel({
     return {
       draggable: true,
       onDragStart: (event: React.DragEvent) => {
-        treeDrag.current = { projectId: project.id, path, dir }
+        treeDrag.current = { projectId: project.id, anchor: path, entries: entriesAt(path, dir) }
         event.dataTransfer.setData(treeDragType, path)
         event.dataTransfer.effectAllowed = 'move'
         setMovingDrop(true)
@@ -298,10 +313,40 @@ export function RightPanel({
   function validMove(parent: string) {
     const source = treeDrag.current
     if (!source || source.projectId !== project.id) return false
-    const normalize = (value: string) => host.platform === 'windows' ? value.toLowerCase() : value
-    const from = normalize(source.path), to = normalize(parent)
-    const destination = [to, from.split('/').at(-1)].filter(Boolean).join('/')
-    return to !== parentOf(from) && (!source.dir || (to !== from && !to.startsWith(`${from}/`))) && !from.startsWith(`${destination}/`)
+    const to = normalizePath(parent)
+    return source.entries.some((entry) => parentOf(normalizePath(entry.path)) !== to) && source.entries.every((entry) => {
+      const from = normalizePath(entry.path)
+      const destination = [to, from.split('/').at(-1)].filter(Boolean).join('/')
+      return (!entry.dir || (to !== from && !to.startsWith(`${from}/`))) && !from.startsWith(`${destination}/`)
+    })
+  }
+  async function moveEntries(projectId: string, entries: TreeEntry[], destination: string, onMoved?: (path: string) => void) {
+    if (movingBatch.current) throw new Error(t("文件操作正在进行"))
+    const to = normalizePath(destination)
+    const paths = entries.map((entry) => {
+      const from = normalizePath(entry.path)
+      return { from, target: [to, from.split('/').at(-1)].filter(Boolean).join('/'), dir: entry.dir }
+    })
+    if (new Set(paths.map((entry) => entry.target)).size !== paths.length) throw new Error(t("多个选中项在目标目录中同名"))
+    if (paths.some(({ from, dir }) => dir && (to === from || to.startsWith(from + '/')))) throw new Error(t("不能移入自身或子目录"))
+    const destinations = new Set(paths.map((entry) => entry.target))
+    for (const { from } of paths) {
+      for (let parent = parentOf(from); parent; parent = parentOf(parent)) {
+        if (destinations.has(parent)) throw new Error(t("不能覆盖包含来源的目录"))
+      }
+    }
+    movingBatch.current = true
+    const failures: string[] = []
+    try {
+      for (const entry of entries) {
+        try {
+          if (normalizePath(parentOf(entry.path)) === to) { onMoved?.(entry.path); continue }
+          if (currentTree.current.projectId !== projectId) throw new Error(t("项目环境已更改"))
+          if (await onMove(projectId, entry.path, destination, entry.dir)) onMoved?.(entry.path)
+        } catch (error) { failures.push(t("{{0}}：{{1}}", entry.path, error instanceof Error ? error.message : t("移动失败"))) }
+      }
+    } finally { movingBatch.current = false }
+    if (failures.length) throw new Error(failures.join('\n'))
   }
   function onTreeDragOver(event: React.DragEvent<HTMLDivElement>) {
     const internal = event.dataTransfer.types.includes(treeDragType)
@@ -320,9 +365,9 @@ export function RightPanel({
     setDropTarget(null)
     if (internal) {
       const source = treeDrag.current
-      if (!source || !validMove(destination) || event.dataTransfer.getData(treeDragType) !== source.path) return
+      if (!source || !validMove(destination) || event.dataTransfer.getData(treeDragType) !== source.anchor) return
       setTreeError('')
-      void onMove(source.projectId, source.path, destination, source.dir).catch((error: unknown) => setTreeError(error instanceof Error ? error.message : t("移动失败")))
+      void moveEntries(source.projectId, source.entries, destination).catch((error: unknown) => setTreeError(error instanceof Error ? error.message : t("移动失败")))
       return
     }
     try {
@@ -380,22 +425,44 @@ export function RightPanel({
       scrollRestore.current = null
     }
   })
-  function selectNode(node: TreeNode) {
-    setSelections((current) => ({ ...current, [project.id]: { path: node.path, dir: node.dir } }))
+  function selectNode({ path, dir }: TreeEntry, toggle = false) {
+    setSelections((current) => {
+      const entries = current[project.id] ?? []
+      return { ...current, [project.id]: !toggle ? [{ path, dir }] : entries.some((entry) => entry.path === path)
+        ? entries.filter((entry) => entry.path !== path) : [...entries, { path, dir }] }
+    })
+  }
+  async function copyEntries(entries: TreeEntry[]) {
+    await window.awb.treeCopy(project.id, entries)
+    setCopiedProject(project.id)
+  }
+  async function pasteEntries(parent: string) {
+    const failures = await window.awb.treePaste(project.id, parent)
+    onTreeRulesChanged()
+    if (failures.length) throw new Error(failures.map(({ path, error }) => t("{{0}}：{{1}}", path, error)).join('\n'))
+  }
+  function reportTreeError(error: unknown) {
+    setTreeError(error instanceof Error ? error.message : t("文件操作失败"))
   }
   async function treeMenu(path: string, dir: boolean, owner: HTMLElement, point: MenuPoint) {
-    setSelections((current) => ({ ...current, [project.id]: { path, dir } }))
+    const entries = path ? entriesAt(path, dir) : []
+    if (path && !selectedPaths.has(path)) selectNode({ path, dir })
     setTreeError('')
     try {
-      const action = await window.awb.treeMenu(project.id, path, dir, point)
+      const action = await window.awb.treeMenu(project.id, path, dir, point, { multiple: !!path && selectedPaths.has(path) && selectedPaths.size > 1, paste: copiedProject === project.id })
       if (!owner.isConnected || currentTree.current.projectId !== project.id || currentTree.current.mode !== 'files') return
       if (action === 'open') onOpenFile(path)
       else if (action === 'reload') onReloadFile(project.id, path)
       else if (action === 'reference') setReferencePath(path)
-      else if (action === 'trash') onTrash(project.id, path, dir)
+      else if (action === 'trash') onTrashEntries(project.id, entries)
       else if (action === 'rename') setRenaming({ projectId: project.id, path, dir })
-      else if (action === 'move') setMoving({ projectId: project.id, path, dir })
-      else if (action === 'download') await window.awb.transferDownload(project.id, path, dir)
+      else if (action === 'move') setMoving({ projectId: project.id, entries })
+      else if (action === 'copy') await copyEntries(entries)
+      else if (action === 'paste') await pasteEntries(path)
+      else if (action === 'download') {
+        if (host.id === 'local' || entries.length > 1) await window.awb.transferDownloadMany(project.id, entries)
+        else await window.awb.transferDownload(project.id, entries[0].path, entries[0].dir)
+      }
       else if (action === 'create-file' || action === 'create-directory') {
         if (path && !openDirs[`${project.id}:${path}`]) onToggleDir(path)
         setRenaming(null)
@@ -403,7 +470,7 @@ export function RightPanel({
       }
       else if (action === 'import-files' || action === 'import-directory') await window.awb.transferPick(project.id, path, action === 'import-files' ? 'files' : 'directory')
       else if (action) await window.awb.treeAction(project.id, path, dir, action)
-    } catch (error) { setTreeError(error instanceof Error ? error.message : t("文件操作失败")) }
+    } catch (error) { reportTreeError(error) }
   }
   function treeBackgroundContext(event: React.MouseEvent<HTMLDivElement>) {
     if (event.target instanceof Element && event.target.closest('.row')) return
@@ -411,6 +478,24 @@ export function RightPanel({
   }
   function treeBackgroundKey(event: React.KeyboardEvent<HTMLDivElement>) {
     if (event.target === event.currentTarget) menuKey(event, '', true)
+    if (event.defaultPrevented || event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return
+    if (event.key === 'Escape' && selectedPaths.size) {
+      event.preventDefault()
+      setSelections((current) => ({ ...current, [project.id]: [] }))
+    }
+    if (!event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return
+    const row = (event.target as Element).closest<HTMLButtonElement>('button[data-id]')
+    const path = row?.dataset.id || ''
+    if (event.key.toLowerCase() === 'c' && (path || selected?.length)) {
+      event.preventDefault()
+      setTreeError('')
+      const entries = path ? entriesAt(path, row?.dataset.a === 'tog') : topLevelTreeEntries(selected!, host.platform === 'windows')
+      void copyEntries(entries).catch(reportTreeError)
+    } else if (event.key.toLowerCase() === 'v' && copiedProject === project.id) {
+      event.preventDefault()
+      setTreeError('')
+      void pasteEntries(row?.dataset.a === 'tog' ? path : parentOf(path)).catch(reportTreeError)
+    }
   }
   function menuKey(event: React.KeyboardEvent<HTMLElement>, path: string, dir: boolean) {
     if (isContextMenuKey(event)) {
@@ -441,7 +526,7 @@ export function RightPanel({
         if (currentTree.current.projectId !== draft.projectId || currentTree.current.mode !== 'files') return
         const visible = await onRevealFile(draft.projectId, draft.directory ? `${path}/_` : path).catch((error: unknown) => { setTreeError(error instanceof Error ? error.message : t("已创建，但无法定位")); return false })
         if (!visible || currentTree.current.projectId !== draft.projectId || currentTree.current.mode !== 'files') return
-        setSelections((current) => ({ ...current, [draft.projectId]: { path, dir: draft.directory } }))
+        selectNode({ path, dir: draft.directory })
         if (draft.directory && !query.trim()) setRenameFocus({ projectId: draft.projectId, path })
         if (!draft.directory) onOpenFile(path)
       }} />
@@ -455,12 +540,12 @@ export function RightPanel({
         const open = !!openDirs[key]
         return (
           <div key={node.path}>
-            {editor || <button {...dragEntry(node.path, true)} className={`row ${selection?.dir && selection.path === node.path ? 'on' : ''} ${dropTarget === node.path ? 'drop-target' : ''}`} style={{ paddingLeft: pad }} data-a="tog" data-id={node.path} title={node.path} aria-expanded={open} aria-pressed={selection?.dir && selection.path === node.path} onClick={() => selectNode(node)} onDoubleClick={() => onToggleDir(node.path)} onContextMenu={(event) => { event.preventDefault(); event.currentTarget.focus(); void treeMenu(node.path, true, event.currentTarget, contextMenuPoint(event)) }} onKeyDown={(event) => {
+            {editor || <button {...dragEntry(node.path, true)} className={`row ${selectedPaths.has(node.path) ? 'on' : ''} ${dropTarget === node.path ? 'drop-target' : ''}`} style={{ paddingLeft: pad }} data-a="tog" data-id={node.path} title={node.path} aria-expanded={open} aria-pressed={selectedPaths.has(node.path)} onClick={(event) => selectNode(node, event.ctrlKey)} onDoubleClick={(event) => { if (!event.ctrlKey) onToggleDir(node.path) }} onContextMenu={(event) => { event.preventDefault(); event.currentTarget.focus(); void treeMenu(node.path, true, event.currentTarget, contextMenuPoint(event)) }} onKeyDown={(event) => {
               menuKey(event, node.path, true)
               if (event.key === 'F2') { event.preventDefault(); selectNode(node); setRenaming({ projectId: project.id, path: node.path, dir: true }) }
               if ((event.key === 'ArrowRight' && !open) || (event.key === 'ArrowLeft' && open)) { event.preventDefault(); onToggleDir(node.path) }
             }}>
-              <span onClick={(event) => { event.stopPropagation(); selectNode(node); onToggleDir(node.path) }}><Icon name="chev" className={`s chev${open ? ' open' : ''}`} /></span>
+              <span onClick={(event) => { if (!event.ctrlKey) { event.stopPropagation(); selectNode(node); onToggleDir(node.path) } }}><Icon name="chev" className={`s chev${open ? ' open' : ''}`} /></span>
               <Icon name="folder" className="s" />
               <span className="nm">{node.name}</span>
             </button>}
@@ -475,12 +560,12 @@ export function RightPanel({
         <button
           key={node.path}
           {...dragEntry(node.path, false)}
-          className={`row ${selection && !selection.dir && selection.path === node.path ? 'on' : ''}`}
+          className={`row ${selectedPaths.has(node.path) ? 'on' : ''}`}
           style={{ paddingLeft: 26 + depth * 14 }}
           data-a="preview"
           data-id={node.path}
-          aria-pressed={!!selection && !selection.dir && selection.path === node.path}
-          onClick={() => { selectNode(node); onOpenFile(node.path) }}
+          aria-pressed={selectedPaths.has(node.path)}
+          onClick={(event) => { selectNode(node, event.ctrlKey); if (!event.ctrlKey) onOpenFile(node.path) }}
           onContextMenu={(event) => { event.preventDefault(); event.currentTarget.focus(); void treeMenu(node.path, false, event.currentTarget, contextMenuPoint(event)) }}
           onKeyDown={(event) => { menuKey(event, node.path, false); if (event.key === 'F2') { event.preventDefault(); selectNode(node); setRenaming({ projectId: project.id, path: node.path, dir: false }) } }}
           title={node.path}
@@ -569,7 +654,7 @@ export function RightPanel({
   } else {
     body = (
       <>
-        {treeError ? <p role="alert" className="repository-help bad">{treeError}</p> : null}
+        {treeError ? <p role="alert" className="repository-help tree-operation-error bad">{treeError}</p> : null}
         <div className="project-search file-name-search" role="search" aria-label={t("文件搜索区域")}>
           <input ref={searchInput} className="tx" aria-label={t("搜索文件")} maxLength={500} value={query} onKeyDown={(event) => {
             if (event.nativeEvent.isComposing) return
@@ -586,9 +671,9 @@ export function RightPanel({
         {dropTarget !== null ? <div className="tree-drop-hint" role="status">{movingDrop ? t("移动到 {{0}}", dropTarget || t("项目根目录")) : host.id !== 'local' ? t("松开以上传") : <>{t("复制到 · ")}{project.path}{dropTarget ? `${host.platform === 'windows' ? '\\' : '/'}${dropTarget.replaceAll('/', host.platform === 'windows' ? '\\' : '/')}` : ''}</>}</div> : null}
         {query.trim() ? <div className={`rlist ${draft ? 'tree-searching' : ''}`} role="group" aria-label={t("文件搜索结果")} tabIndex={0} {...dropHandlers} onContextMenu={treeBackgroundContext} onKeyDown={treeBackgroundKey}>
           {search.projectId === project.id && search.query === query ? <>
-            <VirtualFileRows key={`${project.id}:${query}`} items={search.items} render={(node) => <button {...dragEntry(node.path, false)} className="row" data-a="search-file" onContextMenu={(event) => { event.preventDefault(); event.currentTarget.focus(); void treeMenu(node.path, false, event.currentTarget, contextMenuPoint(event)) }} onKeyDown={(event) => menuKey(event, node.path, false)} data-id={node.path} key={node.path} title={node.path} onClick={() => {
-              selectNode(node)
-              onOpenFile(node.path)
+            <VirtualFileRows key={`${project.id}:${query}`} items={search.items} render={(node) => <button {...dragEntry(node.path, false)} className={`row ${selectedPaths.has(node.path) ? 'on' : ''}`} aria-pressed={selectedPaths.has(node.path)} data-a="search-file" onContextMenu={(event) => { event.preventDefault(); event.currentTarget.focus(); void treeMenu(node.path, false, event.currentTarget, contextMenuPoint(event)) }} onKeyDown={(event) => menuKey(event, node.path, false)} data-id={node.path} key={node.path} title={node.path} onClick={(event) => {
+              selectNode(node, event.ctrlKey)
+              if (!event.ctrlKey) onOpenFile(node.path)
             }}><FileIcon path={node.path} /><span className="nm">{node.path}</span></button>} />
             {search.loading ? <p role="status" className="repository-help">{t("正在搜索…")}</p> : null}
             {search.error ? <p role="alert" className="repository-help bad">{search.error}</p> : null}
@@ -669,7 +754,11 @@ export function RightPanel({
         }}>{t("忽略")}</MenuItem>
       </MenuSurface> : null}
       {body}
-      {moving ? <MoveEntryDialog projectId={moving.projectId} path={moving.path} directory={moving.dir} onCancel={() => setMoving(null)} onMove={async (parent) => { await onMove(moving.projectId, moving.path, parent, moving.dir); setMoving(null) }} /> : null}
+      {moving?.projectId === project.id ? <MoveEntryDialog projectId={moving.projectId} entries={moving.entries} onCancel={() => setMoving(null)} onMove={async (parent) => {
+        await moveEntries(moving.projectId, moving.entries, parent, (path) => setMoving((pending) => pending?.projectId === moving.projectId
+          ? { ...pending, entries: pending.entries.filter((entry) => entry.path !== path) } : pending))
+        setMoving(null)
+      }} /> : null}
       {transfers.length ? <section className="transfer-list" aria-label={t("传输任务")}>
         {transfers.filter((task) => !transferNeedsAttention(task)).map((task) => <UploadStatus key={task.id} tasks={[task]} onDismiss={onDismissTransfer} />)}
         {attention.length ? <UploadStatus key="attention" tasks={attention} onDismiss={onDismissTransfer} /> : null}

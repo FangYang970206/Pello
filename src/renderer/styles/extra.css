@@ -332,6 +332,7 @@ kbd {
 .project-search-options .ib:hover { color: var(--text); background: var(--hover); }
 .snippet-panel { position:relative; display:flex; flex:1; min-width:0; min-height:0; flex-direction:column; }
 .snippet-list { padding-top:4px; }
+.snippet-empty { position:absolute; inset:50% 16px auto; margin:0; transform:translateY(-50%); color:var(--muted); font-size:var(--ui-size,13px); line-height:1.5; text-align:center; text-wrap:balance; pointer-events:none; }
 .snippet-line { display:flex; align-items:center; min-width:0; border-radius:var(--r1); }
 .snippet-line:hover,.snippet-line:focus-within { background:var(--hover); }
 .snippet-line[data-active=true] { background:var(--sel); }
@@ -367,6 +368,7 @@ kbd {
 .repository-group summary .grow { overflow-wrap: anywhere; }
 .repository-group small { color: var(--muted); font-size: 12px; }
 .repository-help { padding: 8px; color: var(--muted); font-size: 12px; }
+.tree-operation-error { flex:none; max-block-size:min(30vh,10rem); overflow:auto; white-space:pre-line; overflow-wrap:anywhere; }
 .resource-import-preview { display: grid; gap: 8px; margin-top: 16px; }
 .resource-import-list { max-height: 240px; overflow-y: auto; border-block: 1px solid var(--line); }
 .resource-import-item { padding: 12px 0; border-bottom: 1px solid var(--line); }

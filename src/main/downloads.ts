@@ -2,11 +2,12 @@ import { t } from '../shared/i18n'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import type { TransferSnapshot } from '../shared/types'
-import type { Target } from './project-paths'
+import type { TransferSnapshot, TreeEntry } from '../shared/types'
+import { targetFor, validateEntryName, type Target } from './project-paths'
 import { downloadRemoteDirectory, downloadRemoteFile } from './remote-file'
+import { copyLocalTreeEntry } from './file-copy'
 
-type Entry = { source: string; destination: string; kind: 'file' | 'directory' | 'tree' }
+type Entry = { source: string; destination: string; kind: 'file' | 'directory' | 'tree'; replace?: boolean }
 type Context = { target: Target; identity: string }
 type History = { projectId: string; identity: string; anchor: string; failed: Entry[]; finished: boolean; controller: AbortController }
 
@@ -19,8 +20,20 @@ export class DownloadManager {
   async start(projectId: string, source: string, destination: string, directory: boolean, identity = this.context(projectId).identity): Promise<string> {
     const anchor = await fs.realpath(directory ? destination : path.dirname(destination))
     if (this.context(projectId).identity !== identity) throw new Error(t("项目环境已更改"))
-    const entry: Entry = { source, destination: directory ? anchor : path.join(anchor, path.basename(destination)), kind: directory ? 'tree' : 'file' }
+    const entry: Entry = { source, destination: directory ? anchor : path.join(anchor, path.basename(destination)), kind: directory ? 'tree' : 'file', replace: !directory }
     return this.run(projectId, anchor, [entry])
+  }
+  async startMany(projectId: string, sources: TreeEntry[], folder: string, identity: string): Promise<string> {
+    const anchor = await fs.realpath(folder)
+    if (this.context(projectId).identity !== identity) throw new Error(t("项目环境已更改"))
+    const entries = sources.map((entry): Entry => {
+      const name = entry.path.split('/').at(-1)!
+      validateEntryName(name, process.platform === 'win32' ? 'windows' : 'linux')
+      return { source: entry.path, destination: entry.dir ? anchor : path.join(anchor, name), kind: entry.dir ? 'tree' : 'file' }
+    })
+    const names = sources.map((entry) => entry.path.split('/').at(-1)!)
+    if (new Set(names.map((name) => process.platform === 'win32' ? name.toLowerCase() : name)).size !== names.length) throw new Error(t("多个选中项在目标目录中同名"))
+    return this.run(projectId, anchor, entries)
   }
   cancel(id: string): void { this.histories.get(id)?.controller.abort() }
   dismiss(id: string): void { if (this.histories.get(id)?.finished) this.histories.delete(id) }
@@ -70,11 +83,14 @@ export class DownloadManager {
           snapshot.current = entry.source; snapshot.destination = entry.destination; snapshot.bytes = 0; emit()
           try {
             await check(entry)
-            if (entry.kind === 'tree') {
-              await downloadRemoteDirectory(target, entry.source, entry.destination, controller.signal, progress, (source, destination, error, directory) => result({ source, destination, kind: directory ? 'directory' : 'file' }, error), validate)
+            if (!target.host || target.host.id === 'local') {
+              await copyLocalTreeEntry(target, { path: entry.source, dir: entry.kind === 'tree' }, targetFor(anchor, null), '', validate)
+              result(entry)
+            } else if (entry.kind === 'tree') {
+              await downloadRemoteDirectory(target, entry.source, entry.destination, controller.signal, progress, (source, destination, error, directory) => result({ source, destination, kind: directory ? 'directory' : 'file', replace: false }, error), validate)
             } else {
               if (entry.kind === 'directory') { validate(); await fs.mkdir(entry.destination) }
-              else await downloadRemoteFile(target, entry.source, entry.destination, controller.signal, (bytes) => progress(entry.source, bytes), true, validate)
+              else await downloadRemoteFile(target, entry.source, entry.destination, controller.signal, (bytes) => progress(entry.source, bytes), entry.replace ?? false, validate)
               result(entry)
             }
           } catch (error) {

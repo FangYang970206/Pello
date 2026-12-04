@@ -125,17 +125,21 @@ export function useDocumentLifecycle(options: DocumentOptions) {
       [...replacements.current.values()].some(({ scopes }) => scopes.some((item) => overlaps(item, scope)))
   }
 
-  async function withPathMutation<Result>(scope: DocumentScope, run: () => Promise<Result>): Promise<Result> {
-    const affected = documentsIn([scope])
+  async function withPathMutations<Result>(scopes: DocumentScope[], run: () => Promise<Result>): Promise<Result> {
+    const affected = documentsIn(scopes)
     if (affected.some((doc) => isSaving(documentKey(doc.projectId, doc.path)))) throw new Error(t("文件正在保存，请稍候"))
-    if (isScopeLocked(scope)) throw new Error(t("文件操作正在进行"))
-    mutations.current.add(scope)
+    if (affected.some((doc) => doc.composing) || scopes.some(isScopeLocked)) throw new Error(t("文件操作正在进行"))
+    for (const scope of scopes) mutations.current.add(scope)
     for (const doc of affected) cancelAutosave(documentKey(doc.projectId, doc.path))
     try { return await run() }
     finally {
-      mutations.current.delete(scope)
+      for (const scope of scopes) mutations.current.delete(scope)
       updateDocuments((current) => ({ ...current }))
     }
+  }
+
+  function withPathMutation<Result>(scope: DocumentScope, run: () => Promise<Result>): Promise<Result> {
+    return withPathMutations([scope], run)
   }
 
   async function relocate(scope: DocumentScope, run: () => Promise<string | null>): Promise<string | null> {
@@ -353,5 +357,5 @@ export function useDocumentLifecycle(options: DocumentOptions) {
   }, [])
 
   return { documents, getDocuments, updateDocuments, putDocument, openSnippet, edit, undo, compose, saveDocument, refreshDocument,
-    isSaving, cancelAutosave, isReplacing, isPathLocked, withPathMutation, relocate }
+    isSaving, cancelAutosave, isReplacing, isPathLocked, withPathMutation, withPathMutations, relocate }
 }

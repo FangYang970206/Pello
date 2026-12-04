@@ -132,6 +132,9 @@ export function WorkspaceTabs({ groupId, index, tabs, activeId, focused, style, 
   const agentOf = (id: string) => agents.find((item) => item.id === id) || resolveAgent(id, [], installed)
   return (
     <div className="tabbar editor-group-tabs" role="tablist" aria-label={t("编辑器分组 {{0}}", index + 1)} data-a="editor-group" data-group={groupId} data-focused={focused} style={style}
+      onContextMenu={(event) => {
+        if (!event.defaultPrevented && activeId) { event.preventDefault(); onPaneMenu(activeId, contextMenuPoint(event)) }
+      }}
       onDragOver={(event) => {
         if (!event.dataTransfer.types.includes(tabDragType)) return
         event.preventDefault()

@@ -36,6 +36,7 @@ import type {
 } from './types'
 
 export type PaneLayoutOptions = { horizontal: boolean; vertical: boolean; merge: boolean }
+export type PaneMenuOptions = PaneLayoutOptions & { terminal: boolean; reconnect?: boolean; closeFiles?: boolean; closeTerminals?: boolean }
 export type MenuPoint = { x: number; y: number }
 
 export interface WorkbenchApi {
@@ -89,11 +90,15 @@ export interface WorkbenchApi {
   treeRename(projectId: string, rel: string, name: string, directory: boolean): Promise<string>
   treeMove(projectId: string, rel: string, parent: string, directory: boolean): Promise<string | null>
   treeTrash(projectId: string, rel: string, directory: boolean): Promise<void>
+  treeTrashMany(projectId: string, entries: import('./types').TreeEntry[]): Promise<{ path: string; error?: string }[]>
+  treeCopy(projectId: string, entries: import('./types').TreeEntry[]): Promise<void>
+  treePaste(projectId: string, parent: string): Promise<{ path: string; error: string }[]>
   transferPick(projectId: string, parent: string, kind: 'files' | 'directory'): Promise<string | null>
   droppedFilePath(file: File): string
   transferDrop(projectId: string, parent: string, sources: string[]): Promise<string>
   transferCancel(id: string): Promise<void>
   transferDownload(projectId: string, rel: string, directory?: boolean): Promise<string | null>
+  transferDownloadMany(projectId: string, entries: import('./types').TreeEntry[]): Promise<string | null>
   transferDecide(id: string, choice: 'skip' | 'keep' | 'cancel' | 'merge' | 'overwrite', applyToBatch?: boolean): Promise<void>
   onReplacement(cb: (event: ReplacementEvent) => void): () => void
   replacementReady(id: string, allow: boolean): void
@@ -114,13 +119,13 @@ export interface WorkbenchApi {
   renderMermaid(source: string): Promise<string>
   cancelDiagrams(): Promise<void>
   openHtmlPreview(projectId: string, rel: string): Promise<string>
-  treeMenu(projectId: string, rel: string, directory: boolean, point?: MenuPoint): Promise<string | null>
+  treeMenu(projectId: string, rel: string, directory: boolean, point?: MenuPoint, options?: { multiple?: boolean; paste?: boolean }): Promise<string | null>
   sidebarMenu(projectId: string, kind: 'project' | 'session' | 'terminal', x: number, y: number): Promise<string | null>
   treeAction(projectId: string, rel: string, directory: boolean, action: string): Promise<void>
   treeReference(projectId: string, rel: string, kind: string, shell: ShellKind): Promise<string>
   documentMenu(options: { markdown: boolean; visual: boolean; undo: boolean; redo: boolean; editable: boolean; json?: boolean; layout?: PaneLayoutOptions }, point?: MenuPoint): Promise<string | null>
   documentLink(projectId: string, source: string, href: string): Promise<{ path: string; anchor?: string } | null>
-  paneMenu(options: PaneLayoutOptions & { terminal: boolean; reconnect?: boolean }, point?: MenuPoint): Promise<string | null>
+  paneMenu(options: PaneMenuOptions, point?: MenuPoint): Promise<string | null>
   onPreviewCommand(cb: (url: string, command: 'source' | 'reload') => void): () => void
   ptyCreate(req: PtyCreateRequest): Promise<{ id: string; state: string; exitCode: number | null; startedAt: number | null; inputReady: boolean; disconnected: boolean; context: TerminalContext | null; shell: ShellKind; kind: string; agentKind?: string | null; agentSessionId?: string | null }>
   ptyWrite(id: string, data: string, binary?: boolean): void

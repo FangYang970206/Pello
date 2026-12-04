@@ -97,6 +97,15 @@ try {
     assert.equal(await page.evaluate((id) => window.awb.treeMove(id, "folder/renamed's.txt", '', false), projectId), "renamed's.txt")
     assert.equal(fs.readFileSync(path.join(project, "renamed's.txt"), 'utf8'), 'from source')
     assert.equal(fs.existsSync(path.join(project, "folder/renamed's.txt")), false)
+    const copyFolder = `batch-copy-${auth}`
+    const copied = await page.evaluate(async ({ id, folder }) => {
+      await window.awb.treeCreate(id, '', folder, true)
+      await window.awb.treeCopy(id, [{ path: "renamed's.txt", dir: false }, { path: 'folder', dir: true }])
+      return window.awb.treePaste(id, folder)
+    }, { id: projectId, folder: copyFolder })
+    assert.deepEqual(copied, [])
+    assert.equal(fs.readFileSync(path.join(project, copyFolder, "renamed's.txt"), 'utf8'), 'from source')
+    assert.ok(fs.statSync(path.join(project, copyFolder, 'folder')).isDirectory())
     await page.evaluate((id) => window.awb.treeTrash(id, "renamed's.txt", false), projectId)
     await page.evaluate((id) => window.awb.treeTrash(id, 'folder', true), projectId)
     const source = path.join(data, `source-${auth} 中文.bin`)

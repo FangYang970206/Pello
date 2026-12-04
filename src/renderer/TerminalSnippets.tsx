@@ -196,6 +196,7 @@ export function TerminalSnippets({ entries, activeId, onChange, onOpen, onPaste 
       if (event.target === event.currentTarget && isContextMenuKey(event)) showMenu(event)
     }}>
       {menuError ? <p role="alert" className="bad">{menuError}</p> : null}
+      {!entries.length && !operation ? <p className="snippet-empty">{t("右键添加分类和常用文本")}</p> : null}
       {nameRow(0, null)}
       {rows.map(({ entry, depth }) => {
         const folder = entry.kind === 'category'

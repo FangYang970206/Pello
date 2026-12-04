@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react'
 import { getLanguage, setLanguage, subscribeLanguage, t } from '../shared/i18n'
-import type { AgentInfo, Database, FileDiff, GitPanel, Host, Settings, SettingsSection, ShellKind, TerminalLibraryChange, TerminalLibraryEntry, ThemeName, TreeNode, WorkSession } from '../shared/types'
+import type { AgentInfo, Database, FileDiff, GitPanel, Host, Settings, SettingsSection, ShellKind, TerminalLibraryChange, TerminalLibraryEntry, ThemeName, TreeEntry, TreeNode, WorkSession } from '../shared/types'
 import { legacySessionId, sessionOf, workspaceKey } from '../shared/work-sessions'
 import { terminalLibraryChildren, terminalLibraryDescendants } from '../shared/terminal-library'
 import { PRESETS, SHELL_AGENT, cmdline, hostDisplayName, resolveAgent, shellLabel, uid } from '../shared/types'
@@ -55,6 +55,8 @@ export function App() {
   const projectIdRef = useRef(projectId)
   projectIdRef.current = projectId
   const [tabs, setTabs] = useState<Tab[]>([])
+  const tabsRef = useRef(tabs)
+  tabsRef.current = tabs
   const [workSessions, setWorkSessions] = useState<Record<string, WorkSession[]>>({})
   const sessionsRef = useRef(workSessions)
   const [selectedSessions, setSelectedSessions] = useState<Record<string, string>>({})
@@ -91,7 +93,8 @@ export function App() {
   const [contentQueries, setContentQueries] = useState<Record<string, string>>({})
   const [panelSearchFocus, setPanelSearchFocus] = useState({ mode: 'files' as 'files' | 'search', sequence: 0 })
   const [projectSearchOptions, setProjectSearchOptions] = useState<Record<string, import('../shared/types').ProjectSearchOptions>>({})
-  const [treeSelections, setTreeSelections] = useState<Record<string, { path: string; dir: boolean }>>({})
+  const [treeSelections, setTreeSelections] = useState<Record<string, TreeEntry[]>>({})
+  const [copiedTreeProject, setCopiedTreeProject] = useState<string>()
   const treeScrollPositions = useRef<Record<string, number>>({})
   const openDirsRef = useRef(openDirs)
   openDirsRef.current = openDirs
@@ -502,7 +505,7 @@ export function App() {
   const {
     documents, getDocuments, updateDocuments, putDocument, openSnippet: loadSnippet,
     edit, undo, compose, saveDocument, refreshDocument, isSaving, cancelAutosave,
-    isReplacing, isPathLocked, withPathMutation, relocate,
+    isReplacing, isPathLocked, withPathMutation, withPathMutations, relocate,
   } = useDocumentLifecycle({
     openDocuments,
     activeDocument: route === 'work' && active && active.type !== 'term' && activeFileTarget
@@ -607,34 +610,73 @@ export function App() {
         return
       }
     }
-    if (tab.type !== 'term' && !tabs.some((item) => item.id !== id && item.type !== 'term' && fileTarget(item) === fileTarget(tab) && item.path === tab.path)) updateDocuments((map) => {
-      const next = { ...map }
-      delete next[documentKey(fileTarget(tab), tab.path)]
-      return next
-    })
-    if (tab.type === 'diff') {
-      setDiffModes((map) => { const next = { ...map }; delete next[id]; return next })
-      if (!tabs.some((item) => item.id !== id && item.type === 'diff' && fileTarget(item) === fileTarget(tab) && item.path === tab.path)) {
-        const key = documentKey(fileTarget(tab), tab.path)
-        setDiffBaselines((map) => { const next = { ...map }; delete next[key]; return next })
-        setDiffs((map) => { const next = { ...map }; delete next[key]; return next })
-      }
+    removeTabs(new Set([id]))
+  }
+
+  function closingDocuments(removed: ReadonlySet<string>) {
+    const documents = new Map<string, FileTab | DiffTab>()
+    for (const tab of tabsRef.current) {
+      if (tab.type !== 'term' && removed.has(tab.id)) documents.set(documentKey(fileTarget(tab), tab.path), tab)
+    }
+    for (const tab of tabsRef.current) {
+      if (tab.type !== 'term' && !removed.has(tab.id)) documents.delete(documentKey(fileTarget(tab), tab.path))
+    }
+    return documents
+  }
+
+  function removeTabs(removed: ReadonlySet<string>) {
+    const current = tabsRef.current
+    const closed = current.filter((tab) => removed.has(tab.id))
+    const remainingDiffs = new Set(current.flatMap((tab) => tab.type === 'diff' && !removed.has(tab.id) ? [documentKey(fileTarget(tab), tab.path)] : []))
+    const closedDiffs = closed.filter((tab): tab is DiffTab => tab.type === 'diff')
+    const diffKeys = new Set(closedDiffs.map((tab) => documentKey(fileTarget(tab), tab.path)).filter((key) => !remainingDiffs.has(key)))
+    const documents = closingDocuments(removed)
+    if (documents.size) {
+      for (const key of documents.keys()) cancelAutosave(key)
+      updateDocuments((map) => Object.fromEntries(Object.entries(map).filter(([key]) => !documents.has(key))))
+    }
+    if (closedDiffs.length) {
+      setDiffModes((map) => Object.fromEntries(Object.entries(map).filter(([id]) => !removed.has(id))))
+      setDiffBaselines((map) => Object.fromEntries(Object.entries(map).filter(([key]) => !diffKeys.has(key))))
+      setDiffs((map) => Object.fromEntries(Object.entries(map).filter(([key]) => !diffKeys.has(key))))
     }
     setTabs((list) => {
-      const next = list.filter((item) => item.id !== id)
-      const key = tabWorkspace(tab)
-      const mine = next.filter((item) => tabWorkspace(item) === key)
-      let preferred = activeMapRef.current[key]
-      if (preferred === id) {
-        const layout = loadTerminalLayouts()[key]
-        preferred = preferredGroupTab(layout, mine.map((item) => item.id), id)
+      const next = list.filter((item) => !removed.has(item.id))
+      const activeIds = { ...activeMapRef.current }
+      const layouts = loadTerminalLayouts()
+      for (const key of new Set(closed.map(tabWorkspace))) {
+        const mine = next.filter((item) => tabWorkspace(item) === key).map((item) => item.id)
+        const preferred = activeIds[key]
+        activeIds[key] = preferred && mine.includes(preferred) ? preferred : preferredGroupTab(layouts[key], mine, preferred) ?? mine[0]
       }
-      const keep = mine.some((item) => item.id === preferred) ? preferred : mine[0]?.id
-      const activeIds = { ...activeMapRef.current, [key]: keep }
       activeMapRef.current = activeIds
       setActiveMap(activeIds)
       persist(next, activeIds)
       return next
+    })
+  }
+
+  function requestCloseAll(owner: string, terminals: boolean) {
+    if (modalRef.current || document.querySelector('dialog[open]') || !project || projectIdRef.current !== project.id || currentWorkspace(project.id) !== owner) return
+    const matching = tabsRef.current.filter((tab) => tabWorkspace(tab) === owner && (tab.type === 'term') === terminals)
+    if (!matching.length || matching.some((tab) => isClosingTerminal(tab.id))) return
+    const ids = new Set(matching.map((tab) => tab.id))
+    const busy = () => [...closingDocuments(ids).keys()].some((key) => isSaving(key) || getDocuments()[key]?.composing || getDocuments()[key]?.replacing)
+    if (!terminals && busy()) { toast(t("文件操作正在进行"), true); return }
+    const dirty = [...closingDocuments(ids).keys()].filter((key) => getDocuments()[key] && isDirty(getDocuments()[key])).length
+    const title = terminals ? t("关闭所有终端") : t("关闭所有文件")
+    setModal({
+      type: 'confirm', title, ok: dirty ? t("放弃并关闭") : title,
+      body: <>{terminals ? t("将结束当前会话的 {{0}} 个终端。", ids.size) : t("将关闭当前会话的 {{0}} 个文件标签。", ids.size)}
+        {dirty ? <span className="git-confirm-path">{t("确认后将放弃 {{0}} 个文件的未保存更改。", dirty)}</span> : null}</>,
+      run: async () => {
+        if (terminals) {
+          try { await closeWorkspaceTerminals([...ids]) }
+          catch (error) { toast(error instanceof Error ? error.message : t("无法关闭终端"), true); return }
+        } else if (busy()) { toast(t("文件操作正在进行"), true); return }
+        removeTabs(ids)
+        setModal(null)
+      }
     })
   }
 
@@ -857,7 +899,9 @@ export function App() {
         const next = { ...getDocuments() }
         for (const path of removed) delete next[documentKey(target, path)]
         updateDocuments(() => next)
-        setTreeSelections((current) => current[target] && removed.has(current[target].path) ? Object.fromEntries(Object.entries(current).filter(([id]) => id !== target)) : current)
+        setTreeSelections((current) => current[target]?.some((entry) => removed.has(entry.path)) ? {
+          ...current, [target]: current[target].filter((entry) => !removed.has(entry.path))
+        } : current)
       }
       if (succeeded.size) {
         const clear = <T,>(current: Record<string, T>) => {
@@ -969,14 +1013,14 @@ export function App() {
     await relocateTree(projectId, rel, directory, () => window.awb.treeRename(projectId, rel, name, directory))
   }
 
-  async function moveTree(projectId: string, rel: string, parent: string, directory: boolean): Promise<void> {
-    await relocateTree(projectId, rel, directory, () => window.awb.treeMove(projectId, rel, parent, directory))
+  function moveTree(projectId: string, rel: string, parent: string, directory: boolean): Promise<boolean> {
+    return relocateTree(projectId, rel, directory, () => window.awb.treeMove(projectId, rel, parent, directory))
   }
 
-  async function relocateTree(projectId: string, rel: string, directory: boolean, operation: () => Promise<string | null>): Promise<void> {
+  async function relocateTree(projectId: string, rel: string, directory: boolean, operation: () => Promise<string | null>): Promise<boolean> {
     const affected = (value: string) => value === rel || (directory && value.startsWith(`${rel}/`))
     const nextPath = await relocate({ projectId, path: rel, directory }, operation)
-    if (!nextPath) return
+    if (!nextPath) return false
     const remap = (value: string) => affected(value) ? nextPath + value.slice(rel.length) : value
     const destination = (value: string) => value === nextPath || (directory && value.startsWith(`${nextPath}/`))
     const parentOf = (value: string) => value.split('/').slice(0, -1).join('/')
@@ -1001,35 +1045,51 @@ export function App() {
     })))
     setOpenDirs((current) => Object.fromEntries(Object.entries(current).map(([key, open]) => { const prefix = `${projectId}:`; return key.startsWith(prefix) ? [`${prefix}${remap(key.slice(prefix.length))}`, open] : [key, open] })))
     if (newParent && oldParent !== newParent) setOpenDirs((current) => ({ ...current, [`${projectId}:${newParent}`]: true }))
-    setTreeSelections((current) => current[projectId] && affected(current[projectId].path) ? { ...current, [projectId]: { ...current[projectId], path: remap(current[projectId].path) } } : current)
+    setTreeSelections((current) => current[projectId]?.some((entry) => affected(entry.path)) ? {
+      ...current, [projectId]: [...new Map(current[projectId].map((entry) => [remap(entry.path), { ...entry, path: remap(entry.path) }])).values()]
+    } : current)
     setGitTick((tick) => tick + 1)
+    return true
   }
 
   function askTrash(projectId: string, rel: string, directory: boolean) {
-    if (!rel || modalRef.current) return
+    askTrashEntries(projectId, [{ path: rel, dir: directory }])
+  }
+
+  function askTrashEntries(projectId: string, entries: TreeEntry[]) {
+    if (!entries.length || entries.some((entry) => !entry.path) || modalRef.current) return
     const context = terminalContext?.id === projectId
     const owner = context ? project : db?.projects.find((item) => item.id === projectId)
     const projectHost = db?.hosts.find((item) => item.id === owner?.host)
     if (!owner || !projectHost) { toast(t("项目或环境不存在"), true); return }
     const remote = context || projectHost.id !== 'local'
-    const affected = (path: string) => path === rel || (directory && path.startsWith(`${rel}/`))
+    const impactOf = (path: string, items: TreeEntry[]) => items.some((entry) => path === entry.path || (entry.dir && path.startsWith(`${entry.path}/`)))
+    const affected = (path: string) => impactOf(path, entries)
     const relevant = Object.values(getDocuments()).filter((doc) => doc.projectId === projectId && affected(doc.path))
     if (relevant.some((doc) => doc.saving || isSaving(documentKey(projectId, doc.path)))) { toast(t("文件正在保存，请稍候"), true); return }
-    for (const doc of relevant) cancelAutosave(documentKey(projectId, doc.path))
     const dirty = relevant.filter(isDirty).length
     const remove = async () => {
-      if (Object.values(getDocuments()).some((doc) => doc.projectId === projectId && affected(doc.path) && (doc.saving || isSaving(documentKey(projectId, doc.path))))) { toast(t("文件正在保存，请稍候"), true); return }
       try {
-        await window.awb.treeTrash(projectId, rel, directory)
-        const nextDocs = Object.fromEntries(Object.entries(getDocuments()).filter(([, doc]) => !(doc.projectId === projectId && affected(doc.path))))
-        updateDocuments(() => nextDocs)
-        setTabs((list) => list.filter((tab) => !(tab.type !== 'term' && fileTarget(tab) === projectId && affected(tab.path))))
-        setTreeSelections((current) => current[projectId] && affected(current[projectId].path) ? Object.fromEntries(Object.entries(current).filter(([id]) => id !== projectId)) : current)
-        setOpenDirs((current) => Object.fromEntries(Object.entries(current).filter(([key]) => !key.startsWith(`${projectId}:`) || !affected(key.slice(projectId.length + 1)))))
-        setModal(null); setGitTick((tick) => tick + 1); toast(remote ? t("远程对象已永久删除") : t("已移入回收站"))
+        const scopes = entries.map(({ path, dir }) => ({ projectId, path, directory: dir }))
+        await withPathMutations(scopes, async () => {
+          const results = await window.awb.treeTrashMany(projectId, entries)
+          const successes = new Set(results.filter((item) => !item.error).map((item) => item.path))
+          const removed = entries.filter((entry) => successes.has(entry.path))
+          const gone = (path: string) => impactOf(path, removed)
+          updateDocuments((map) => Object.fromEntries(Object.entries(map).filter(([, doc]) => doc.projectId !== projectId || !gone(doc.path))))
+          removeTabs(new Set(tabsRef.current.filter((tab) => tab.type !== 'term' && fileTarget(tab) === projectId && gone(tab.path)).map((tab) => tab.id)))
+          setTreeSelections((current) => ({ ...current, [projectId]: (current[projectId] || []).filter((entry) => !gone(entry.path)) }))
+          setOpenDirs((current) => Object.fromEntries(Object.entries(current).filter(([key]) => !key.startsWith(`${projectId}:`) || !gone(key.slice(projectId.length + 1)))))
+          setGitTick((tick) => tick + 1)
+          const failures = results.filter((item) => item.error)
+          if (failures.length) setModal({ type: 'git-result', title: t("删除失败"), body: <>{t("已处理 {{0}} 项。", successes.size)}{failures.map(({ path, error }) =>
+            <span className="git-confirm-path" key={path}>{t("{{0}}：{{1}}", path, error)}</span>)}</> })
+          else { setModal(null); toast(remote ? t("远程对象已永久删除") : t("已移入回收站")) }
+        })
       } catch (error) { toast(error instanceof Error ? error.message : t("删除失败"), true) }
     }
-    const impact = <>{remote ? t('将从远程机器永久删除以下对象，无法通过工作台恢复。') : t('将以下对象移入系统回收站。')} <span className="mono">{rel}</span> {directory ? t('包含文件夹内的全部内容。') : null}
+    const impact = <>{remote ? t('将从远程机器永久删除以下对象，无法通过工作台恢复。') : t('将以下对象移入系统回收站。')}
+      {entries.map(({ path }) => <span className="mono git-confirm-path" key={path}>{path}</span>)}{entries.some((entry) => entry.dir) ? t('包含文件夹内的全部内容。') : null}
       {dirty ? t('其中有 {{0}} 个未保存的文件，删除后这些草稿将被放弃。', dirty) : null}</>
     if (remote) setModal({ type: 'confirm', title: t("删除远程对象？"), ok: t("继续"), body: impact, run: () => setModal({ type: 'confirm', title: t("再次确认永久删除？"), ok: t("永久删除"), body: impact, run: remove }) })
     else setModal({ type: 'confirm', title: t("移入回收站？"), ok: t("移入回收站"), body: impact, run: remove })
@@ -1334,6 +1394,7 @@ export function App() {
                     return result
                   }}
                   onClose={requestClose}
+                  onCloseAll={requestCloseAll}
                   onNewTerm={() => (project ? setModal({ type: 'term' }) : setModal({ type: 'project' }))}
                   onQuick={() => {
                     if (!project || !db || !host) return
@@ -1373,6 +1434,7 @@ export function App() {
                     repositories={git?.repositories}
                     errors={git?.errors}
                     tree={treeProjectId === panelProject?.id ? tree : []}
+                    treeRevision={gitTick}
                     treeLoaded={treeProjectId === panelProject?.id}
                     treeChildren={treeChildren}
                     openDirs={openDirs}
@@ -1385,6 +1447,8 @@ export function App() {
                     setSearchOptions={setProjectSearchOptions}
                     selections={treeSelections}
                     setSelections={setTreeSelections}
+                    copiedProject={copiedTreeProject}
+                    setCopiedProject={setCopiedTreeProject}
                     scrollPositions={treeScrollPositions}
                     width={rightWidth}
                     placement={db?.settings.panelSide}
@@ -1416,6 +1480,7 @@ export function App() {
                     referenceTerms={tabs.filter((tab): tab is TermTab => tab.type === 'term' && tab.projectId === project.id && tab.state !== 'exited' && tab.state !== 'failed').sort((a, b) => Number(b.id === lastTerminal.current[scope]) - Number(a.id === lastTerminal.current[scope]))}
                     onReference={(id, text) => { const term = tabs.find((tab): tab is TermTab => tab.id === id && tab.type === 'term' && tab.projectId === project.id && tab.state !== 'exited' && tab.state !== 'failed'); if (!term) { toast(t("目标终端已关闭"), true); return }; window.awb.ptyWrite(id, text); selectTab(id) }}
                     onTrash={askTrash}
+                    onTrashEntries={askTrashEntries}
                     onRename={renameTree}
                     onMove={moveTree}
                     transfers={Object.values(transferStates).filter((item) => item.projectId === panelProject?.id)}

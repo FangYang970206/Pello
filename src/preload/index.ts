@@ -65,6 +65,9 @@ const api: WorkbenchApi = {
   treeRename: (projectId, rel, name, directory) => ipcRenderer.invoke('tree:rename', projectId, rel, name, directory),
   treeMove: (projectId, rel, parent, directory) => ipcRenderer.invoke('tree:move', projectId, rel, parent, directory),
   treeTrash: (projectId, rel, directory) => ipcRenderer.invoke('tree:trash', projectId, rel, directory),
+  treeTrashMany: (projectId, entries) => ipcRenderer.invoke('tree:trash-many', projectId, entries),
+  treeCopy: (projectId, entries) => ipcRenderer.invoke('tree:copy', projectId, entries),
+  treePaste: (projectId, parent) => ipcRenderer.invoke('tree:paste', projectId, parent),
 
   // Transfers and replacement confirmation
   transferPick: (projectId, parent, kind) => ipcRenderer.invoke('transfer:pick', projectId, parent, kind),
@@ -72,6 +75,7 @@ const api: WorkbenchApi = {
   transferDrop: (projectId, parent, sources) => ipcRenderer.invoke('transfer:drop', projectId, parent, sources),
   transferCancel: (id) => ipcRenderer.invoke('transfer:cancel', id),
   transferDownload: (projectId, rel, directory) => ipcRenderer.invoke('transfer:download', projectId, rel, directory),
+  transferDownloadMany: (projectId, entries) => ipcRenderer.invoke('transfer:download-many', projectId, entries),
   transferDecide: (id, choice, applyToBatch) => ipcRenderer.invoke('transfer:decide', id, choice, applyToBatch),
   replacementReady: (id, allow) => ipcRenderer.send('file:replacement-ready', id, allow),
   onReplacement: (cb) => subscribe('file:replacement', cb),
@@ -96,7 +100,7 @@ const api: WorkbenchApi = {
   renderMermaid: (source) => ipcRenderer.invoke('diagram:mermaid', source),
   cancelDiagrams: () => ipcRenderer.invoke('diagram:cancel'),
   openHtmlPreview: (projectId, rel) => ipcRenderer.invoke('file:open-html', projectId, rel),
-  treeMenu: (projectId, rel, directory, point) => ipcRenderer.invoke('tree:menu', projectId, rel, directory, point),
+  treeMenu: (projectId, rel, directory, point, options) => ipcRenderer.invoke('tree:menu', projectId, rel, directory, point, options),
   sidebarMenu: (projectId, kind, x, y) => ipcRenderer.invoke('sidebar:menu', projectId, kind, x, y),
   treeAction: (projectId, rel, directory, action) => ipcRenderer.invoke('tree:action', projectId, rel, directory, action),
   treeReference: (projectId, rel, kind, shell) => ipcRenderer.invoke('tree:reference', projectId, rel, kind, shell),

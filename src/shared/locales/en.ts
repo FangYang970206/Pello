@@ -1200,5 +1200,17 @@ export const en: Record<string, string> = {
   "已选 {{0}} 台机器 · {{1}} 个执行器": "{{0}} machines · {{1}} executors selected",
   "浏览项目维护者提供的 Skill 仓库。": "Browse skill repositories selected by the project maintainers.",
   "模板在 {{0}} 生效。新终端和下次重连使用保存后的配置。": "This template applies on {{0}}. New terminals and reconnects use the saved settings.",
-  "绝对路径": "Absolute path"
+  "绝对路径": "Absolute path",
+  "右键添加分类和常用文本": "Right-click to add categories and snippets",
+  "关闭所有文件": "Close All Files",
+  "关闭所有终端": "Close All Terminals",
+  "将结束当前会话的 {{0}} 个终端。": "This will stop {{0}} terminals in the current session.",
+  "将关闭当前会话的 {{0}} 个文件标签。": "This will close {{0}} file tabs in the current session.",
+  "确认后将放弃 {{0}} 个文件的未保存更改。": "Unsaved changes in {{0}} files will be discarded.",
+  "粘贴到此处": "Paste Here",
+  "选中 {{0}} 项": "{{0}} items selected",
+  "多个选中项在目标目录中同名": "Selected items would have the same name in the destination",
+  "不能复制到自身或子目录": "Cannot copy an item onto itself or into its descendants",
+  "复制失败": "Copy failed",
+  "文件选择无效": "Invalid file selection"
 }

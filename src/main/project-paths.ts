@@ -3,7 +3,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { t } from '../shared/i18n'
-import type { Host, OsKind } from '../shared/types'
+import { topLevelTreeEntries } from '../shared/tree-selection'
+import type { Host, OsKind, TreeEntry } from '../shared/types'
 import { hostPlatform, sshBatchArgs } from './platform'
 import { needsSshClient, remoteCommand, runPasswordCommand } from './ssh'
 
@@ -68,6 +69,17 @@ export function localPath(cwd: string, rel: string): string {
 export function validateEntryName(name: string, platform: OsKind): void {
   if (typeof name !== 'string' || !name || name === '.' || name === '..' || /[\0/\\]/.test(name)) throw new Error(t("名称无效"))
   if (platform === 'windows' && (/[<>:"|?*]/.test(name) || [...name].some((char) => char.charCodeAt(0) < 32) || /[. ]$/.test(name) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name))) throw new Error(t("Windows 名称无效"))
+}
+
+export function checkedTreeEntries(target: Target, entries: TreeEntry[]): TreeEntry[] {
+  if (!Array.isArray(entries) || !entries.length) throw new Error(t("文件选择无效"))
+  return topLevelTreeEntries(entries.map((entry) => {
+    if (!entry || typeof entry.path !== 'string' || typeof entry.dir !== 'boolean') throw new Error(t("文件选择无效"))
+    const relative = cleanRelative(entry.path)
+    if (!relative || relative !== entry.path) throw new Error(t("文件选择无效"))
+    for (const name of relative.split('/')) validateEntryName(name, target.platform)
+    return { path: relative, dir: entry.dir }
+  }), target.platform === 'windows')
 }
 
 /** Resolve a tree path in the main process before exposing it to native actions. */

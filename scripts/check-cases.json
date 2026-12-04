@@ -66,6 +66,7 @@
     "remote-terminal-check",
     "render-check",
     "workspace-check",
+    "workspace-batch-check",
     "drag-move-check",
     "multi-repo-check",
     "git-about-check",

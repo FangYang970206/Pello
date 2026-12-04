@@ -92,6 +92,34 @@ try {
   wsl('mkdir', '-p', `${remoteRoot}/destination`)
   assert.equal(await page.evaluate(() => window.awb.treeMove('linux-project', 'renamed-folder', 'destination', true)), 'destination/renamed-folder')
   assert.equal((await page.evaluate(() => window.awb.gitRead('linux-project', 'destination/renamed-folder/child'))).text, 'child')
+  const copyResults = await page.evaluate(async () => {
+    const id = 'linux-project'
+    await window.awb.treeCopy(id, [{ path: "new 中文's.txt", dir: false }, { path: 'destination/renamed-folder', dir: true }, { path: 'destination/renamed-folder/child', dir: false }])
+    await window.awb.treeCreate(id, '', 'copy-test', true)
+    return [await window.awb.treePaste(id, 'copy-test'), await window.awb.treePaste(id, 'copy-test')]
+  })
+  assert.deepEqual(copyResults[0], [])
+  assert.equal(copyResults[1].length, 2)
+  await assert.rejects(page.evaluate(() => window.awb.treeCopy('linux-project', [{ path: 'copy-test\\child', dir: false }])), /文件选择无效/)
+  assert.equal((await page.evaluate(() => window.awb.gitRead('linux-project', "copy-test/new 中文's.txt"))).text, 'original')
+  assert.equal((await page.evaluate(() => window.awb.gitRead('linux-project', 'copy-test/renamed-folder/child'))).text, 'child')
+  assert.equal((await page.evaluate(() => window.awb.gitRead('linux-project', 'copy-test/child'))).missing, true)
+  const downloads = path.join(data, 'batch-download')
+  fs.mkdirSync(downloads)
+  await app.evaluate(({ dialog }, folder) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] }) }, downloads)
+  const batchDownload = await page.evaluate(async () => {
+    const id = 'linux-project'
+    window.__multiDownload = []
+    window.awb.onTransfer((state) => window.__multiDownload.push(state))
+    return window.awb.transferDownloadMany(id, [{ path: "new 中文's.txt", dir: false }, { path: 'destination/renamed-folder', dir: true }])
+  })
+  await page.waitForFunction((id) => window.__multiDownload.some((state) => state.id === id && state.state === 'completed'), batchDownload)
+  assert.equal(fs.readFileSync(path.join(downloads, "new 中文's.txt"), 'utf8'), 'original')
+  assert.equal(fs.readFileSync(path.join(downloads, 'renamed-folder/child'), 'utf8'), 'child')
+  const trashed = await page.evaluate(() => window.awb.treeTrashMany('linux-project', [{ path: "copy-test/new 中文's.txt", dir: false }, { path: 'copy-test/renamed-folder', dir: true }]))
+  assert.equal(trashed.length, 2)
+  assert.ok(trashed.every((result) => !result.error))
+  console.log('PASS Linux SSH mixed batch copy, download and deletion, quotes and Unicode, and no-clobber paste')
   wsl('python3', '-c', "import pathlib,sys; p=pathlib.Path(sys.argv[1])/'renamed-folder'; p.mkdir(); (p/'new').write_text('replacement')", remoteRoot)
   await app.evaluate(({ dialog }) => {
     globalThis.__treeMoveResponse = 0

@@ -210,6 +210,8 @@ export interface TreeNode {
   children?: TreeNode[]
 }
 
+export type TreeEntry = Pick<TreeNode, 'path' | 'dir'>
+
 export const MAX_DOCUMENT_BYTES = 10_000_000
 
 export interface FileContent {

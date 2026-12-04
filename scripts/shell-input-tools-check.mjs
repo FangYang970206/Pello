@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { _electron as electron } from 'playwright'
-import { installDocumentHarness } from './fixtures/document-harness.mjs'
+import { installDocumentHarness, openNativeMenu } from './fixtures/document-harness.mjs'
 
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pello-shell-input-'))
 const shots = path.resolve('output/playwright/shell-input-tools')
@@ -144,7 +144,7 @@ try {
     })
     assert.deepEqual(items, commands)
   }
-  assert.equal((await library.textContent()).trim(), '', 'The empty library has no visible instructions or toolbar')
+  assert.equal((await library.textContent()).trim(), '右键添加分类和常用文本')
   assert.equal(await page.getByRole('button', { name: '添加常用文本', exact: true }).count(), 0)
   await searchMode.click()
   await search.fill('SEARCH_FIXTURE')
@@ -304,6 +304,7 @@ for (const [dpi, width, height, theme, language, uiFontSize] of [
   try {
     const page = await instance.firstWindow()
     page.setDefaultTimeout(10000)
+    await installDocumentHarness(instance, page, false)
     await instance.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(...size), [width, height])
     await page.waitForFunction(([w, h, d]) => innerWidth === w && innerHeight === h && devicePixelRatio === d, [width, height, dpi])
     const rightResize = page.locator('.right-resize')
@@ -340,6 +341,21 @@ for (const [dpi, width, height, theme, language, uiFontSize] of [
     await dragToRoot(page, entry, `snippet-drag-${dpi}-${theme}.png`)
     await page.waitForFunction(() => document.querySelector('.snippet-row:not([aria-expanded])')?.style.getPropertyValue('--snippet-depth') === '0')
     assert.equal(JSON.parse(fs.readFileSync(path.join(profile, 'workbench.json'), 'utf8')).terminalLibrary.find((entry) => entry.id === 's').parentId, null)
+    const remove = async (row) => {
+      await openNativeMenu(instance, row, 'delete')
+      await page.getByRole('dialog').getByRole('button', { name: language === 'en' ? 'Delete' : '删除', exact: true }).click()
+      await row.waitFor({ state: 'detached' })
+    }
+    await remove(entry)
+    await remove(page.locator('.snippet-row[aria-expanded]'))
+    const hint = page.getByText(language === 'en' ? 'Right-click to add categories and snippets' : '右键添加分类和常用文本')
+    await hint.waitFor()
+    const position = await hint.evaluate((node) => {
+      const hint = node.getBoundingClientRect(), panel = node.parentElement.getBoundingClientRect()
+      return { font: parseFloat(getComputedStyle(node).fontSize), x: hint.x + hint.width / 2 - panel.x - panel.width / 2, y: hint.y + hint.height / 2 - panel.y - panel.height / 2 }
+    })
+    assert.deepEqual({ font: position.font, centered: Math.abs(position.x) < 2 && Math.abs(position.y) < 2 }, { font: uiFontSize, centered: true })
+    await page.screenshot({ path: path.join(shots, `snippet-empty-${dpi}-${theme}.png`) })
   } finally { await instance.close().catch(() => {}) }
 }
 console.log('PASS machine filter and snippets at 100%, 125%, 150% and 200% DPI, with narrow panels, light/dark themes and 12/16 px interface text')

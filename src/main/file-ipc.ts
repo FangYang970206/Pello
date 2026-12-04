@@ -2,15 +2,16 @@ import { clipboard, dialog, ipcMain, shell, type BrowserWindow } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import { t } from '../shared/i18n'
-import type { ShellKind } from '../shared/types'
+import type { ShellKind, TreeEntry } from '../shared/types'
 import { installedEditors, launchEditor } from './external-editors'
 import { readFile } from './file-content'
-import { copyToNewFile } from './file-copy'
+import { copyLocalTreeEntry, copyToNewFile } from './file-copy'
 import type { FilePublication } from './file-publication'
 import { bashQuote, psQuote } from './platform'
 import { invalidatePreview, openHtmlPreview, previewUrl } from './preview'
-import { treePath } from './project-paths'
-import type { ProjectTargets } from './project-target'
+import { checkedTreeEntries, treePath } from './project-paths'
+import type { ProjectTarget, ProjectTargets } from './project-target'
+import { copyRemoteTreeEntry } from './remote-replace'
 import { createTreeEntry, fileTree, removeRemoteEntry, TREE_DEFAULT_IGNORE } from './project-tree'
 import { db, mutate, validTreeIgnores } from './store'
 
@@ -20,6 +21,36 @@ export function treeIgnored(projectId: string): Set<string> {
 
 export function registerFileIpc(projectTargets: ProjectTargets, filePublication: FilePublication, getWindow: () => BrowserWindow | null): void {
   const projectTarget = (projectId: string) => projectTargets.resolve(projectId)
+  let copied: { captured: ProjectTarget; entries: TreeEntry[] } | undefined
+  ipcMain.handle('tree:copy', (_e, projectId: string, entries: TreeEntry[]) => {
+    const captured = projectTarget(projectId)
+    copied = { captured, entries: checkedTreeEntries(captured.target, entries) }
+  })
+  ipcMain.handle('tree:paste', async (_e, projectId: string, rel: string) => {
+    if (!copied || copied.captured.project.id !== projectId || typeof rel !== 'string') throw new Error(t("文件选择无效"))
+    const { captured, entries } = copied
+    const { target, host } = projectTargets.assertCurrent(captured)
+    const parent = treePath(target, rel).relative
+    const folder = parent === '.' ? '' : parent
+    if (folder !== rel) throw new Error(t("非法文件路径"))
+    const comparable = (value: string) => target.platform === 'windows' ? value.toLowerCase() : value
+    const names = entries.map((entry) => entry.path.split('/').at(-1)!)
+    if (new Set(names.map(comparable)).size !== names.length) throw new Error(t("多个选中项在目标目录中同名"))
+    const failures: { path: string; error: string }[] = []
+    for (const [index, entry] of entries.entries()) {
+      try {
+        const destination = [folder, names[index]].filter(Boolean).join('/')
+        const source = comparable(entry.path)
+        if (comparable(destination) === source || (entry.dir && comparable(destination).startsWith(source + '/'))) throw new Error(t("不能复制到自身或子目录"))
+        const validate = () => { projectTargets.assertCurrent(captured) }
+        if (host.id === 'local') await copyLocalTreeEntry(target, entry, target, folder, validate)
+        else await copyRemoteTreeEntry(target, entry.path, destination, entry.dir, validate)
+      } catch (error) {
+        failures.push({ path: entry.path, error: error instanceof Error ? error.message : t("复制失败") })
+      }
+    }
+    return failures
+  })
   ipcMain.handle('git:tree', (_e, projectId: string, rel = '') =>
     projectTargets.read(projectId, ({ target }) => fileTree(target, rel, treeIgnored(projectId))))
   ipcMain.handle('tree:ignore-get', (_e, projectId: string) => {
@@ -43,14 +74,13 @@ export function registerFileIpc(projectTargets: ProjectTargets, filePublication:
     if (typeof rel !== 'string' || typeof parent !== 'string' || typeof directory !== 'boolean') throw new Error(t("移动参数无效"))
     return filePublication.move(projectId, rel, parent, directory)
   })
-  ipcMain.handle('tree:trash', async (_e, projectId: string, rel: string, directory: boolean) => {
-    if (typeof rel !== 'string' || typeof directory !== 'boolean') throw new Error(t("删除参数无效"))
-    const { target, host } = projectTarget(projectId)
+  async function trashEntry(captured: ProjectTarget, rel: string, directory: boolean) {
+    const { project, target, host } = projectTargets.assertCurrent(captured)
     const resolved = treePath(target, rel)
     if (resolved.relative === '.') throw new Error(t("不能删除项目根目录"))
     if (host.id !== 'local') {
       await removeRemoteEntry(target, resolved.relative, directory)
-      invalidatePreview(projectId, resolved.relative)
+      invalidatePreview(project.id, resolved.relative)
       return
     }
     const raw = path.resolve(fs.realpathSync(target.cwd), resolved.relative)
@@ -59,7 +89,20 @@ export function registerFileIpc(projectTargets: ProjectTargets, filePublication:
     if (!same || info.isSymbolicLink()) throw new Error(t("不能通过符号链接删除项目文件"))
     if (info.isDirectory() !== directory || (!info.isDirectory() && !info.isFile())) throw new Error(t("文件类型已更改，请刷新目录"))
     await shell.trashItem(raw)
-    invalidatePreview(projectId, resolved.relative)
+    invalidatePreview(project.id, resolved.relative)
+  }
+  ipcMain.handle('tree:trash', async (_e, projectId: string, rel: string, directory: boolean) => {
+    if (typeof rel !== 'string' || typeof directory !== 'boolean') throw new Error(t("删除参数无效"))
+    await trashEntry(projectTarget(projectId), rel, directory)
+  })
+  ipcMain.handle('tree:trash-many', async (_e, projectId: string, entries: TreeEntry[]) => {
+    const captured = projectTarget(projectId)
+    const results: { path: string; error?: string }[] = []
+    for (const entry of checkedTreeEntries(captured.target, entries)) {
+      try { await trashEntry(captured, entry.path, entry.dir); results.push({ path: entry.path }) }
+      catch (error) { results.push({ path: entry.path, error: error instanceof Error ? error.message : t("删除失败") }) }
+    }
+    return results
   })
   ipcMain.handle('git:read', (_e, projectId: string, rel: string) =>
     projectTargets.read(projectId, ({ target }) => readFile(target, rel)))

@@ -1,7 +1,7 @@
 import { ipcMain, type BrowserWindow, type MenuItemConstructorOptions } from 'electron'
 import fs from 'node:fs'
 import { t } from '../shared/i18n'
-import type { MenuPoint, PaneLayoutOptions } from '../shared/api'
+import type { MenuPoint, PaneLayoutOptions, PaneMenuOptions } from '../shared/api'
 import { installedEditors } from './external-editors'
 import { nativeMenuAction, popupNativeMenu } from './native-context-menu'
 import { treePath } from './project-paths'
@@ -9,11 +9,15 @@ import type { ProjectTargets } from './project-target'
 import { db } from './store'
 
 export function registerWorkbenchMenus(projectTargets: ProjectTargets, getWindow: () => BrowserWindow | null): void {
-  ipcMain.handle('tree:menu', (_e, projectId: string, rel: string, directory: boolean, point?: MenuPoint) => new Promise<string | null>((resolve) => {
+  ipcMain.handle('tree:menu', (_e, projectId: string, rel: string, directory: boolean, point?: MenuPoint, options?: { multiple?: boolean; paste?: boolean }) => new Promise<string | null>((resolve) => {
     const { target, host } = projectTargets.resolve(projectId)
     const resolved = treePath(target, rel)
     if (host.id === 'local' && fs.statSync(resolved.full).isDirectory() !== directory) throw new Error(t("文件类型已更改，请刷新目录"))
     const action = nativeMenuAction(resolve)
+    if (options?.multiple && resolved.relative !== '.') {
+      popupNativeMenu(getWindow(), [action(t("复制"), 'copy'), action(t("移动到…"), 'move'), action(t("下载…"), 'download'), { type: 'separator' }, action(t("删除"), 'trash')], () => resolve(null), point)
+      return
+    }
     const template: MenuItemConstructorOptions[] = []
     if (directory) {
       template.push(action(t("新建文件"), 'create-file'), action(t("新建文件夹"), 'create-directory'))
@@ -23,6 +27,8 @@ export function registerWorkbenchMenus(projectTargets: ProjectTargets, getWindow
     if (!directory) template.push(action(t("打开"), 'open'), action(t("刷新文件"), 'reload'), action(t("引用到当前终端"), 'reference'), { type: 'separator' })
     if (resolved.relative !== '.') template.push(action(t("重命名"), 'rename'), action(t("移动到…"), 'move'))
     if (resolved.relative !== '.') template.push(action(t("删除"), 'trash'))
+    if (resolved.relative !== '.') template.push(action(t("复制"), 'copy'))
+    if (directory && options?.paste) template.push(action(t("粘贴到此处"), 'paste'))
     template.push({ label: t("复制路径"), submenu: [action(t("复制完整路径"), 'copy-full'), action(t("复制项目相对路径"), 'copy-relative')] })
     if (host.id === 'local') {
       template.push(action(directory ? t("在资源管理器中打开") : t("在资源管理器中显示"), 'reveal'))
@@ -31,7 +37,7 @@ export function registerWorkbenchMenus(projectTargets: ProjectTargets, getWindow
         template.push({ label: t("打开方式"), submenu: [action(t("默认应用"), 'open-default'), ...editors.map((editor) => action(editor.name, `editor:${editor.id}`))] }, action(t("另存为…"), 'save-as'))
       }
     }
-    else if (resolved.relative !== '.') template.push(action(t("下载…"), 'download'))
+    if (resolved.relative !== '.') template.push(action(t("下载…"), 'download'))
     popupNativeMenu(getWindow(), template, () => resolve(null), point)
   }))
   ipcMain.handle('sidebar:menu', (_e, projectId: string, kind: string, x: number, y: number) => new Promise<string | null>((resolve) => {
@@ -80,8 +86,16 @@ export function registerWorkbenchMenus(projectTargets: ProjectTargets, getWindow
     popupNativeMenu(getWindow(), template, () => resolve(null), point)
   }))
 
-  ipcMain.handle('workspace:menu', (_e, options: PaneLayoutOptions & { terminal: boolean; reconnect?: boolean }, point?: MenuPoint) => new Promise<string | null>((resolve) => {
+  ipcMain.handle('workspace:menu', (_e, options: PaneMenuOptions, point?: MenuPoint) => new Promise<string | null>((resolve) => {
     const action = nativeMenuAction(resolve)
-    popupNativeMenu(getWindow(), [...(options.terminal ? [...(options.reconnect ? [action(t("重新连接会话"), 'reconnect'), { type: 'separator' as const }] : []), action(t("重命名终端"), 'rename'), action(t("导出完整终端记录"), 'export-history'), { type: 'separator' as const }] : [action(t("刷新文件"), 'reload'), { type: 'separator' as const }]), ...layoutMenuItems(options, resolve)], () => resolve(null), point)
+    const separator = { type: 'separator' as const }
+    const close = [
+      ...(options.closeFiles ? [action(t("关闭所有文件"), 'close-files')] : []),
+      ...(options.closeTerminals ? [action(t("关闭所有终端"), 'close-terminals')] : [])
+    ]
+    const items = options.terminal
+      ? [...(options.reconnect ? [action(t("重新连接会话"), 'reconnect'), separator] : []), action(t("重命名终端"), 'rename'), action(t("导出完整终端记录"), 'export-history')]
+      : [action(t("刷新文件"), 'reload')]
+    popupNativeMenu(getWindow(), [...items, separator, ...layoutMenuItems(options, resolve), ...(close.length ? [separator, ...close] : [])], () => resolve(null), point)
   }))
 }

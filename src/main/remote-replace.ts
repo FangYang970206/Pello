@@ -105,7 +105,7 @@ function windowsParent(target: Target, relative: string): string {
   return `$parent=(Resolve-Path -LiteralPath ${psQuote(target.cwd)} -ErrorAction Stop).Path; ` + parts.map((part) => `$parent=Join-Path $parent ${psQuote(part)}; $item=Get-Item -LiteralPath $parent -Force -ErrorAction Stop; if(($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -or -not $item.PSIsContainer) { throw ${psQuote(t("目标不是安全目录"))} }`).join('; ')
 }
 
-async function command(target: Target, args: string[], signal: AbortSignal): Promise<string> {
+async function command(target: Target, args: string[], signal: AbortSignal, input?: string): Promise<string> {
   const scriptAt = target.platform === 'windows' ? args.indexOf('-Command') : -1
   const script = scriptAt >= 0 ? args[scriptAt + 1] : undefined
   // Keep the Windows command line short even for deep paths and recursive transaction scripts.
@@ -113,17 +113,91 @@ async function command(target: Target, args: string[], signal: AbortSignal): Pro
   const launch = scriptAt >= 0 ? [...args.slice(0, scriptAt), '-Command', loader] : args
   if (!target.host || target.host.id === 'local') {
     const operation = promisify(execFile)(launch[0], launch.slice(1), { signal, windowsHide: true, maxBuffer: 16384 })
-    operation.child.stdin?.end(script ? Buffer.from(script, 'utf8') : undefined)
+    operation.child.stdin?.end(script ?? input, 'utf8')
     return (await operation).stdout.trim()
   }
   const remote = await openRemoteStream(target.host, launch, signal)
-  remote.stdin.end(script ? Buffer.from(script, 'utf8') : undefined)
+  remote.stdin.end(script ?? input, 'utf8')
   let output = ''
   try {
     remote.stdout.setEncoding('utf8')
     await Promise.all([(async () => { for await (const chunk of remote.stdout) { output += chunk; if (output.length > 4096) throw new Error(t("远程响应无效")) } })(), remote.completion])
     return output.trim()
   } catch (error) { remote.close(); throw error }
+}
+
+export async function copyRemoteTreeEntry(target: Target, source: string, destination: string, directory: boolean, validate: () => void): Promise<void> {
+  const stage = '.awb-upload-tree-' + randomUUID()
+  const name = source.split('/').at(-1)!
+  const signal = new AbortController().signal
+  if (target.platform === 'windows') {
+    const script = `$ErrorActionPreference='Stop'; ${WINDOWS_ENTRY()}; ${windowsParent(target, source)};
+$from=Join-Path $parent ${psQuote(name)}; ${windowsParent(target, destination)};
+$stage=Join-Path $parent ${psQuote(stage)}; $dest=Join-Path $parent ${psQuote(name)};
+$version=Get-AwbEntryVersion $from
+if(-not $version.StartsWith('${directory ? 'd' : 'f'}:')) { throw ${psQuote(t("文件类型已更改，请刷新目录"))} }
+function Copy-AwbEntry([string]$from,[string]$to) {
+  $item=Get-Item -LiteralPath $from -Force -ErrorAction Stop
+  if($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw ${psQuote(t("路径包含链接"))} }
+  if($item.PSIsContainer) {
+    $null=New-Item -ItemType Directory -Path $to -ErrorAction Stop
+    foreach($child in (Get-ChildItem -LiteralPath $from -Force -ErrorAction Stop)) { Copy-AwbEntry $child.FullName (Join-Path $to $child.Name) }
+  } else { [IO.File]::Copy($from,$to,$false) }
+}
+$null=New-Item -ItemType Directory -Path $stage -ErrorAction Stop
+$entry=Join-Path $stage 'entry'
+try {
+  Copy-AwbEntry $from $entry
+  if((Get-AwbEntryVersion $from) -ne $version) { throw ${psQuote(t("源文件已更改"))} }
+  $null=Get-AwbEntryVersion $entry
+  Move-AwbEntry $entry $dest
+} finally { Remove-AwbStage $stage }`
+    validate()
+    await command(target, ['powershell.exe', '-NoProfile', '-Command', script], signal)
+    return
+  }
+  const script = `import ctypes, hashlib, json, os, shutil, stat, sys
+${LINUX_ENTRY()}
+root, source, destination, stage, kind = json.load(sys.stdin)
+def copy_entry(source_fd, source_name, target_fd, target_name):
+    with_fd = os.open(source_name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC, dir_fd=source_fd)
+    try:
+        info = os.fstat(with_fd)
+        if stat.S_ISDIR(info.st_mode):
+            os.mkdir(target_name, dir_fd=target_fd)
+            child_fd = os.open(target_name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=target_fd)
+            try:
+                for child in os.listdir(with_fd): copy_entry(with_fd, child, child_fd, child)
+            finally: os.close(child_fd)
+        elif stat.S_ISREG(info.st_mode):
+            out = os.open(target_name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, stat.S_IMODE(info.st_mode), dir_fd=target_fd)
+            with os.fdopen(out, 'wb') as dest, os.fdopen(os.dup(with_fd), 'rb') as src:
+                shutil.copyfileobj(src, dest)
+        else: raise ValueError(${JSON.stringify(t("不支持此文件类型"))})
+    finally: os.close(with_fd)
+source_fd, name = open_parent(root, source)
+try:
+    target_fd, target_name = open_parent(root, destination)
+    try:
+        version = entry_version(source_fd, name)
+        if not version.startswith(kind + ':'): raise ValueError(${JSON.stringify(t("文件类型已更改，请刷新目录"))})
+        os.mkdir(stage, 0o700, dir_fd=target_fd)
+        stage_fd = os.open(stage, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC, dir_fd=target_fd)
+        try:
+            copy_entry(source_fd, name, stage_fd, 'entry')
+            if entry_version(source_fd, name) != version: raise ValueError(${JSON.stringify(t("源文件已更改"))})
+            rename = getattr(ctypes.CDLL(None, use_errno=True), 'renameat2', None)
+            if rename is None: raise ValueError(${JSON.stringify(t("系统不支持安全重命名"))})
+            if rename(stage_fd, b'entry', target_fd, os.fsencode(target_name), 1) != 0:
+                code = ctypes.get_errno(); raise OSError(code, os.strerror(code))
+        finally:
+            os.close(stage_fd)
+            remove_entry(target_fd, stage)
+    finally: os.close(target_fd)
+finally: os.close(source_fd)
+`
+  validate()
+  await command(target, ['python3', '-c', script], signal, JSON.stringify([target.cwd, source, destination, stage, directory ? 'd' : 'f']))
 }
 
 /** Recursive version of a regular file or directory; refuses every linked descendant. */

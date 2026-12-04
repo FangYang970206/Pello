@@ -70,6 +70,7 @@ export function Workspace({
   onSplitTab,
   onNavigateFile,
   onClose,
+  onCloseAll,
   onNewTerm,
   onQuick,
   onInterrupt,
@@ -108,6 +109,7 @@ export function Workspace({
   onSplitTab: (id: string) => Promise<string>
   onNavigateFile: (path: string, anchor?: string, targetId?: string) => void
   onClose: (id: string) => void
+  onCloseAll: (workspace: string, terminals: boolean) => void
   onNewTerm: () => void
   onQuick: () => void
   onInterrupt: (id: string) => void
@@ -176,11 +178,13 @@ export function Workspace({
     onSelect(id)
   }
 
-  async function paneMenu(id: string, point: MenuPoint) {
+  async function paneMenu(id: string, point: MenuPoint, tabBar = false) {
     if (splitting) return
     const tab = mine.find((item) => item.id === id)
     if (!tab) return
-    const command = await window.awb.paneMenu({ ...layoutOptions(id), terminal: tab.type === 'term', reconnect: tab.type === 'term' && (tab.disconnected || tab.state === 'failed') }, point)
+    const command = await window.awb.paneMenu({ ...layoutOptions(id), terminal: tab.type === 'term', reconnect: tab.type === 'term' && (tab.disconnected || tab.state === 'failed'),
+      closeFiles: tabBar && mine.some((item) => item.type !== 'term'), closeTerminals: tabBar && mine.some((item) => item.type === 'term') }, point)
+    if (command === 'close-files' || command === 'close-terminals') { onCloseAll(layoutKey, command === 'close-terminals'); return }
     if (command === 'reconnect') { onReconnect(id); return }
     if (command === 'export-history') {
       try { await window.awb.exportTerminalHistory(id) } catch (error) { setLayoutError(String(error)) }
@@ -237,7 +241,7 @@ export function Workspace({
               {groups.map((group, index) => <WorkspaceTabs key={`group:${group.id}`} groupId={group.id} index={index} focused={group.tabs.includes(shown?.id || '')}
                 style={{ gridColumn: `${group.x + 1} / span ${group.width}`, gridRow: `${group.y + 1} / span ${group.height}` }}
                 tabs={group.tabs.map((id) => tabById.get(id)!)} activeId={group.active} agents={agents} installed={installed} isTabDirty={isTabDirty}
-                rightOpen={rightOpen} onToggleRight={onToggleRight} onSelect={onSelect} onClose={onClose} onPaneMenu={(id, point) => void paneMenu(id, point)} onRenameTerm={onRenameTerm}
+                rightOpen={rightOpen} onToggleRight={onToggleRight} onSelect={onSelect} onClose={onClose} onPaneMenu={(id, point) => void paneMenu(id, point, true)} onRenameTerm={onRenameTerm}
                 renaming={renaming} setRenaming={setRenaming} onMoveTab={(id, before) => moveTab(id, group.id, before)}
                 onNewTerm={() => { onSelect(group.active); onNewTerm() }} />)}
               {[...terms, ...htmlTabs, ...mine.filter((tab) => tab.type === 'diff' || (tab.type === 'file' && !/\.html?$/i.test(tab.path)))].map((tab) => {
@@ -266,7 +270,7 @@ export function Workspace({
                       : visible && tab.type === 'diff' ? <DiffPane diff={diffs[key] || null} mode={diffModes[tab.id] || defaultDiffMode} onMode={(mode) => onDmode(tab.id, mode)} onDiscard={() => onDiscard(tab.id)}
                         document={documents[key] || null} baseline={baselines[key]?.draft} onBaseline={(text) => onBaseline(tab.id, text)} onBaselineHistory={(redo) => onBaselineHistory(tab.id, redo)}
                         onEdit={(text) => onEditFile(tab.id, text)} onSave={() => onSaveFile(tab.id)} onReload={() => onReloadFile(tab.id)} onCompose={(value) => onComposeFile(tab.id, value)} onHistory={(redo) => onHistoryFile(tab.id, redo)} />
-                      : tab.type === 'file' ? <RetainedFilePane visible={visible} path={tab.path} anchor={tab.anchor} location={tab.location} onNavigate={(path, anchor) => onNavigateFile(path, anchor, fileTarget(tab))} document={documents[key] || null}
+                      : tab.type === 'file' ? <RetainedFilePane visible={visible} path={tab.path} snippetName={tab.name} anchor={tab.anchor} location={tab.location} onNavigate={(path, anchor) => onNavigateFile(path, anchor, fileTarget(tab))} document={documents[key] || null}
                         onEdit={(text, separateHistory) => onEditFile(tab.id, text, separateHistory)} onSave={() => onSaveFile(tab.id)} onReload={() => onReloadFile(tab.id)} onHistory={(redo) => onHistoryFile(tab.id, redo)} onCompose={(value) => onComposeFile(tab.id, value)} onPreviewHtml={() => onPreviewHtml(tab.id)}
                         rightOpen={rightOpen} onToggleRight={onToggleRight} layout={tile ? layoutOptions(tab.id) : { horizontal: false, vertical: false, merge: false }} onLayout={(command) => void layoutCommand(tab.id, command)} /> : null}
                   </div>

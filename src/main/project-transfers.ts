@@ -4,10 +4,10 @@ import { randomUUID } from 'node:crypto'
 import { dialog, ipcMain, type BrowserWindow } from 'electron'
 import { ConflictPolicy } from '../shared/file-conflicts'
 import { t } from '../shared/i18n'
-import type { TransferSnapshot } from '../shared/types'
+import type { TransferSnapshot, TreeEntry } from '../shared/types'
 import { DownloadManager } from './downloads'
 import type { FilePublication } from './file-publication'
-import { treePath } from './project-paths'
+import { checkedTreeEntries, treePath } from './project-paths'
 import type { ProjectTarget, ProjectTargets } from './project-target'
 import { uploadRemoteSources, type UploadChoice, type UploadConflict } from './remote-file'
 import { TransferManager } from './transfer'
@@ -27,8 +27,7 @@ export class ProjectTransfers {
     this.imports = new TransferManager((snapshot) => this.emit(snapshot),
       (id, destination, run, signal) => publication.guardReplacement(id, destination, run, signal))
     this.downloads = new DownloadManager((id) => {
-      const { target, host, identity } = targets.resolve(id)
-      if (host.id === 'local') throw new Error(t("项目环境已更改"))
+      const { target, identity } = targets.resolve(id)
       return { target, identity }
     }, (snapshot) => this.emit(snapshot))
   }
@@ -177,6 +176,16 @@ export class ProjectTransfers {
       }
       this.targets.assertCurrent(captured)
       return this.downloads.start(projectId, rel, destination, directory, captured.identity)
+    })
+    ipcMain.handle('transfer:download-many', async (_e, projectId: string, entries: TreeEntry[]) => {
+      const win = this.getWindow()
+      if (!win) throw new Error(t("窗口不可用"))
+      const captured = this.targets.resolve(projectId)
+      const sources = checkedTreeEntries(captured.target, entries)
+      const choice = await dialog.showOpenDialog(win, { title: t("选择下载位置"), properties: ['openDirectory', 'createDirectory'] })
+      if (choice.canceled || !choice.filePaths[0]) return null
+      this.targets.assertCurrent(captured)
+      return this.downloads.startMany(projectId, sources, choice.filePaths[0], captured.identity)
     })
     ipcMain.handle('transfer:decide', (_e, id: string, choice: UploadChoice, applyToBatch = false) => {
       if (!['skip', 'keep', 'cancel', 'merge', 'overwrite'].includes(choice) || typeof applyToBatch !== 'boolean') throw new Error(t("冲突处理方式无效"))
