@@ -113,9 +113,16 @@ export function ProjectSidebar(props: Props) {
   }
   const toggle = (id: string) => setCollapsed((value) => ({ ...value, [id]: !value[id] }))
   const termName = (term: TermTab) => term.name || agents.find((agent) => agent.id === term.agentKind)?.name || (term.kind === 'shell' ? shellLabel(term.shell) : agents.find((agent) => agent.id === term.kind)?.name || term.kind)
-  const visible = terms.filter((term) => activeAgentKind(term) && term.state === 'running' && filters.includes(terminalStatus(term).activity))
   const ordered = projects.filter((project) => !project.temporary && (!projectFilter || project.host === projectFilter)).map((project, index) => ({ project, index })).sort((a, b) => Number(!!b.project.pinned) - Number(!!a.project.pinned) || a.index - b.index).map((item) => item.project)
   const temporaryProjects = projects.filter((project) => project.temporary && (!temporaryFilter || project.host === temporaryFilter))
+  const filteredProjects = new Map([...ordered, ...temporaryProjects].map((project) => [project.id, project]))
+  const recent = terms.flatMap((term) => {
+    const project = filteredProjects.get(term.projectId)
+    const openAgent = activeAgentKind(term) && term.state === 'running'
+    if (!project || !openAgent) return []
+    const status = terminalStatus(term)
+    return filters.includes(status.activity) ? [{ term, project, status }] : []
+  })
   const sessionRow = (project: Project, session: WorkSession, temporary = false) => {
     const name = temporary && session.name === '会话一' ? project.name : session.name
     const host = hosts.find((item) => item.id === project.host)
@@ -154,22 +161,21 @@ export function ProjectSidebar(props: Props) {
     <div className="sidebar-section-heading agents-heading" {...recentContext}><button ref={recentTrigger} data-a="agents-toggle" aria-expanded={agentsOpen} onClick={() => setAgentsOpen(!agentsOpen)} onKeyDown={(event) => { if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); setAgentsOpen(event.key === 'ArrowRight') } }}><span className="sidebar-heading-label">{t("最近")}</span><Icon name="chev" className={`s chev sidebar-disclosure${agentsOpen ? ' open' : ''}`} /></button>
       {menuId === 'agents-filter' ? <MenuSurface ref={recentMenu} label={t("筛选最近终端")}>{FILTERS.map((filter) => <MenuItem key={filter.id} role="menuitemcheckbox" aria-checked={filters.includes(filter.id)} onClick={() => setFilters((value) => value.includes(filter.id) ? value.filter((item) => item !== filter.id) : [...value, filter.id])}><span className="filter-check">{filters.includes(filter.id) ? <Icon name="check" className="s" /> : null}</span>{filter.name}</MenuItem>)}</MenuSurface> : null}
     </div>
-    {agentsOpen ? <div className="sidebar-agents">{visible.map((term) => {
-      const project = projects.find((item) => item.id === term.projectId)
+    {agentsOpen ? <div className="sidebar-agents">{recent.map(({ term, project, status }) => {
       const session = sessions[term.projectId]?.find((item) => item.id === sessionOf(term))
-      const name = termName(term), status = terminalStatus(term)
+      const name = termName(term)
       return <div className={`sidebar-term ${activeId === term.id ? 'on' : ''}`} key={term.id} {...nativeMenu(term.projectId, 'terminal', (action) => { if (action === 'rename') beginRename('term', term.id); if (action === 'remove') onCloseTerm(term.id) })}>
         {editing?.kind === 'term' && editing.id === term.id ? <NameEditor initial={name} onCancel={finishRename} onSave={async (value) => { await onRenameTerm(term.id, value); finishRename() }} /> : <>
-          <button className="sidebar-term-open" data-a="side-term" data-id={term.id} data-status={status.activity} title={`${name} · ${status.label}\n${project?.name} / ${session?.name}`} aria-label={`${name} · ${status.label} · ${project?.name} / ${session?.name}`} onClick={() => { if (project) setCollapsed((value) => ({ ...value, [project.id]: false })); if (project?.temporary) {
-            if (temporaryFilter && project.host !== temporaryFilter) setTemporaryHost('')
-            setTemporaryOpen(true)
-          } else {
-            if (projectFilter && project && project.host !== projectFilter) setProjectHost('')
-            setProjectsOpen(true)
-          }
-          onTerm(term.id) }} onKeyDown={(event) => { if (event.key === 'F2') { event.preventDefault(); beginRename('term', term.id) } }}><span className={`dot terminal-status ${status.color}${status.spinning ? ' spinning' : ''}`} role="img" aria-label={status.label} /><span className="grow"><span className="agent-terminal-name">{name}</span><small>{project?.name} / {session?.name}</small></span></button>
+          <button className="sidebar-term-open" data-a="side-term" data-id={term.id} data-status={status.activity} title={`${name} · ${status.label}\n${project.name} / ${session?.name}`} aria-label={`${name} · ${status.label} · ${project.name} / ${session?.name}`} onClick={() => {
+            if (project.temporary) setTemporaryOpen(true)
+            else {
+              setCollapsed((value) => ({ ...value, [project.id]: false }))
+              setProjectsOpen(true)
+            }
+            onTerm(term.id)
+          }} onKeyDown={(event) => { if (event.key === 'F2') { event.preventDefault(); beginRename('term', term.id) } }}><span className={`dot terminal-status ${status.color}${status.spinning ? ' spinning' : ''}`} role="img" aria-label={status.label} /><span className="grow"><span className="agent-terminal-name">{name}</span><small>{project.name} / {session?.name}</small></span></button>
         </>}
       </div>
-    })}{!visible.length ? <p className="sidebar-empty">{t("没有符合筛选条件的终端")}</p> : null}</div> : null}
+    })}{!recent.length ? <p className="sidebar-empty">{t("没有符合筛选条件的终端")}</p> : null}</div> : null}
   </>
 }

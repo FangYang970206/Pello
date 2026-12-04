@@ -33,6 +33,7 @@ config.projects.push({ id: 'remote-project', name: 'Remote project', host: 'remo
   { id: 'temp-local', name: 'Local temp', host: 'local', path: data, agent: 'shell', temporary: true },
   { id: 'temp-remote', name: 'Remote temp', host: 'remote', path: '/temp', agent: 'shell', temporary: true })
 config.workSessions = { 'temp-local': [{ id: 'session:temp-local', name: 'Local temp' }], 'temp-remote': [{ id: 'session:temp-remote', name: 'Remote temp' }] }
+config.sessions['temp-local'] = [{ id: 'temp-agent', kind: 'native', shell, sessionId: 'session:temp-local' }]
 fs.writeFileSync(configFile, JSON.stringify(config))
 const env = { ...process.env, AWB_USER_DATA: data }
 delete env.ELECTRON_RUN_AS_NODE
@@ -168,6 +169,27 @@ try {
   await agent('busy').filter({ has: page.locator('.terminal-status.ready') }).waitFor()
   assert.equal(await agent('busy').locator('.spinning').count(), 0, 'No activity report defaults to available')
   await agent('native').waitFor()
+  await agent('temp-agent').waitFor()
+  const chooseMachine = async (filter, machine) => {
+    await filter.press('Enter')
+    await page.getByRole('menuitemcheckbox', { name: machine, exact: true }).click()
+  }
+  const recentIds = () => page.locator('[data-a=side-term]').evaluateAll((nodes) => nodes.map((node) => node.dataset.id).sort())
+  const machineResults = {}
+  await chooseMachine(projectsFilter, '测试机器')
+  machineResults.projectsOnly = await recentIds()
+  await chooseMachine(tempFilter, '测试机器')
+  machineResults.bothGroups = await recentIds()
+  await chooseMachine(projectsFilter, '所有机器')
+  machineResults.temporaryOnly = await recentIds()
+  await chooseMachine(tempFilter, '所有机器')
+  machineResults.allMachines = await recentIds()
+  assert.deepEqual(machineResults, {
+    projectsOnly: ['temp-agent'],
+    bothGroups: [],
+    temporaryOnly: ['busy', 'native'],
+    allMachines: ['busy', 'native', 'temp-agent']
+  }, 'Recent Code Agents follow the machine filter of their own group')
   assert.equal(await page.locator('.sidebar-term .more').count(), 0, 'Agent entries have no ellipsis buttons')
   assert.equal((await menu(agent('native'), null, true))[0], '重命名终端')
   assert.equal(await agent('native').evaluate((node) => node === document.activeElement), true)
@@ -203,11 +225,17 @@ try {
   await select('failed').waitFor()
   assert.ok((await select('failed').getAttribute('title')).includes('退出码 3'))
   // Cross-project jump activates the actual terminal, without replacing its xterm.
+  await chooseMachine(projectsFilter, '本机')
+  await chooseMachine(tempFilter, '测试机器')
   await page.locator('[data-a=proj][data-id=p2]').press('ArrowLeft')
   await agent('native').click()
   await session('session:p2').waitFor()
   assert.equal(await page.locator('.proj.on').count(), 0)
   assert.equal(await page.locator('.sidebar-session.on').count(), 1)
+  assert.equal(await projectsFilter.getAttribute('data-filtered'), 'true')
+  assert.equal(await tempFilter.getAttribute('data-filtered'), 'true')
+  await chooseMachine(projectsFilter, '所有机器')
+  await chooseMachine(tempFilter, '所有机器')
   await select('ready').click()
   await page.locator('.tab.on [data-a=tab][data-id=ready]').waitFor()
   assert.ok(await page.evaluate(() => window.__awbBuffer('ready').includes('SIDEBAR_READY')))
@@ -343,7 +371,7 @@ try {
   await menu(page.locator('[data-a=proj][data-id=p2]'), '移除项目'); await page.click('[data-a=confirm]')
   await page.getByRole('button', { name: '打开项目 跨项目排查', exact: true }).waitFor({ state: 'detached' })
   assert.equal(fs.readFileSync(path.join(data, 'keep.txt'), 'utf8'), 'Keep the actual project files')
-  console.log('PASS compact sidebar, session migration/isolation/restore, double-click and keyboard collapse, native running/waiting spinners, Agents filters/jumps, host colors, persistent names and safe process-tree/session/project deletion; four theme/size captures')
+  console.log('PASS compact sidebar, session migration/isolation/restore, double-click and keyboard collapse, native running/waiting spinners, Recent machine/status filters and jumps, host colors, persistent names and safe process-tree/session/project deletion; four theme/size captures')
 } finally {
   await app.close()
   for (const child of launchedProcesses) assert.equal(child.exitCode, 0, `Sidebar app ${child.pid}: normal exit after native PTY cleanup`)
