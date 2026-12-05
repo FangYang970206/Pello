@@ -11,7 +11,7 @@ import { ResourceMachineSelect } from './ResourceMachineSelect'
 export type ResourceSettingsState = Pick<Database, 'hosts' | 'custom' | 'templates' | 'templateBindings'>
 export type ResourceKind = 'skills' | 'mcp'
 const same = (a: ResourceScope, b: ResourceScope) => a.hostId === b.hostId && a.executorId === b.executorId
-type SourceMode = 'manual' | 'local' | 'remote'
+type SourceMode = 'manual' | 'local' | 'remote' | 'agent'
 
 export function ResourceDistribution({ kind, state, current, currentValid, onRefresh, onClose }: {
   kind: ResourceKind; state: ResourceSettingsState; current: ResourceScope; currentValid: boolean
@@ -27,6 +27,7 @@ export function ResourceDistribution({ kind, state, current, currentValid, onRef
   const [config, setConfig] = useState('')
   const [sourceMode, setSourceMode] = useState<SourceMode>(kind === 'skills' ? 'local' : 'manual')
   const remoteHosts = state.hosts.filter((host) => host.id !== 'local')
+  const [agentHost, setAgentHost] = useState('local')
   const [remoteHost, setRemoteHost] = useState(() => remoteHosts.find((host) => host.id === current.hostId)?.id || remoteHosts[0]?.id || '')
   const importMode = sourceMode !== 'manual'
   const sourceHost = sourceMode === 'remote' ? remoteHost : 'local'
@@ -36,7 +37,10 @@ export function ResourceDistribution({ kind, state, current, currentValid, onRef
   const [selectedItems, setSelectedItems] = useState<string[]>([])
   const [results, setResults] = useState<ResourceResult[]>([])
   const form = useRef<HTMLFormElement>(null)
+  const agentSelect = useRef<HTMLSelectElement>(null)
   const agents = [...PRESETS, ...state.custom]
+  const isSource = (scope: ResourceScope) => sourceMode === 'agent' && scope.hostId === agentHost && scope.executorId === source
+  const destinationScopes = selected.filter((scope) => !isSource(scope))
   const format = kind === 'skills' ? 'Skill' : 'MCP'
   const ready = importMode ? !!source && !!selectedItems.length : !!name.trim() && !!config.trim()
   const clearSource = () => { setSource(''); setSourceItems([]); setSelectedItems([]); setError('') }
@@ -46,6 +50,9 @@ export function ResourceDistribution({ kind, state, current, currentValid, onRef
     if (first) first.focus()
     else form.current?.focus()
   }, [step])
+  useEffect(() => {
+    if (sourceMode === 'agent' && source && !busy && document.activeElement === document.body) agentSelect.current?.focus()
+  }, [sourceMode, source, busy])
 
   async function scan(file: string, hostId = sourceHost) {
     clearSource(); setSource(file); setBusy(true); setScanning(true)
@@ -53,6 +60,14 @@ export function ResourceDistribution({ kind, state, current, currentValid, onRef
       const items = await window.awb.scanResources(kind, file, kind === 'skills' ? 'local' : hostId)
       setSourceItems(items); setSelectedItems(items.filter((item) => !item.error).map((item) => item.id))
     } catch (reason) { setError(String(reason)) }
+    finally { setBusy(false); setScanning(false) }
+  }
+  async function scanAgent(executorId: string) {
+    clearSource(); setSource(executorId)
+    if (!executorId) return
+    setBusy(true); setScanning(true)
+    try { setSourceItems(await window.awb.scanAgentResources(kind, { hostId: agentHost, executorId })) }
+    catch (reason) { setError(String(reason)) }
     finally { setBusy(false); setScanning(false) }
   }
   async function choose(type: 'folder' | 'zip' | 'config') {
@@ -75,11 +90,12 @@ export function ResourceDistribution({ kind, state, current, currentValid, onRef
   }
   async function distribute(retry?: ResourceResult) {
     if (busy) return
-    const targets = retry ? [{ hostId: retry.hostId || 'local', executorId: retry.agent }] : selected
+    const targets = retry ? [{ hostId: retry.hostId || 'local', executorId: retry.agent }] : destinationScopes
     const items = retry ? [retry.id || retry.name || ''] : selectedItems
     setBusy(true); setError('')
     try {
-      const next = kind === 'skills' ? await window.awb.importSkills(source, targets, items) :
+      const next = sourceMode === 'agent' ? await window.awb.importAgentResources(kind, { hostId: agentHost, executorId: source }, targets, items) :
+        kind === 'skills' ? await window.awb.importSkills(source, targets, items) :
         importMode ? await window.awb.importMcpConfig(source, targets, items, sourceHost) :
         await window.awb.addMcp(name.trim(), JSON.parse(config), targets)
       setResults((previous) => retry ? previous.map((row) => row === retry ? next[0] || row : row) : next)
@@ -87,33 +103,52 @@ export function ResourceDistribution({ kind, state, current, currentValid, onRef
     } catch (reason) { setError(String(reason)) }
     finally { setBusy(false) }
   }
-  const sourceModes: [SourceMode, string][] = [['manual', t("手动填写")], ['local', t("本机导入")]]
-  if (remoteHosts.length) sourceModes.push(['remote', t("SSH 机器导入")])
+  const sourceModes: [SourceMode, string][] = []
+  if (kind === 'mcp') sourceModes.push(['manual', t("手动填写")])
+  sourceModes.push(['local', kind === 'skills' ? t("文件夹或 ZIP") : t("本机导入")])
+  if (kind === 'mcp' && remoteHosts.length) sourceModes.push(['remote', t("SSH 机器导入")])
+  sourceModes.push(['agent', t("从其他 Agent 导入")])
   return <ResourceDialog className="settings-dialog settings-dialog-wide" title={kind === 'skills' ? t("添加 Skill") : t("添加 MCP")} onClose={onClose} busy={busy} footer={<>
     {step === 2 ? <>
-      <span className="resource-distribution-summary">{t("已选 {{0}} 台机器 · {{1}} 个执行器", new Set(selected.map((scope) => scope.hostId)).size, selected.length)}</span>
+      <span className="resource-distribution-summary">{t("已选 {{0}} 台机器 · {{1}} 个执行器", new Set(destinationScopes.map((scope) => scope.hostId)).size, destinationScopes.length)}</span>
       <button type="button" className="btn ghost" disabled={busy} onClick={() => { setStep(1); setError('') }}>{t("上一步")}</button>
     </> : null}
     {step === 1 ? <button className="btn ghost" onClick={onClose} disabled={busy}>{t("取消")}</button> : null}
     {step === 1 ? <button className="btn pri" form="resource-add" type="submit" disabled={busy || !ready}>{scanning ? t("正在扫描…") : t("下一步")}</button> :
-      step === 2 ? <button className="btn pri" form="resource-add" type="submit" aria-label={t("添加到所选 Agent")} disabled={busy || !selected.length}>{busy ? t("正在添加…") : t("添加")}</button> :
+      step === 2 ? <button className="btn pri" form="resource-add" type="submit" aria-label={t("添加到所选 Agent")} disabled={busy || !destinationScopes.length}>{busy ? t("正在添加…") : t("添加")}</button> :
         <button className="btn pri" disabled={busy} onClick={onClose}>{t("完成")}</button>}
   </>}>
     <ol className="resource-steps">
       {[t("添加方式"), t("分发目标"), t("添加结果")].map((label, index) => <li key={label} aria-current={step === index + 1 ? 'step' : undefined}>
         {index ? <Icon name="chev" className="s" /> : null}{label}</li>)}
     </ol>
-    <form id="resource-add" ref={form} tabIndex={-1} onSubmit={(event) => { event.preventDefault(); if (step === 1 && ready) advance(); else if (step === 2 && selected.length) void distribute() }}>
+    <form id="resource-add" ref={form} tabIndex={-1} onSubmit={(event) => { event.preventDefault(); if (step === 1 && ready && !busy) advance(); else if (step === 2 && destinationScopes.length) void distribute() }}>
       {step === 1 ? <fieldset className="host-fields resource-source" disabled={busy}>
-        {kind === 'mcp' ? <div className="fld"><span>{t("添加方式")}</span><div className="resource-source-modes" role="group" aria-label={t("添加方式")}>
+        <div className="resource-source-modes" role="group" aria-label={t("添加方式")}>
           {sourceModes.map(([mode, label]) => <button type="button" key={mode} className="btn" aria-pressed={sourceMode === mode}
             onClick={() => { if (mode !== sourceMode) { setSourceMode(mode); clearSource() } }}>{label}</button>)}
-        </div></div> : null}
+        </div>
         {!importMode ? <>
           <label className="fld"><span>{t("MCP 名称")}</span><input className="tx" autoFocus required placeholder={t("例如 github-search")} value={name} onChange={(event) => setName(event.target.value)} /></label>
           <label className="fld"><span>{t("服务器配置 JSON")}</span><textarea className="tx resource-json" required value={config} spellCheck={false} onChange={(event) => setConfig(event.target.value)} placeholder={t("{\"command\":\"可执行命令\",\"args\":[],\"env\":{}}\n或 {\"url\":\"https://服务器/mcp\",\"headers\":{}}")} /></label>
         </> : <>
-          {kind === 'skills' ? <div className="resource-actions"><button type="button" className="btn" onClick={() => void choose('folder')}>{t("选择文件夹")}</button>
+          {sourceMode === 'agent' ? <>
+            <div className="resource-agent-fields">
+              <ResourceMachineSelect hosts={state.hosts.filter((host) => host.on)} value={agentHost} label={t("来源机器")}
+                onChange={(id) => { setAgentHost(id); clearSource() }} />
+              <label className="resource-machine-field"><span>{t("来源执行器")}</span>
+                <select ref={agentSelect} className="sel" value={source} onChange={(event) => void scanAgent(event.target.value)}>
+                  <option value="">{t("选择 Code Agent")}</option>
+                  {agents.map((agent) => {
+                    const template = executorTemplate(state, agentHost, agent.id)
+                    const available = template ? !!(kind === 'skills' ? template.skillPath : template.mcpPath) : PRESETS.some((item) => item.id === agent.id)
+                    return available ? <option key={agent.id} value={agent.id}>{agent.name}</option> : null
+                  })}
+                </select>
+              </label>
+            </div>
+            {source && !busy && !sourceItems.length && !error ? <p className="resource-help" role="status">{t("此执行器没有可导入的资源")}</p> : null}
+          </> : kind === 'skills' ? <div className="resource-actions"><button type="button" className="btn" onClick={() => void choose('folder')}>{t("选择文件夹")}</button>
             <button type="button" className="btn" onClick={() => void choose('zip')}>{t("选择 ZIP 压缩包")}</button></div> :
             <>
               {sourceMode === 'remote' ? <ResourceMachineSelect hosts={remoteHosts} value={remoteHost} label={t("来源机器")} onChange={(id) => { setRemoteHost(id); clearSource() }} /> : null}
@@ -124,10 +159,10 @@ export function ResourceDistribution({ kind, state, current, currentValid, onRef
               <p className="resource-help">{t("请选择 JSON、JSONC、TOML 或 YAML 格式的 MCP 配置文件。")}</p>
             </>}
           {kind === 'skills' ? <>
-            <p className={`resource-help${source ? ' mono' : ''}`}>{source || t("请选择文件夹或 ZIP，将递归扫描所有 SKILL.md 所在目录。")}</p>
-            <p className="resource-help">{t("保留 scripts、references 等附属文件。同名 Skill 不覆盖。导入上限为 32 MB、10000 个文件。")}</p>
+            {sourceMode === 'local' ? <p className={`resource-help${source ? ' mono' : ''}`}>{source || t("请选择文件夹或 ZIP，将递归扫描所有 SKILL.md 所在目录。")}</p> : null}
+            <p className="resource-help">{t("保留 scripts、references 等附属文件。同名 Skill 不覆盖。导入上限为 100 MB、10000 个文件。")}</p>
           </> : null}
-          {sourceItems.length ? <ResourceImportPreview key={source} items={sourceItems} selected={selectedItems} onChange={setSelectedItems} disabled={busy} /> : null}
+          {sourceItems.length ? <ResourceImportPreview key={source} items={sourceItems} selected={selectedItems} onChange={setSelectedItems} disabled={busy} namesOnly={kind === 'skills' && sourceMode === 'agent'} /> : null}
         </>}
       </fieldset> : null}
       {step === 2 ? <div className="resource-destinations">
@@ -136,11 +171,12 @@ export function ResourceDistribution({ kind, state, current, currentValid, onRef
           const choices = agents.map((agent) => {
             const scope = { hostId: host.id, executorId: agent.id }, template = executorTemplate(state, host.id, agent.id)
             const native = PRESETS.some((preset) => preset.id === agent.id)
-            const available = template ? !!(kind === 'mcp' ? template.mcpPath : template.skillPath) : native
-            return { scope, agent, template, native, available }
+            const sourceAgent = isSource(scope)
+            const available = !sourceAgent && (template ? !!(kind === 'mcp' ? template.mcpPath : template.skillPath) : native)
+            return { scope, agent, template, native, sourceAgent, available }
           })
           const available = choices.filter((choice) => choice.available).map((choice) => choice.scope)
-          const amount = selected.filter((scope) => scope.hostId === host.id).length
+          const amount = destinationScopes.filter((scope) => scope.hostId === host.id).length
           const open = expanded.includes(host.id), all = amount > 0 && amount === available.length
           return <section className="resource-machine-targets" key={host.id}>
             <div className="resource-machine-heading">
@@ -155,10 +191,10 @@ export function ResourceDistribution({ kind, state, current, currentValid, onRef
               }}>{all ? t("取消全选") : t("全选")}</button>
             </div>
             {open ? <fieldset className="resource-target-grid host-fields" disabled={busy} aria-label={hostDisplayName(host)}>
-              {choices.map(({ scope, agent, template, native, available }) => <label key={agent.id} className="resource-choice resource-destination">
-                <input type="checkbox" checked={selected.some((item) => same(item, scope))} disabled={!available} aria-label={agent.name}
+              {choices.map(({ scope, agent, template, native, sourceAgent, available }) => <label key={agent.id} className="resource-choice resource-destination">
+                <input type="checkbox" checked={destinationScopes.some((item) => same(item, scope))} disabled={!available} aria-label={agent.name}
                   onChange={(event) => setSelected((old) => event.target.checked ? [...old, scope] : old.filter((it) => !same(it, scope)))} />
-                <span>{agent.name}<small>{template?.name || (native ? t("原生默认") : t("未选择模板"))}</small></span>
+                <span>{agent.name}<small>{sourceAgent ? t("来源执行器") : template?.name || (native ? t("原生默认") : t("未选择模板"))}</small></span>
               </label>)}
             </fieldset> : null}
           </section>

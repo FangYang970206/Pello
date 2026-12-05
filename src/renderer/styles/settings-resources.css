@@ -162,6 +162,8 @@
 .settings-dialog .resource-steps [aria-current=step] { color: var(--settings-accent); }
 .resource-source, .template-form { display: grid; gap: 12px; }
 .resource-source > .resource-machine-field { max-width: min(334px, 100%); }
+.resource-agent-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); gap: 12px; }
+.resource-agent-fields .resource-machine-field { min-width: 0; }
 .resource-source-modes { display: flex; flex-wrap: wrap; gap: 4px; padding: 3px; border-radius: 7px; background: var(--elev2); }
 .settings-dialog .resource-source-modes .btn { min-height: 28px; border-color: transparent; background: transparent; }
 .settings-dialog .resource-source-modes [aria-pressed=true].btn { background: var(--elev); border-color: var(--settings-border); color: var(--settings-accent); }

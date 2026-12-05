@@ -35,6 +35,16 @@ function normalize(raw: unknown): RecordValue {
   return { command, args, ...(env ? { env } : {}) }
 }
 
+export function mcpImportEntry(name: string, raw: unknown, location: string, parked = false): McpImportEntry {
+  const enabled = !parked && (!record(raw) || (raw.enabled !== false && raw.disabled !== true))
+  const entry: McpImportEntry = { id: `${location}:${name}`, name, path: location, enabled }
+  try {
+    if (!/^[a-zA-Z0-9_-]{1,64}$/.test(name)) throw new Error(t("MCP 名称只能包含字母、数字、下划线和连字符，最多 64 字符"))
+    entry.config = normalize(raw)
+  } catch (error) { entry.error = error instanceof Error ? error.message : t("无法识别服务器配置") }
+  return entry
+}
+
 /** Decode source configuration without returning its credentials to the renderer. */
 export function readMcpImport(source: string): McpImportEntry[] {
   if (!path.isAbsolute(source) || fs.statSync(source).size > 32_000_000) throw new Error(t("请选择 32 MB 以内的 MCP 配置文件"))
@@ -56,12 +66,7 @@ export function parseMcpImport(source: string, content: string): McpImportEntry[
   if (!record(value)) throw new Error(t("MCP 配置的根节点必须是对象"))
   const entries: McpImportEntry[] = []
   function add(name: string, raw: unknown, location: string) {
-    const entry: McpImportEntry = { id: `${location}:${name}`, name, path: location, enabled: !record(raw) || (raw.enabled !== false && raw.disabled !== true) }
-    try {
-      if (!/^[a-zA-Z0-9_-]{1,64}$/.test(name)) throw new Error(t("MCP 名称只能包含字母、数字、下划线和连字符，最多 64 字符"))
-      entry.config = normalize(raw)
-    } catch (error) { entry.error = error instanceof Error ? error.message : t("无法识别服务器配置") }
-    entries.push(entry)
+    entries.push(mcpImportEntry(name, raw, location))
   }
   function collection(map: unknown, location: string) {
     if (!record(map)) throw new Error(t("{{0}} 必须是服务器对象集合", location))

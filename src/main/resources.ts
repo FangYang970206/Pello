@@ -9,7 +9,8 @@ import { parse as parseYaml, parseDocument } from 'yaml'
 import { unzipSync } from 'fflate'
 import type { Executor, ResourceTarget, ResourceItem, ResourcePage, ResourceResult, ResourceDetail, ResourceSourceItem } from '../shared/types'
 import { setTomlValue } from './resource-config'
-import { readMcpImport } from './mcp-import'
+import { mcpImportEntry, readMcpImport } from './mcp-import'
+import { SKILL_PACKAGE_BYTES, SKILL_PACKAGE_FILES, SKILL_TRANSFER_BYTES } from './skill-package'
 
 type ObjectValue = Record<string, unknown>
 type SkillImport = { folder: string; name: string; description: string; path: string }
@@ -18,7 +19,7 @@ const object = (value: unknown): ObjectValue => {
   return value as ObjectValue
 }
 const namePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
-const MAX_BYTES = 32 * 1024 * 1024
+const CONFIG_BYTES = 32 * 1024 * 1024
 const message = (error: unknown) => error instanceof Error ? error.message : String(error)
 export class ResourceDuplicate extends Error {}
 function mcpDescription(value: ObjectValue): string {
@@ -35,9 +36,9 @@ function removeInside(root: string, target: string) {
 
 function readText(file: string): string {
   try {
-    if (fs.statSync(file).size > MAX_BYTES) throw new Error(t("配置文件超过 32 MB"))
+    if (fs.statSync(file).size > CONFIG_BYTES) throw new Error(t("配置文件超过 32 MB"))
     const data = fs.readFileSync(file)
-    if (data.length > MAX_BYTES) throw new Error(t("配置文件超过 32 MB"))
+    if (data.length > CONFIG_BYTES) throw new Error(t("配置文件超过 32 MB"))
     return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(data)
   } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return ''; throw error }
 }
@@ -106,7 +107,7 @@ export interface ResourceFiles {
   read(file: string): string
   exists(file: string): boolean
   write(file: string, before: string, next: string): void
-  skills(roots: string[], errors: string[]): Iterable<string | undefined>
+  skills(roots: string[], errors: string[], withinRoots?: boolean): Iterable<string | undefined>
   renameSkill(root: string, source: string, dest: string): void
 }
 
@@ -114,18 +115,19 @@ const localFiles: ResourceFiles = {
   read: readText,
   exists: fs.existsSync,
   write: atomicText,
-  *skills(roots, errors) {
+  *skills(roots, errors, withinRoots) {
     const seen = new Set<string>()
-    function* scan(folder: string): Generator<string | undefined> {
+    function* scan(folder: string, root?: string): Generator<string | undefined> {
       yield
       try {
         const real = fs.realpathSync.native(folder)
+        if (root && !insideDirectory(root, real)) throw new Error(t("Skill 路径不属于当前 Agent"))
         if (seen.has(real)) return
         seen.add(real)
         const file = path.join(folder, 'SKILL.md')
         if (fs.existsSync(file) || fs.existsSync(file + '.awb-disabled')) { yield file; return }
         for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
-          if (entry.isDirectory() || entry.isSymbolicLink()) yield* scan(path.join(folder, entry.name))
+          if (entry.isDirectory() || entry.isSymbolicLink()) yield* scan(path.join(folder, entry.name), withinRoots ? root || real : undefined)
         }
       } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') errors.push(`${folder}: ${message(error)}`) }
     }
@@ -137,6 +139,21 @@ const localFiles: ResourceFiles = {
     fs.linkSync(source, dest)
     try { fs.unlinkSync(source) }
     catch (error) { fs.unlinkSync(dest); throw error }
+  }
+}
+
+function insideDirectory(root: string, file: string) {
+  const relative = path.relative(root, file)
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)
+}
+
+async function finishDiscovery<T>(scan: Generator<void, T>, signal?: AbortSignal): Promise<T> {
+  let deadline = performance.now() + 8
+  for (;;) {
+    if (signal?.aborted) throw new Error(t("已取消"))
+    const result = scan.next()
+    if (result.done) return result.value
+    if (performance.now() >= deadline) { await new Promise<void>((resolve) => setImmediate(resolve)); deadline = performance.now() + 8 }
   }
 }
 
@@ -204,14 +221,7 @@ export class ResourceManager {
   }
   /** Yield between directories so a large native Skill collection cannot block PTY input. */
   async listAsync(targets: ResourceTarget[], kind: 'mcp' | 'skills', agent: string, page = 1, query = '', all = false, signal?: AbortSignal): Promise<ResourcePage> {
-    const scan = this.scanList(targets, kind, agent, page, query, all)
-    let deadline = performance.now() + 8
-    for (;;) {
-      if (signal?.aborted) throw new Error(t("已取消"))
-      const result = scan.next()
-      if (result.done) return result.value
-      if (performance.now() >= deadline) { await new Promise<void>((resolve) => setImmediate(resolve)); deadline = performance.now() + 8 }
-    }
+    return finishDiscovery(this.scanList(targets, kind, agent, page, query, all), signal)
   }
   private *scanList(targets: ResourceTarget[], kind: 'mcp' | 'skills', agent: string, page: number, query: string, all: boolean): Generator<void, ResourcePage> {
     const target = this.target(targets, agent), items: ResourceItem[] = [], errors: string[] = []
@@ -416,6 +426,33 @@ export class ResourceManager {
   scanMcp(source: string) {
     return readMcpImport(source).map(({ config: _config, ...item }) => item)
   }
+  agentMcp(target: ResourceTarget) {
+    const file = target.mcpPath
+    const config = parseConfig(target, this.files.read(file)), { servers } = mcpRoot(target, config)
+    const entries = Object.entries(servers).map(([name, raw]) => mcpImportEntry(name, raw, file))
+    for (const [name, raw] of Object.entries(object(config.awbDisabledMcp || {}))) {
+      if (!Object.hasOwn(servers, name)) entries.push(mcpImportEntry(name, raw, file, true))
+    }
+    return entries
+  }
+  private *scanAgentSkills(target: ResourceTarget): Generator<void, ResourceSourceItem[]> {
+    const items: ResourceSourceItem[] = [], errors: string[] = []
+    for (const file of localFiles.skills(this.skillRoots(target), errors, true)) {
+      yield
+      if (!file) continue
+      try {
+        const manifest = fs.lstatSync(file, { throwIfNoEntry: false }) ? file : file + '.awb-disabled'
+        if (!fs.lstatSync(manifest).isFile()) throw new Error(t("导入文件夹包含符号链接，请先移除链接"))
+        const name = path.basename(path.dirname(manifest))
+        items.push({ id: JSON.stringify([manifest, fs.realpathSync.native(manifest)]), name, path: manifest })
+      } catch (error) { items.push({ id: file, name: path.basename(path.dirname(file)), path: file, error: message(error) }) }
+    }
+    for (const error of errors) items.push({ id: error, name: target.name, path: '', error })
+    return items.sort((a, b) => a.name.localeCompare(b.name))
+  }
+  agentSkills(target: ResourceTarget) {
+    return finishDiscovery(this.scanAgentSkills(target))
+  }
   importMcpConfig(targets: ResourceTarget[], source: string, agents: string[], ids: string[]): ResourceResult[] {
     const entries = readMcpImport(source)
     if (!Array.isArray(ids) || !ids.length || ids.some((id) => !entries.some((entry) => entry.id === id))) throw new Error(t("请选择扫描结果中的 MCP"))
@@ -504,7 +541,8 @@ export class ResourceManager {
       await publish(root, path.basename(temp), name)
     } finally { removeInside(root, temp) }
   }
-  withSkills<T>(source: string, operation: (skills: SkillImport[], rejected: ResourceSourceItem[]) => T): T {
+  withSkills<T>(source: string, operation: (skills: SkillImport[], rejected: ResourceSourceItem[]) => T,
+    options?: { restoreDisabledManifest?: boolean; transferred?: boolean }): T {
     if (!path.isAbsolute(source)) throw new Error(t("请选择 Skill 文件夹或 ZIP 压缩包"))
     if (fs.lstatSync(source).isSymbolicLink()) throw new Error(t("导入文件夹包含符号链接，请选择真实目录"))
     const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'awb-skills-'))
@@ -513,27 +551,29 @@ export class ResourceManager {
     try {
       const put = (rel: string, content: Uint8Array) => {
         const safe = safeRelative(rel)
-        if (++count > 10000 || (bytes += content.length) > MAX_BYTES) throw new Error(t("Skill 包超过 10000 个文件或 32 MB"))
+        if (++count > SKILL_PACKAGE_FILES || (bytes += content.length) > SKILL_PACKAGE_BYTES) throw new Error(t("Skill 包超过 10000 个文件或 100 MB"))
         const dest = path.join(staging, safe)
         fs.mkdirSync(path.dirname(dest), { recursive: true }); fs.writeFileSync(dest, content, { flag: 'wx' })
       }
       if (fs.statSync(source).isDirectory()) {
         const copy = (folder: string, prefix = '') => {
           for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
-            const file = path.join(folder, entry.name), rel = prefix + entry.name
+            const file = path.join(folder, entry.name)
+            const name = options?.restoreDisabledManifest && !prefix && entry.name.toLowerCase() === 'skill.md.awb-disabled' ? 'SKILL.md' : entry.name
+            const rel = prefix + name
             if (entry.isSymbolicLink()) throw new Error(t("导入文件夹包含符号链接，请先移除链接"))
             if (entry.isDirectory()) copy(file, rel + '/')
-            else if (entry.isFile()) { if (fs.statSync(file).size > MAX_BYTES - bytes) throw new Error(t("Skill 包超过 32 MB")); put(rel, fs.readFileSync(file)) }
+            else if (entry.isFile()) { if (fs.statSync(file).size > SKILL_PACKAGE_BYTES - bytes) throw new Error(t("Skill 包超过 100 MB")); put(rel, fs.readFileSync(file)) }
             else throw new Error(t("Skill 包包含不支持的文件类型"))
           }
         }
         copy(source)
       } else {
-        if (!/\.zip$/i.test(source) || fs.statSync(source).size > MAX_BYTES) throw new Error(t("请选择 32 MB 以内的 ZIP 文件"))
+        if (!/\.zip$/i.test(source) || fs.statSync(source).size > (options?.transferred ? SKILL_TRANSFER_BYTES : SKILL_PACKAGE_BYTES)) throw new Error(t("请选择 100 MB 以内的 ZIP 文件"))
         let expanded = 0, entries = 0
         const files = unzipSync(fs.readFileSync(source), { filter: (entry) => {
           safeRelative(entry.name.replace(/\/$/, ''))
-          if (++entries > 10000 || (expanded += entry.originalSize) > MAX_BYTES) throw new Error(t("ZIP 解压后超过 10000 个文件或 32 MB"))
+          if (++entries > SKILL_PACKAGE_FILES || (expanded += entry.originalSize) > SKILL_PACKAGE_BYTES) throw new Error(t("ZIP 解压后超过 10000 个文件或 100 MB"))
           return !entry.name.endsWith('/')
         } })
         for (const [rel, content] of Object.entries(files)) put(rel, content)
@@ -549,7 +589,7 @@ export class ResourceManager {
         const file = path.join(folder, 'SKILL.md')
         if (fs.lstatSync(file, { throwIfNoEntry: false })?.isFile()) {
           const rel = path.relative(staging, folder).split(path.sep).join('/') || '.'
-          try { entries.push({ ...skillInfo(file), folder, path: rel }) }
+          try { entries.push({ ...skillInfo(file, (manifest) => new TextDecoder('utf-8', { fatal: true }).decode(fs.readFileSync(manifest))), folder, path: rel }) }
           catch (error) { reject(file, rel === '.' ? path.basename(source) : path.basename(folder), message(error)) }
         }
         for (const entry of fs.readdirSync(folder, { withFileTypes: true })) if (entry.isDirectory()) discover(path.join(folder, entry.name))

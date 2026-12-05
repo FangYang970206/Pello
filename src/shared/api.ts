@@ -65,6 +65,8 @@ export interface WorkbenchApi {
   deleteSkill(agent: ResourceScope | string, item: ResourceItem): Promise<void>
   addMcp(name: string, config: Record<string, unknown>, agents: (ResourceScope | string)[]): Promise<ResourceResult[]>
   scanResources(kind: 'mcp' | 'skills', source: string, hostId?: string): Promise<import('./types').ResourceSourceItem[]>
+  scanAgentResources(kind: 'mcp' | 'skills', source: ResourceScope | string): Promise<import('./types').ResourceSourceItem[]>
+  importAgentResources(kind: 'mcp' | 'skills', source: ResourceScope | string, targets: ResourceScope[], ids: string[]): Promise<ResourceResult[]>
   importMcpConfig(source: string, agents: (ResourceScope | string)[], ids: string[], hostId?: string): Promise<ResourceResult[]>
   importSkills(source: string, agents: (ResourceScope | string)[], names?: string[]): Promise<ResourceResult[]>
   openSkillRecommendation(id: string): Promise<void>

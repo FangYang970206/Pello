@@ -7,6 +7,7 @@ import { generateKeyPairSync } from 'node:crypto'
 import ssh2 from 'ssh2'
 import { _electron as electron } from 'playwright'
 import { zipSync, strToU8 } from 'fflate'
+import { parse as parseJson } from 'jsonc-parser'
 
 assert.equal(process.platform,'win32','This check uses the local Ubuntu WSL fixture')
 const wsl=(...args)=>execFileSync('wsl.exe',['-d','Ubuntu','--',...args],{encoding:'utf8',timeout:30000,windowsHide:true}).trim()
@@ -18,6 +19,7 @@ wsl('git','-C',repo,'init')
 wsl('bash','-c',`printf 'synthetic file\n' > '${repo}/synthetic.txt'`)
 const key=generateKeyPairSync('rsa',{modulusLength:2048}).privateKey.export({type:'pkcs1',format:'pem'})
 const clients=new Set(),children=new Set()
+const skillArchiveTraffic = []
 let holdWrite
 const server=new ssh2.Server({hostKeys:[key]},client=>{
   clients.add(client);client.on('error',()=>{});client.on('close',()=>clients.delete(client))
@@ -29,17 +31,21 @@ const server=new ssh2.Server({hostKeys:[key]},client=>{
     session.on('window-change',accept=>accept?.())
     session.on('exec',(accept,_reject,info)=>{
       const stream=accept()
+      const traffic = info.command.includes('zipfile.ZipFile(sys.stdout.buffer') ? { direction: 'download', bytes: 0 } :
+        info.command.includes('.pello-skill-') && info.command.includes('remaining = expected') ? { direction: 'upload', bytes: 0 } : undefined
+      if (traffic) skillArchiveTraffic.push(traffic)
       const command=tty?['timeout','45s','script','-qefc',info.command,'/dev/null']:['bash','-c',info.command]
       const child=spawn('wsl.exe',['-d','Ubuntu','-u',login,'--',...command],{windowsHide:true})
       children.add(child);child.on('error',()=>stream.end());child.stdin.on('error',()=>{})
       child.stdout.on('data',chunk=>{
+        if (traffic?.direction === 'download') traffic.bytes += chunk.length
         if (holdWrite && login === 'root' && chunk.toString() === 'OK\n') {
           const release = holdWrite; holdWrite = undefined
           release(() => { if (!stream.destroyed) stream.write(chunk) })
         } else if(!stream.destroyed)stream.write(chunk)
       })
       child.stderr.on('data',chunk=>{if(!stream.destroyed)stream.stderr.write(chunk)})
-      stream.on('data',chunk=>child.stdin.write(chunk));stream.on('end',()=>child.stdin.end())
+      stream.on('data',chunk=>{ if (traffic?.direction === 'upload') traffic.bytes += chunk.length; child.stdin.write(chunk) });stream.on('end',()=>child.stdin.end())
       stream.on('close',()=>{child.stdin.end();child.kill()})
       child.on('exit',code=>{children.delete(child);if(!stream.destroyed){stream.exit(code||0);stream.end()}})
     })
@@ -158,6 +164,77 @@ try{
   assert.equal(repeated[0].ok, false)
   assert.equal(wsl('cat', `${configs[1].skillPath}/team-skill/references/guide.md`), 'Supporting file')
   console.log('PASS SSH Skill ZIP, shared destination deduplication, hidden paths, native toggles and conflict preservation')
+
+  const agentSource = path.join(home, '.codex'), agentSkill = path.join(agentSource, 'skills', 'agent-to-ssh')
+  fs.mkdirSync(path.join(agentSkill, 'references'), { recursive: true })
+  fs.writeFileSync(path.join(agentSkill, 'SKILL.md'), '---\nname: agent-to-ssh\ndescription: Agent source fixture\n---\nBody\n')
+  fs.writeFileSync(path.join(agentSkill, 'references', 'guide.md'), 'Agent source reference')
+  fs.writeFileSync(path.join(agentSource, 'config.toml'), '[mcp_servers.agent-to-ssh]\ncommand = "node"\nenabled = false\n')
+  const agentImports = await page.evaluate(async (target) => {
+    const results = []
+    for (const kind of ['skills', 'mcp']) {
+      const items = await window.awb.scanAgentResources(kind, 'codex')
+      const selected = items.find((item) => item.name === 'agent-to-ssh')
+      results.push(...await window.awb.importAgentResources(kind, 'codex', [target], [selected.id]))
+    }
+    return results
+  }, scope('owner'))
+  assert.equal(agentImports.length, 2)
+  assert.ok(agentImports.every((row) => row.ok), JSON.stringify(agentImports))
+  assert.equal(wsl('cat', `${configs[1].skillPath}/agent-to-ssh/references/guide.md`), 'Agent source reference')
+  const importedAgentMcp = parseJson(wsl('cat', configs[1].mcpPath))
+  assert.equal(importedAgentMcp.awbDisabledMcp['agent-to-ssh'].command, 'node')
+  console.log('PASS selected local Code Agent Skill and disabled MCP distribute to an SSH target')
+
+  const remoteSkills = configs[1].skillPath
+  const largeRemote = `${remoteSkills}/agent-to-ssh/references/large.bin`
+  const tooLarge = `${remoteSkills}/oversized-folder`
+  wsl('truncate', '-s', '64M', largeRemote)
+  wsl('mkdir', '-p', tooLarge)
+  wsl('cp', `${remoteSkills}/agent-to-ssh/SKILL.md`, `${tooLarge}/SKILL.md`)
+  wsl('truncate', '-s', '101M', `${tooLarge}/over-limit.bin`)
+  const trafficBeforePreview = skillArchiveTraffic.length
+  await page.reload()
+  await page.click('[data-a=settings]'); await page.click('[data-a=sec][data-id=skills]')
+  await page.getByRole('button', { name: '添加', exact: true }).click()
+  await page.getByRole('button', { name: '从其他 Agent 导入', exact: true }).click()
+  const importMachine = page.getByLabel('来源机器', { exact: true }), importExecutor = page.getByRole('combobox', { name: '来源执行器', exact: true })
+  const candidate = (name) => page.locator('.resource-import-item').filter({ has: page.getByText(name, { exact: true }) })
+  await importMachine.selectOption('owner'); await importExecutor.selectOption('machine-custom')
+  await candidate('agent-to-ssh').getByRole('checkbox').check()
+  assert.equal(await candidate('agent-to-ssh').innerText(), 'agent-to-ssh')
+  assert.equal(await candidate('oversized-folder').getByRole('checkbox').isEnabled(), true)
+  assert.equal(skillArchiveTraffic.length, trafficBeforePreview)
+  await importMachine.selectOption('root')
+  assert.equal(await importExecutor.inputValue(), '')
+  assert.equal(await candidate('agent-to-ssh').count(), 0)
+  await importMachine.selectOption('owner'); await importExecutor.selectOption('machine-custom')
+  await candidate('agent-to-ssh').getByRole('checkbox').check()
+  await page.getByRole('button', { name: '下一步', exact: true }).click()
+  await page.getByRole('button', { name: 'Root fixture', exact: true }).click()
+  await page.getByRole('group', { name: 'Root fixture', exact: true }).getByRole('checkbox', { name: 'Machine fixture', exact: true }).check()
+  await page.getByRole('button', { name: '添加到所选 Agent', exact: true }).click()
+  await page.getByRole('button', { name: '完成', exact: true }).click()
+  assert.equal(fs.statSync(path.join(home, '.claude/skills/agent-to-ssh/references/large.bin')).size, 64 * 1024 * 1024)
+  assert.equal(rootRead('stat', '-c', '%s', `${configs[0].skillPath}/agent-to-ssh/references/large.bin`), String(64 * 1024 * 1024))
+  const traffic = skillArchiveTraffic.slice(trafficBeforePreview)
+  assert.deepEqual(traffic.map((item) => item.direction), ['download', 'upload'])
+  assert.ok(traffic.every((item) => item.bytes > 0 && item.bytes < 1024 * 1024), JSON.stringify(traffic))
+
+  const remoteSourceChecks = await page.evaluate(async (source) => {
+    const targets = [{ hostId: 'local', executorId: 'pi' }]
+    const skills = await window.awb.scanAgentResources('skills', source)
+    const oversized = await window.awb.importAgentResources('skills', source, targets, [skills.find((item) => item.name === 'oversized-folder').id])
+    const mcp = await window.awb.scanAgentResources('mcp', source)
+    const copied = await window.awb.importAgentResources('mcp', source, targets, [mcp.find((item) => item.name === 'agent-to-ssh').id])
+    return { oversized, copied }
+  }, scope('owner'))
+  assert.equal(remoteSourceChecks.oversized[0].ok, false)
+  assert.match(remoteSourceChecks.oversized[0].error, /100 MB/)
+  assert.equal(fs.existsSync(path.join(home, '.pi/agent/skills/agent-to-ssh')), false)
+  assert.equal(remoteSourceChecks.copied[0].ok, true)
+  assert.equal(JSON.parse(fs.readFileSync(path.join(home, '.pi/agent/mcp.json'), 'utf8')).mcpServers['agent-to-ssh'].enabled, false)
+  console.log('PASS remote Agent picker, metadata-only scan, one compressed download for two destinations, compressed SSH upload, 100 MB rejection and remote MCP import', JSON.stringify(traffic))
 
   await page.reload()
   await page.click('[data-a=settings]'); await page.click('[data-a=sec][data-id=mcp]')

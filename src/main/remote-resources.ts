@@ -7,7 +7,7 @@ import type { ResourceFiles } from './resources'
 
 const LIMIT = 48 * 1024 * 1024
 export type RemoteResourceRequest = { op: 'profile' } | { op: 'browse'; path: string } |
-  { op: 'snapshot'; files: string[]; roots: string[] } | { op: 'canonical' | 'mkdir'; path: string } |
+  { op: 'snapshot'; files: string[]; roots: string[] } | { op: 'skillfolders'; roots: string[] } | { op: 'canonical' | 'mkdir'; path: string } |
   { op: 'write'; path: string; stamp: string; content: string } |
   { op: 'rename'; root: string; path: string; dest: string; stamp: string }
 

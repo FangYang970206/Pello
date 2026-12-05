@@ -3,7 +3,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { executorTemplate } from '../shared/executor'
 import { t } from '../shared/i18n'
-import { PRESETS, type Database, type Host, type ResourceItem, type ResourceResult, type ResourceScope, type ResourceTarget } from '../shared/types'
+import { PRESETS, type Database, type Host, type ResourceItem, type ResourceResult, type ResourceScope, type ResourceSourceItem, type ResourceTarget } from '../shared/types'
 import { machine, resourcePath } from './executor-templates'
 import { ResourceDuplicate, ResourceManager, nativeResourceTargets } from './resources'
 import { readMcpImport, parseMcpImport } from './mcp-import'
@@ -11,7 +11,9 @@ import { remoteResource, remoteSnapshot, type RemoteProfile } from './remote-res
 import { createTreeEntry, renameTreeEntry } from './project-tree'
 import { targetFor } from './project-paths'
 import { publishRemoteStage, removeRemoteStage, treeEntryVersion } from './remote-replace'
-import { uploadRemoteSources } from './remote-file'
+import { uploadRemoteFile } from './remote-file'
+import { downloadSkillPackage, unpackSkillPackage } from './remote-skill-package'
+import { packStagedSkill, withSkillWorkspace } from './skill-package'
 
 export type ResourceKind = 'mcp' | 'skills'
 type ResolvedScope = { host: Host; target: ResourceTarget; home: string; guard: () => void }
@@ -138,6 +140,70 @@ export class ScopedResources {
     }
     return (await this.sourceMcp(source, hostId)).map(({ config: _config, ...item }) => item)
   }
+  private async agentSource(kind: ResourceKind, scope: ResourceScope) {
+    const source = await this.resolve(scope)
+    if (!(kind === 'skills' ? source.target.skillPath : source.target.mcpPath)) throw new Error(t("请先设置执行器的资源路径"))
+    return source
+  }
+  private async agentSkills({ host, target, home, guard }: ResolvedScope): Promise<ResourceSourceItem[]> {
+    if (host.id === 'local') return this.local.agentSkills(target)
+    const paths = host.platform === 'windows' ? path.win32 : path.posix
+    const roots = new ResourceManager(this.data, home, undefined, paths).skillRoots(target)
+    const entries = await remoteResource<[string, string][]>(host, { op: 'skillfolders', roots }, guard)
+    return entries.map(([manifest, real]) => ({ id: JSON.stringify([manifest, real]), path: manifest, name: paths.basename(paths.dirname(manifest)) }))
+      .sort((a, b) => a.name.localeCompare(b.name))
+  }
+  private async agentMcp(source: ResolvedScope) {
+    const { manager } = await this.manager(source, 'mcp')
+    return manager.agentMcp(source.target)
+  }
+  async scanAgent(kind: ResourceKind, sourceScope: ResourceScope) {
+    const source = await this.agentSource(kind, sourceScope)
+    const entries = kind === 'skills' ? await this.agentSkills(source) :
+      (await this.agentMcp(source)).map(({ config: _config, ...item }) => item)
+    source.guard()
+    return entries
+  }
+  async importAgent(kind: ResourceKind, sourceScope: ResourceScope, scopes: ResourceScope[], ids: string[]) {
+    if (scopes.some((scope) => scope.hostId === sourceScope.hostId && scope.executorId === sourceScope.executorId)) throw new Error(t("请选择与来源不同的目标执行器"))
+    const source = await this.agentSource(kind, sourceScope), { host, guard } = source
+    const chosen = new Set(ids)
+    if (kind === 'mcp') {
+      const entries = (await this.agentMcp(source)).filter((entry) => chosen.has(entry.id))
+      guard()
+      if (!chosen.size || entries.length !== chosen.size) throw new Error(t("请选择扫描结果中的 MCP"))
+      return this.writeMcp(entries, scopes)
+    }
+    const skills = (await this.agentSkills(source)).filter((item) => !item.error && chosen.has(item.id))
+    guard()
+    if (!chosen.size || skills.length !== chosen.size) throw new Error(t("请选择扫描结果中的 Skill"))
+    return withSkillWorkspace((directory) => {
+      const downloads = new Map<string, Promise<string>>()
+      return this.distribute('skills', skills, scopes, async (item, scope, canonical) => {
+        guard()
+        const [manifest, real] = JSON.parse(item.id) as [string, string]
+        const transferred = host.id !== 'local'
+        let bundle = path.dirname(real)
+        if (transferred) {
+          let download = downloads.get(item.id)
+          if (!download) {
+            const file = path.join(directory, randomUUID() + '.zip')
+            download = downloadSkillPackage(host, manifest, real, file).then(() => file)
+            downloads.set(item.id, download)
+          }
+          bundle = await download
+        } else if (fs.realpathSync.native(manifest) !== real || !fs.lstatSync(manifest).isFile()) {
+          throw new Error(t("资源已改变或不属于当前 Agent，请刷新后重试"))
+        }
+        guard()
+        await this.local.withSkills(bundle, async (staged, rejected) => {
+          const skill = staged.find(({ path }) => path === '.')
+          if (!skill) throw new Error(rejected.find((entry) => entry.path === 'SKILL.md')?.error || t("资源已改变或不属于当前 Agent，请刷新后重试"))
+          await this.installSkill(scope, canonical, skill.folder, skill.name)
+        }, { transferred, restoreDisabledManifest: !transferred && path.basename(manifest).toLowerCase() === 'skill.md.awb-disabled' })
+      })
+    })
+  }
   private async distribute<T extends { name: string; id?: string }>(kind: ResourceKind, entries: T[], scopes: ResourceScope[],
     run: (item: T, scope: ResolvedScope, canonical: string) => Promise<void>): Promise<ResourceResult[]> {
     if (this.distributing) throw new Error(t("正在分发资源，请稍候"))
@@ -208,16 +274,14 @@ export class ScopedResources {
       const skills = names ? discovered.filter((skill) => names.includes(skill.name)) : discovered
       if (!names && !skills.length && rejected[0]?.error) throw new Error(rejected[0].error)
       if (!skills.length || (names && names.some((name) => !skills.some((skill) => skill.name === name)))) throw new Error(t("请选择扫描结果中的 Skill"))
-      return this.distribute('skills', skills, scopes, async ({ folder, name }, scope, canonical) => {
-        if (scope.host.id === 'local') {
-          await this.local.installSkill(canonical, folder, name, (root, stage, basename) => {
-            scope.guard()
-            return renameTreeEntry(targetFor(root, null), stage, basename, true)
-          })
-          return
-        }
-        await this.uploadSkill(scope, canonical, folder, name)
-      })
+      return this.distribute('skills', skills, scopes, ({ folder, name }, scope, canonical) => this.installSkill(scope, canonical, folder, name))
+    })
+  }
+  private async installSkill(scope: ResolvedScope, canonical: string, folder: string, name: string) {
+    if (scope.host.id !== 'local') return this.uploadSkill(scope, canonical, folder, name)
+    await this.local.installSkill(canonical, folder, name, (root, stage, basename) => {
+      scope.guard()
+      return renameTreeEntry(targetFor(root, null), stage, basename, true)
     })
   }
   private async uploadSkill({ host, guard }: ResolvedScope, root: string, folder: string, name: string) {
@@ -227,11 +291,16 @@ export class ScopedResources {
     guard()
     await createTreeEntry(target, '', stage, true)
     try {
-      let failure = ''
-      await uploadRemoteSources(target, stage, fs.readdirSync(folder).map((file) => path.join(folder, file)),
-        AbortSignal.timeout(60000), () => {}, (_source, _destination, error) => { failure ||= error || '' },
-        async () => 'skip', undefined, { file: guard })
-      if (failure) throw new Error(failure)
+      const archive = `.pello-skill-${randomUUID()}.zip`
+      await withSkillWorkspace(async (directory) => {
+        const file = path.join(directory, archive)
+        await packStagedSkill(folder, file)
+        guard()
+        await uploadRemoteFile(target, stage, archive, file, AbortSignal.timeout(180000), () => {}, '', guard)
+        guard()
+        const paths = host.platform === 'windows' ? path.win32 : path.posix
+        await unpackSkillPackage(host, paths.join(root, stage), archive)
+      })
       guard()
       const warning = await publishRemoteStage(target, name, stage, 'absent')
       if (warning) throw new Error(warning)

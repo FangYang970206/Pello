@@ -3,8 +3,9 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
+import { execFileSync } from 'node:child_process'
 import { buildSync } from 'esbuild'
-import { zipSync, strToU8 } from 'fflate'
+import { unzipSync, zipSync, strToU8 } from 'fflate'
 
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'awb-resource-import-'))
 const compiled = path.resolve('.cache/goal-upgrade/resource-import-check.cjs')
@@ -39,6 +40,52 @@ assert.deepEqual(manager.list(targets, 'skills', 'codex').items.map((item) => it
 fs.writeFileSync(archive, zipSync({ 'invalid/SKILL.md': strToU8('# Invalid') }))
 assert.match(manager.scanSkills(archive)[0].error, /缺少 YAML/)
 console.log('PASS folder and ZIP import discover all nested Skill roots')
+
+const large = path.join(data, 'large'), payload = path.join(large, 'asset.bin'), mb = 1024 * 1024
+const manifest = skill('large-skill'), maximumPayload = 100 * mb - Buffer.byteLength(manifest)
+fs.mkdirSync(large)
+fs.writeFileSync(path.join(large, 'SKILL.md'), manifest)
+fs.writeFileSync(payload, '')
+fs.truncateSync(payload, maximumPayload)
+assert.equal(manager.scanSkills(large)[0].name, 'large-skill')
+fs.truncateSync(payload, maximumPayload + 1)
+assert.throws(() => manager.scanSkills(large), /超过 100 MB/)
+fs.writeFileSync(archive, zipSync({ 'SKILL.md': strToU8(manifest), 'asset.bin': new Uint8Array(48 * mb) }))
+assert.ok(manager.importSkills(targets, archive, ['pi'], ['large-skill'])[0].ok)
+assert.equal(fs.statSync(path.join(targets.find((target) => target.id === 'pi').skillPath, 'large-skill', 'asset.bin')).size, 48 * mb)
+fs.writeFileSync(archive, zipSync({ 'SKILL.md': strToU8(manifest), 'asset.bin': new Uint8Array(maximumPayload + 1) }))
+assert.throws(() => manager.scanSkills(archive), /ZIP 解压后超过.*100 MB/)
+console.log('PASS 100 MB Skill folder boundary, compressed ZIP import above 32 MB and rejection above 100 MB')
+
+if (process.platform === 'win32') {
+  const programs = path.resolve('.cache/goal-upgrade/resource-import-programs')
+  buildSync({ entryPoints: ['src/main/remote-resource-program.ts', 'src/main/remote-skill-package.ts'], bundle: true,
+    platform: 'node', format: 'cjs', outdir: programs, outExtension: { '.js': '.cjs' }, packages: 'external' })
+  const require = createRequire(import.meta.url)
+  const { remoteResourceProgram } = require(path.join(programs, 'remote-resource-program.cjs'))
+  const { remoteSkillPackageProgram } = require(path.join(programs, 'remote-skill-package.cjs'))
+  const run = (args, request) => {
+    const encoded = Buffer.from(args.at(-1), 'utf16le').toString('base64')
+    assert.ok(encoded.length < 8100, 'Windows OpenSSH commands must fit the default shell')
+    return execFileSync(args[0], [...args.slice(1, -2), '-EncodedCommand', encoded], {
+      input: JSON.stringify(request) + '\n', windowsHide: true, timeout: 12000
+    })
+  }
+  const winRoot = path.join(data, 'Windows Skills'), winSource = path.join(winRoot, 'Sample 名称'), winTarget = path.join(data, 'Remote staging')
+  fs.mkdirSync(path.join(winSource, 'references'), { recursive: true }); fs.mkdirSync(winTarget)
+  const parked = path.join(winSource, 'SKILL.md.awb-disabled')
+  fs.writeFileSync(parked, skill('windows-skill')); fs.writeFileSync(path.join(winSource, 'references', '说明.txt'), 'Windows archive fixture')
+  const folders = JSON.parse(run(remoteResourceProgram('windows', 'skillfolders'), { op: 'skillfolders', roots: [winRoot] }).toString('utf8'))
+  assert.deepEqual(folders, [[parked, parked]])
+  const zipped = run(remoteSkillPackageProgram('windows', true), { manifest: parked, real: parked })
+  assert.deepEqual(Object.keys(unzipSync(zipped)).sort(), ['SKILL.md', 'references/说明.txt'])
+  const zipName = '.pello-skill-test.zip'
+  fs.writeFileSync(path.join(winTarget, zipName), zipped)
+  run(remoteSkillPackageProgram('windows', false), { stage: winTarget, archive: zipName })
+  assert.deepEqual(fs.readdirSync(winTarget).sort(), ['SKILL.md', 'references'])
+  assert.equal(fs.readFileSync(path.join(winTarget, 'references', '说明.txt'), 'utf8'), 'Windows archive fixture')
+  console.log('PASS Windows remote PowerShell folder discovery, binary ZIP streams, parked manifest and Unicode extraction')
+}
 const fixtures = [
   ['claude.jsonc', '{// keep\n"mcpServers":{"standard":{"command":"node","args":["server.js"],"env":{"TOKEN":"private-fixture"}}}}'],
   ['vscode.json', '{"servers":{"vscode":{"type":"http","url":"https://example.invalid/mcp","headers":{"Authorization":"private-fixture"}}}}'],

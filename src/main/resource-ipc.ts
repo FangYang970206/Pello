@@ -38,6 +38,8 @@ export class ResourceIpc {
     })
     ipcMain.handle('resources:mcp', (_e, name: string, config: Record<string, unknown>, agents: (ResourceScope | string)[]) => resources.addMcp(name, config, agents.map(scopeOf)))
     ipcMain.handle('resources:scan', (_e, kind: ResourceKind, source: string, hostId?: string) => resources.scan(kind, source, hostId))
+    ipcMain.handle('resources:scan-agent', (_e, kind: ResourceKind, source: ResourceScope | string) => resources.scanAgent(kind, scopeOf(source)))
+    ipcMain.handle('resources:import-agent', (_e, kind: ResourceKind, source: ResourceScope | string, targets: ResourceScope[], ids: string[]) => resources.importAgent(kind, scopeOf(source), targets, ids))
     ipcMain.handle('resources:import-mcp', (_e, source: string, agents: (ResourceScope | string)[], ids: string[], hostId?: string) => resources.importMcp(source, agents.map(scopeOf), ids, hostId))
     ipcMain.handle('resources:skills', (_e, source: string, agents: (ResourceScope | string)[], names?: string[]) => resources.importSkills(source, agents.map(scopeOf), names))
     ipcMain.handle('resources:browse', async (_e, hostId: string, input: string, files: boolean) => {

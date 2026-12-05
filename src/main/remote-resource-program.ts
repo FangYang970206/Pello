@@ -112,6 +112,31 @@ try:
         print(json.dumps(dict(files=list(files.values()), skills=skills, errors=errors), ensure_ascii=False))
     elif op == 'canonical':
         print(json.dumps(os.path.realpath(q['path'])))
+    elif op == 'skillfolders':
+        found, visited = [], set()
+        def skill_manifest(folder):
+            for name in ('SKILL.md', 'SKILL.md.awb-disabled'):
+                try:
+                    if stat.S_ISREG(os.lstat(os.path.join(folder, name)).st_mode): return name
+                except FileNotFoundError:
+                    continue
+        for root in q['roots']:
+            real_root = os.path.realpath(root)
+            pending = [root]
+            while pending:
+                folder = pending.pop()
+                try:
+                    real = os.path.realpath(folder)
+                    if real in visited or os.path.commonpath([real_root, real]) != real_root: continue
+                    visited.add(real)
+                    name = skill_manifest(folder)
+                    if name: found.append([os.path.join(folder, name), os.path.join(real, name)])
+                    else:
+                        with os.scandir(folder) as entries:
+                            pending.extend(entry.path for entry in entries if entry.is_dir(follow_symlinks=False))
+                except (FileNotFoundError, NotADirectoryError):
+                    continue
+        print(json.dumps(found, ensure_ascii=False))
     elif op == 'mkdir':
         approve()
         os.makedirs(q['path'], exist_ok=True)
@@ -220,6 +245,27 @@ switch($q.op){
    out @{files=@($files.Values);skills=@($skills.ToArray());errors=@($errors.ToArray())}
  }
  canonical {out (canonical $q.path)}
+ skillfolders {
+   $found=[Collections.Generic.List[object]]::new();$seen=@{}
+   foreach($root in $q.roots){
+     $dirs=[Collections.Generic.Stack[string]]::new();$dirs.Push($root)
+     while($dirs.Count){
+       $d=$dirs.Pop()
+       try{$dir=item $d}catch [Management.Automation.ItemNotFoundException]{continue}
+       if(!$dir.PSIsContainer -or ($dir.Attributes -band 1024)){continue}
+       $real=canonical $d
+       if($seen.ContainsKey($real)){continue};$seen[$real]=$true
+       $manifest=$null
+       foreach($name in @('SKILL.md','SKILL.md.awb-disabled')){
+         try{$candidate=item (Join-Path $d $name)}catch [Management.Automation.ItemNotFoundException]{continue}
+         if(!$candidate.PSIsContainer -and !($candidate.Attributes -band 1024)){$manifest=$candidate;break}
+       }
+       if($manifest){$found.Add(@((Join-Path $d $manifest.Name),(Join-Path $real $manifest.Name)))}
+       else{Get-ChildItem -LiteralPath $d -Force -Directory|Where-Object {!($_.Attributes -band 1024)}|ForEach-Object {$dirs.Push($_.FullName)}}
+     }
+   }
+   out @($found.ToArray())
+ }
  mkdir {approve;$null=[IO.Directory]::CreateDirectory($q.path)}
  rename {
    $p=canonical $q.path;$root=(canonical $q.root).TrimEnd('\')+'\'
