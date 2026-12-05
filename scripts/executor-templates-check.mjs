@@ -47,15 +47,15 @@ try {
   await page.waitForFunction(() => document.documentElement.dataset.palette === 'light')
   const header = await page.locator('.scol').evaluate((column) => {
     const box = (selector) => column.querySelector(selector).getBoundingClientRect()
-    const heading = box('h1'), lead = box('.lead'), tabs = box('.executor-tabs')
+    const heading = box('h1'), tabs = box('.executor-tabs')
     const label = box('.resource-machine-field > span:first-child'), host = box('.settings-toolbar select')
     return {
-      width: tabs.width, subtitleGap: lead.top - heading.bottom, tabsGap: tabs.top - lead.bottom,
+      width: tabs.width, tabsGap: tabs.top - heading.bottom,
       labelGap: label.top - tabs.bottom, selectGap: host.top - label.bottom, hostWidth: host.width,
       underline: getComputedStyle(column.querySelector('.executor-tabs [aria-selected=true]'), '::after').height
     }
   })
-  for (const [key, expected] of Object.entries({ width: 760, subtitleGap: 6, tabsGap: 24, labelGap: 18, selectGap: 5, hostWidth: 218 })) {
+  for (const [key, expected] of Object.entries({ width: 760, tabsGap: 24, labelGap: 18, selectGap: 5, hostWidth: 218 })) {
     assert.ok(Math.abs(header[key] - expected) < 1, JSON.stringify(header))
   }
   assert.equal(header.underline, '2px')

@@ -15,7 +15,7 @@ import { positionSettingsDialog } from './settings-dialog-position'
 export const dialogOpener: { current: HTMLElement | null } = { current: null }
 
 export function focusableIn(root: ParentNode): HTMLElement[] {
-  const nodes = root.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, [tabindex]')
+  const nodes = root.querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, details > summary:first-child, [tabindex]')
   return [...nodes].filter((el) => {
     if (el.hasAttribute('disabled')) return false
     if (el.closest('[inert]')) return false

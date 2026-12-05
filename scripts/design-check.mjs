@@ -13,6 +13,9 @@ const folder = path.join(root, 'output/playwright', baseline ? 'design-before' :
 fs.mkdirSync(folder, { recursive: true })
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'awb-design-'))
 const project = path.join(data, 'workspace')
+const longProject = path.join(data, 'workspace-with-a-long-directory-name-for-the-project-start-view')
+const longProjectName = '跨团队协作与远程项目名称很长时的显示检查'
+fs.mkdirSync(longProject)
 fs.mkdirSync(path.join(project, 'src'), { recursive: true })
 fs.writeFileSync(path.join(project, 'README.md'), '# 工作台使用指南\n\n在同一个工作区管理终端、项目文件与远程机器。\n\n## 保持专注\n\n- **终端**保留当前任务和会话。\n- 编辑文件后自动保存，支持撤销和重做。\n\n| 状态 | 含义 |\n| --- | --- |\n| 黄色 | 正在运行 |\n| 绿色 | 可以继续输入 |\n\n```ts\nconst workspace = "Pello"\n```\n')
 fs.writeFileSync(path.join(project, 'src/app.ts'), 'export const ready = false\n')
@@ -31,7 +34,7 @@ delete env.ELECTRON_RUN_AS_NODE
 fs.writeFileSync(path.join(data, 'workbench.json'), JSON.stringify({
   settings: { layout: 'balanced', theme: 'dark', fontSize: 13, defShell: process.platform === 'win32' ? 'pwsh' : 'bash', defAgent: 'shell', restore: false, confirmKill: false },
   projects: [{ id: 'p', name: 'Pello', host: 'local', path: project, agent: 'shell' },
-    { id: 'long', name: '跨团队协作与远程项目名称很长时的显示检查', host: 'local', path: project, agent: 'shell' }],
+    { id: 'long', name: longProjectName, host: 'local', path: longProject, agent: 'shell' }],
   custom: [{ id: 'custom', name: '项目专用 Agent', cmd: 'custom-agent', args: '--interactive --workspace current-project', shell: 'pwsh', color: '#7fb2ff', letter: 'A', env: [] }]
 }))
 const app = await electron.launch({ args: [root], cwd: root, env })
@@ -94,9 +97,42 @@ try {
         assert.ok(contrast(palette['accent-ink'], palette.accent) >= 4.5)
         assert.ok(contrast('#ffffff', palette['danger-fill']) >= 4.5)
       }
-      for (const section of ['general', 'look', 'agents', 'hosts', 'mcp', 'skills', 'keys']) {
+      for (const section of ['general', 'look', 'agents', 'hosts', 'mcp', 'skills', 'keys', 'about']) {
         await page.click(`[data-a=sec][data-id=${section}]`)
         await shot(`settings-${section}`, theme, size)
+        if (!baseline && section === 'general') {
+          const summary = page.locator('.file-search-settings > summary')
+          await page.getByRole('switch', { name: '启动时恢复终端', exact: true }).press('Tab')
+          assert.ok(await summary.evaluate((node) => document.activeElement === node), 'Tab reaches the native disclosure')
+          await page.keyboard.press('Enter')
+          assert.equal(await summary.locator('..').getAttribute('open'), '')
+          await page.keyboard.press('Enter')
+          assert.equal(await summary.locator('..').getAttribute('open'), null)
+        }
+        if (!baseline && section === 'look') {
+          const group = page.getByRole('radiogroup', { name: '主题', exact: true })
+          const selected = group.getByRole('radio', { checked: true })
+          const initialTheme = await selected.getAttribute('data-id')
+          const themes = group.getByRole('radio')
+          await selected.press('ArrowRight')
+          await page.waitForFunction((id) => document.querySelector('.themes [aria-checked=true]')?.getAttribute('data-id') !== id, initialTheme)
+          assert.equal(await themes.evaluateAll((nodes) => nodes.filter((node) => node.tabIndex === 0).length), 1, 'Theme radios form a single Tab stop')
+          assert.ok(await selected.evaluate((node) => document.activeElement === node && node.matches(':focus-visible')))
+          await group.locator(`[data-id=${initialTheme}]`).click()
+          await page.waitForFunction((id) => document.querySelector('.themes [aria-checked=true]')?.getAttribute('data-id') === id, initialTheme)
+        }
+        if (!baseline && section === 'keys') {
+          const search = page.getByRole('searchbox', { name: '搜索快捷键', exact: true })
+          assert.equal(await page.locator('.shortcut-row').count(), 25)
+          await search.fill('Ctrl+Shift+F')
+          assert.deepEqual(await page.locator('.shortcut-row dt').allTextContents(), ['搜索内容'])
+          await search.fill('PDF')
+          assert.equal(await page.locator('.shortcut-row').count(), 3)
+          await search.fill('no-shortcut-fixture')
+          await page.getByText('没有匹配的结果', { exact: true }).waitFor()
+          await search.clear()
+          assert.equal(await page.locator('.shortcut-row').count(), 25)
+        }
         if (section === 'mcp' || section === 'skills') {
           const label = section === 'mcp' ? '添加 MCP' : '添加'
           await page.getByRole('button', { name: label, exact: true }).click()
@@ -169,12 +205,22 @@ try {
       await page.locator('.xterm').waitFor()
       await shot('terminal', theme, size)
       if (!baseline) {
-        const secondProject = page.getByRole('button', { name: '打开项目 跨团队协作与远程项目名称很长时的显示检查', exact: true })
+        const secondProject = page.getByRole('button', { name: `打开项目 ${longProjectName}`, exact: true })
         await secondProject.focus()
         await secondProject.press('Enter')
         assert.equal(await secondProject.getAttribute('aria-current'), 'true')
         assert.ok(await secondProject.evaluate((node) => node.matches(':focus-visible')), 'Project selection must keep visible keyboard focus')
+        assert.equal(await page.locator('.proj.on').getAttribute('data-id'), 'long')
+        await page.getByRole('heading', { name: longProjectName, level: 1, exact: true }).waitFor()
         await page.getByRole('heading', { name: '还没有终端', exact: true }).waitFor()
+        assert.equal(await page.locator('.project-start-path').textContent(), longProject)
+        assert.equal(await page.locator('.tabbar[data-group=empty]').getAttribute('data-focused'), 'false')
+        const choose = page.getByRole('button', { name: '选择执行器…', exact: true })
+        await choose.press('Enter')
+        await page.getByRole('dialog', { name: '新建会话', exact: true }).waitFor()
+        await page.keyboard.press('Escape')
+        await page.getByRole('dialog').waitFor({ state: 'detached' })
+        assert.ok(await choose.evaluate((node) => node === document.activeElement), 'Cancelling the picker restores focus to the launcher')
         await shot('empty-project', theme, size)
         await page.getByRole('button', { name: '打开项目 Pello', exact: true }).press('Enter')
         await page.locator('.xterm:visible').waitFor()

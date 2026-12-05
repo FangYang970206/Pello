@@ -196,6 +196,7 @@ export function Workspace({
   }
 
   const agentOf = (id: string) => agents.find((item) => item.id === id) || resolveAgent(id, [], installed)
+  const launchAgent = project && !shown ? agentOf(project.agent) : null
 
   return (
     <main className="center" id="center">
@@ -214,22 +215,24 @@ export function Workspace({
           {!shown ? <WorkspaceTabs groupId="empty" index={0} focused style={{ width: '100%' }} tabs={[]} activeId="" agents={agents} installed={installed}
             rightOpen={rightOpen} onToggleRight={onToggleRight} onSelect={onSelect} onClose={onClose} onPaneMenu={(id, point) => void paneMenu(id, point)} onRenameTerm={onRenameTerm}
             renaming={renaming} setRenaming={setRenaming} onMoveTab={(id) => moveTab(id, 'empty')} onNewTerm={onNewTerm} isTabDirty={isTabDirty} /> : null}
-          {!shown ? (
-            <div className="empty">
-              <div className="in">
-                <div className="glyph">
-                  <Icon name="terminal" />
-                </div>
-                <h2>{t("还没有终端")}</h2>
-                <p>
-                  {t("在 ")}<span className="mono">{project.path}</span> {t(" 打开一个 Agent CLI。")}</p>
-                <div className="acts">
-                  <button className="btn pri" data-a="quick" onClick={onQuick}>
-                    <Mark letter={agentOf(project.agent).letter} color={agentOf(project.agent).color} />
-                    {t("启动 ")}{agentOf(project.agent).name}
-                  </button>
-                  <button className="btn" data-a="newterm" onClick={onNewTerm}>
-                    {t("选择其他…")}</button>
+          {launchAgent ? (
+            <div className="project-start">
+              <div className="project-start-content">
+                <header>
+                  <h1><bdi>{project.name}</bdi></h1>
+                  <p className="mono project-start-path" dir="ltr">{project.path}</p>
+                </header>
+                <div className="project-start-terminal">
+                  <h2><Icon name="terminal" />{t("还没有终端")}</h2>
+                  <div className="project-start-actions">
+                    <button className="btn pri" data-a="quick" onClick={onQuick}>
+                      <Mark letter={launchAgent.letter} color={launchAgent.color} />
+                      <span>{t("启动 {{0}}", launchAgent.name)}</span>
+                    </button>
+                    <button className="btn" data-a="newterm" onClick={onNewTerm}>
+                      {t("选择执行器…")}
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>

@@ -16,22 +16,25 @@ export function ResourceSettings({ kind, state, hostId, onHost, onManageTemplate
   kind: ResourceKind; state: ResourceSettingsState; hostId: string; onHost: (id: string) => void; onManageTemplate: (agent: string, id?: string) => void
 }) {
   const [agent, setAgent] = useState('claude')
-  const restoreAgentFocus = useRef(false)
+  const restoreFocus = useRef<'agent' | 'machine' | null>(null)
   const tabs = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
-    if (!restoreAgentFocus.current) return
-    restoreAgentFocus.current = false
-    tabs.current?.querySelector<HTMLElement>('[role=tab][aria-selected=true]')?.focus()
-  }, [agent])
+    const target = restoreFocus.current
+    restoreFocus.current = null
+    if (!target) return
+    const selector = target === 'agent' ? '[role=tab][aria-selected=true]' : '.resource-machine-field select'
+    tabs.current?.querySelector<HTMLElement>(selector)?.focus()
+  }, [agent, hostId])
   const currentAgent = [...PRESETS, ...state.custom].some((item) => item.id === agent) ? agent : 'claude'
   const template = executorTemplate(state, hostId, currentAgent)
   const host = state.hosts.find((item) => item.id === hostId)
   const key = JSON.stringify([host, currentAgent, template?.id, template?.name, template?.mcpPath, template?.skillPath, template?.skillConfigPath, template?.format, template?.skillAdapter])
   return <Tabs.Root ref={tabs} value={currentAgent} activationMode="manual" onValueChange={(next) => {
-    restoreAgentFocus.current = true
+    restoreFocus.current = 'agent'
     setAgent(next)
   }}>
-    <ResourceScopeList key={key} kind={kind} state={state} hostId={hostId} agent={currentAgent} onHost={onHost} onManageTemplate={onManageTemplate} />
+    <ResourceScopeList key={key} kind={kind} state={state} hostId={hostId} agent={currentAgent} onManageTemplate={onManageTemplate}
+      onHost={(next) => { restoreFocus.current = 'machine'; onHost(next) }} />
   </Tabs.Root>
 }
 
@@ -46,7 +49,8 @@ function ResourceScopeList({ kind, state, hostId, agent, onHost, onManageTemplat
   const [targets, setTargets] = useState<ResourceTarget[]>([])
   const [page, setPage] = useState(1)
   const [query, setQuery] = useState('')
-  const [listing, setListing] = useState<ResourcePage | null>(null)
+  const [loaded, setLoaded] = useState<{ query: string; page: number; result: ResourcePage } | null>(null)
+  const listing = loaded?.query === query && loaded.page === page ? loaded.result : null
   const [error, setError] = useState('')
   const [locationError, setLocationError] = useState('')
   const [adding, setAdding] = useState(false)
@@ -71,8 +75,8 @@ function ResourceScopeList({ kind, state, hostId, agent, onHost, onManageTemplat
   }, [hostId])
   useEffect(() => {
     let stopped = false
-    setListing(null); setError('')
-    if (!missing) void window.awb.resourceList(kind, { hostId, executorId: agent }, page, query).then((value) => { if (!stopped) setListing(value) })
+    setError('')
+    if (!missing) void window.awb.resourceList(kind, { hostId, executorId: agent }, page, query).then((result) => { if (!stopped) setLoaded({ query, page, result }) })
       .catch((reason) => { if (!stopped) setError(String(reason)) })
     return () => { stopped = true }
   }, [kind, hostId, agent, page, query, tick, missing])
@@ -83,8 +87,15 @@ function ResourceScopeList({ kind, state, hostId, agent, onHost, onManageTemplat
     catch (reason) { setError(String(reason)) } finally { setPending(null) }
   }
   async function toggle(item: ResourceItem) {
+    if (pending) return
     setPending(item.path + item.name); setError('')
-    try { await window.awb.resourceToggle(kind, scope, item, item.enabled === false); setTick((value) => value + 1) }
+    const enabled = item.enabled === false
+    try {
+      await window.awb.resourceToggle(kind, scope, item, enabled)
+      setLoaded((current) => current && { ...current, result: { ...current.result, items: current.result.items.map((entry) =>
+        entry.path === item.path && entry.name === item.name ? { ...entry, enabled } : entry) } })
+      setTick((value) => value + 1)
+    }
     catch (reason) { setError(String(reason)) } finally { setPending(null) }
   }
   async function openFolder(item: ResourceItem) {
@@ -102,7 +113,6 @@ function ResourceScopeList({ kind, state, hostId, agent, onHost, onManageTemplat
     {recommending ? <SkillRecommendations onClose={() => setRecommending(false)} /> : null}
     {details ? <ResourceDialog className="settings-dialog settings-dialog-narrow" title={details.name} compact={kind === 'skills'} dismissOnBackdrop returnFocus={detailOpener.current} onClose={() => setDetails(null)} footer={<button className="btn pri" onClick={() => setDetails(null)}>{t("关闭")}</button>}>
       <div className="resource-details">
-        <strong>{details.name}</strong>
         <p>{host ? `${hostDisplayName(host)} · ` : ''}{choices.find((item) => item.id === agent)?.name}</p>
         <p className="mono">{details.path}</p>
         <p>{details.enabled === false ? t("已停用") : t("已启用")}{details.transport ? ` · ${details.transport}` : ''}</p>
@@ -145,7 +155,7 @@ function ResourceScopeList({ kind, state, hostId, agent, onHost, onManageTemplat
           {missing ? t("为当前机器和执行器选择模板后即可查看。") : null}</div> : <div className="settings-empty" role="status">{t("正在读取…")}</div> : listing.items.length ? listing.items.map((item) => <div className="srow resource-item" key={item.path + item.name}>
           {kind === 'skills' ? <button className="resource-name resource-open" disabled={!!pending} onClick={(event) => void inspect(item, event.currentTarget)}>{item.name}</button> : <b className="resource-name">{item.name}</b>}<span className="grow" />
           <button className="ib" aria-label={t("查看 {{0}} 详情", item.name)} disabled={!!pending} onClick={(event) => void inspect(item, event.currentTarget)}><Icon name="eye" /></button>
-          <SettingsSwitch checked={item.enabled !== false} aria-label={t("启用 {{0}}", item.name)} disabled={!!pending}
+          <SettingsSwitch checked={item.enabled !== false} aria-label={t("启用 {{0}}", item.name)} aria-disabled={pending ? true : undefined}
             onCheckedChange={() => void toggle(item)} />
           {kind === 'skills' && hostId === 'local' ? <ResourceItemMenu name={item.name} disabled={!!pending || busy} onOpen={() => void openFolder(item)} onDelete={() => { setDeleteError(''); setDeleting(item) }} /> : null}
         </div>) : <div className="settings-empty"><strong>{query ? t("没有匹配的结果") : t("尚未发现 {{0}}", kind === 'mcp' ? 'MCP' : 'Skill')}</strong>

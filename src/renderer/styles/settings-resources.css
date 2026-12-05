@@ -31,20 +31,7 @@
 .settings-title .settings-theme { margin-right: 6px; }
 .settings-title .window-rule { height: 16px; align-self: center; border-left: 1px solid var(--settings-border); margin-right: 6px; }
 
-.settings-resource-page { padding: 40px 48px 64px; }
 .settings-resource-page .scol { container: resource-settings / inline-size; }
-.settings-resource-page .settings-page-heading {
-  display: flex;
-  align-items: flex-end;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  margin-bottom: 24px;
-}
-.settings-resource-page .settings-page-heading > div { min-width: 0; }
-.settings-resource-page h1 { font-weight: 650; }
-.settings-resource-page .lead { margin: 6px 0 0; }
-.settings-resource-page .group { margin-bottom: 24px; }
 .settings-resource-page .card { border-color: var(--settings-border); }
 .settings-resource-page .srow { min-height: 62px; padding: 10px 14px; gap: 12px; }
 .settings-resource-page .srow + .srow { border-color: var(--settings-line); }
@@ -134,6 +121,7 @@
 .resource-controls > span { flex: none; }
 .settings-resource-page .resource-item b { font-weight: 600; }
 .settings-resource-page .resource-item .switch[data-state=checked] { background: var(--settings-accent); border-color: var(--settings-accent); }
+.settings-resource-page .resource-item .switch[aria-disabled=true] { cursor: wait; }
 
 .dlg.settings-dialog { overflow: hidden; border: 1px solid var(--settings-border); }
 .dlg.lg.settings-dialog-wide { width: 720px; }
@@ -185,7 +173,6 @@
 .template-skill-adapter { max-width: min(334px, 100%); }
 @media (max-width: 1180px) {
   #app .settings-title .brand { width: 216px; }
-  .settings-resource-page { padding: 30px 28px 56px; }
 }
 @container resource-settings (max-width: 600px) {
   .executor-binding-row select.executor-binding { width: 150px; }

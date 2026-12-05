@@ -1,6 +1,7 @@
 import { t } from '../shared/i18n'
 import { useEffect, useState } from 'react'
 import type { Project } from '../shared/types'
+import { Icon } from './icons'
 
 export function FileSearchSettings({ projects }: { projects: Project[] }) {
   const [selected, setSelected] = useState(projects[0]?.id || '')
@@ -16,7 +17,7 @@ export function FileSearchSettings({ projects }: { projects: Project[] }) {
     return () => { current = false }
   }, [projectId, revision])
   return <details className="group file-search-settings">
-    <summary>{t("文件搜索设置")}</summary>
+    <summary><Icon name="chev" className="s" />{t("文件搜索设置")}</summary>
     <div className="card">
       {!projectId ? <p className="repository-help">{t("添加项目后可调整搜索忽略规则。")}</p> : <>
         <div className="srow"><div className="lt"><b>{t("项目")}</b></div><select className="sel" aria-label={t("搜索规则所属项目")} value={projectId} disabled={busy} onChange={(event) => setSelected(event.target.value)}>{projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}</select></div>

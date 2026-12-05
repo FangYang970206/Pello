@@ -136,8 +136,9 @@ export function ProjectSidebar(props: Props) {
     {projectsOpen ? <div className="sidebar-projects">{ordered.map((project) => {
       const host = hosts.find((item) => item.id === project.host)
       const on = projectId === project.id
+      const highlightProject = on && (!selectedSession || collapsed[project.id])
       return <section className="project-group" key={project.id} aria-label={project.name}>
-        <div className="proj" data-id={project.id} {...nativeMenu(project.id, 'project', (action) => {
+        <div className={`proj${highlightProject ? ' on' : ''}`} data-id={project.id} {...nativeMenu(project.id, 'project', (action) => {
           if (action === 'rename') beginRename('project', project.id)
           if (action === 'remove') onRemoveProject(project.id)
           if (action === 'pin') onTogglePin(project.id)

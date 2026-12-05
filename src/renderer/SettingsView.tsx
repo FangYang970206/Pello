@@ -1,3 +1,4 @@
+import * as RadioGroup from '@radix-ui/react-radio-group'
 import { SettingsSwitch } from './SettingsSwitch'
 import { MenuItem, MenuSurface } from './MenuSurface'
 import { t } from '../shared/i18n'
@@ -14,6 +15,7 @@ import { AboutView } from './AboutView'
 import { CODE_FONTS, UI_FONTS } from '../shared/fonts'
 import { THEMES } from '../shared/themes'
 import { Icon, type IconName } from './icons'
+import { activateRadioOnEnter } from './radio-interaction'
 
 const SECTIONS: { id: SettingsSection; label: string; icon: IconName }[] = [
   { id: 'general', get label() { return t("通用") }, icon: 'sliders' },
@@ -26,17 +28,6 @@ const SECTIONS: { id: SettingsSection; label: string; icon: IconName }[] = [
   { id: 'about', get label() { return t("关于") }, icon: 'info' }
 ]
 
-const LEADS: Record<SettingsSection, string> = {
-  get general() { return t("终端与项目的默认行为") },
-  get look() { return t("主题与终端字体") },
-  get agents() { return t("在终端里启动的 Code Agent CLI") },
-  get hosts() { return t("项目可以运行在本机或通过 SSH 连接的远程机器上") },
-  get mcp() { return t("按机器和执行器管理 MCP 服务器") },
-  get skills() { return t("按机器和执行器查看与分发 Skill") },
-  get keys() { return t("键盘快捷键") },
-  about: ''
-}
-
 function Row({ title, desc, control, lead }: { title: string; desc?: ReactNode; control?: ReactNode; lead?: ReactNode }) {
   return (
     <div className="srow">
@@ -48,6 +39,65 @@ function Row({ title, desc, control, lead }: { title: string; desc?: ReactNode; 
       {control}
     </div>
   )
+}
+
+function ShortcutSettings() {
+  const [query, setQuery] = useState('')
+  const groups: { title: string; entries: [string, string][] }[] = [
+    { title: t("工作台"), entries: [
+      [t("新建项目"), 'Ctrl N'],
+      [t("新建终端"), 'Ctrl T'],
+      [t("关闭标签"), 'Ctrl W'],
+      [t("切换文件面板"), 'Ctrl B'],
+      [t("搜索文件"), 'Ctrl E'],
+      [t("搜索内容"), 'Ctrl Shift F'],
+      [t("打开设置"), 'Ctrl ,'],
+    ] },
+    { title: t("终端"), entries: [
+      [t("终端搜索"), 'Ctrl F'],
+      [t("终端复制 / 粘贴"), 'Ctrl C / Ctrl V'],
+      [t("中断前台进程"), 'Ctrl C'],
+      [t("终端程序鼠标操作"), 'Alt'],
+    ] },
+    { title: t("编辑与预览"), entries: [
+      [t("保存当前文件"), 'Ctrl S'],
+      [t("撤销文件编辑"), 'Ctrl Z'],
+      [t("重做文件编辑"), 'Ctrl Shift Z'],
+      [t("文件 / Diff / 媒体缩放"), `Ctrl ${t("滚轮")}`],
+      [t("PDF 上一页"), 'PageUp'],
+      [t("PDF 下一页"), 'PageDown'],
+      [t("PDF 滚动 / 边缘翻页"), t("滚轮")],
+    ] },
+    { title: t("查找与替换"), entries: [
+      [t("文件 / Diff 查找"), 'Ctrl F'],
+      [t("文件 / Diff 替换"), 'Ctrl H'],
+      [t("下一个匹配（查找框内）"), 'Enter'],
+      [t("上一个匹配（查找框内）"), 'Shift Enter'],
+      [t("下一个匹配"), 'F3'],
+      [t("上一个匹配"), 'Shift F3'],
+      [t("关闭搜索"), 'Esc'],
+    ] },
+  ]
+  const search = query.toLowerCase().trim().replaceAll(/\s*\+\s*|\s+/g, ' ')
+  const matched = groups.map(({ title, entries }) => ({ title, entries: entries.filter(([label, keys]) =>
+    [label, keys, title].some((value) => value.toLowerCase().includes(search))) })).filter(({ entries }) => entries.length)
+  const searchLabel = t("搜索快捷键")
+  return <>
+    <div className="settings-icon-field shortcut-search"><Icon name="search" /><input className="tx" type="search" aria-label={searchLabel} placeholder={searchLabel} value={query} onChange={(event) => setQuery(event.target.value)} /></div>
+    {matched.length ? <div className="shortcut-groups">
+      {matched.map(({ title, entries }) => <section className="group" key={title}>
+        <h2>{title}</h2>
+        <dl className="card">
+          {entries.map(([label, keys]) => <div className="shortcut-row" key={label}>
+            <dt>{label}</dt><dd className="keys">{keys.split(' / ').map((combo, index) => <span className="key-alternative" key={combo}>
+              {index > 0 ? <span className="key-separator">/</span> : null}
+              {combo.split(' ').map((key) => <kbd key={key}>{key}</kbd>)}
+            </span>)}</dd>
+          </div>)}
+        </dl>
+      </section>)}
+    </div> : <p className="settings-empty" role="status">{t("没有匹配的结果")}</p>}
+  </>
 }
 
 export function SettingsView({
@@ -93,7 +143,7 @@ export function SettingsView({
 }) {
   const title = SECTIONS.find((item) => item.id === section)?.label || ''
   const resourcePage = ['agents', 'hosts', 'mcp', 'skills'].includes(section)
-  const { shells, loading: shellsLoading, error: shellsError, refresh: refreshShells } = useLocalShells()
+  const { shells, loading: shellsLoading, error: shellsError, refresh: refreshShells } = useLocalShells(section === 'general')
   const shellValue: ShellKind = settings.defShell
   const agentChoices = [
     ...PRESETS.map((item) => ({ id: item.id, name: item.name, installed: !!installed[item.cmd] })),
@@ -211,25 +261,21 @@ export function SettingsView({
         <div className="group">
           <h2>{t("主题")}</h2>
           <div className="card">
-            <div className="srow" style={{ padding: 16 }}>
-              <div className="themes" role="radiogroup" aria-label={t("主题")}>
-                {THEMES.map(({ id, name: label, colors }) => {
-                  const side = colors.side, panel = colors.panel
-                  return (
-                  <button key={id} className={`th ${settings.theme === id ? 'on' : ''}`} role="radio" aria-checked={settings.theme === id} data-a="theme" data-id={id} onClick={() => onSettings({ ...settings, theme: id })}>
-                    <div className="pv" style={{ background: panel }}>
-                      <div style={{ background: side }} />
+            <RadioGroup.Root className="themes" aria-label={t("主题")} value={settings.theme} onKeyDown={activateRadioOnEnter}
+              onValueChange={(theme) => void onSettings({ ...settings, theme: theme as Settings['theme'] })}>
+              {THEMES.map(({ id, name: label, colors }) => (
+                  <RadioGroup.Item key={id} className="th" value={id} data-a="theme" data-id={id}>
+                    <div className="pv" style={{ background: colors.panel }} aria-hidden="true">
+                      <div style={{ background: colors.side }} />
                       <div style={{ padding: 8 }}>
                         <div style={{ height: 4, width: '60%', borderRadius: 2, background: colors.muted }} />
                         <div style={{ height: 4, width: '40%', borderRadius: 2, marginTop: 6, background: colors.accent }} />
                       </div>
                     </div>
-                    <span>{label}</span>
-                  </button>
-                  )
-                })}
-              </div>
-            </div>
+                    <span className="theme-name">{label}<RadioGroup.Indicator><Icon name="check" className="s" /></RadioGroup.Indicator></span>
+                  </RadioGroup.Item>
+              ))}
+            </RadioGroup.Root>
           </div>
         </div>
         <div className="group">
@@ -288,71 +334,7 @@ export function SettingsView({
   }
   if (section === 'mcp' || section === 'skills') body = <ResourceSettings key={section} kind={section} state={resourceState} hostId={hostId}
     onHost={setSelectedHost} onManageTemplate={(agent, id) => { setTemplateId(id); setBindingFocus(id ? undefined : agent); onSection('agents') }} />
-  if (section === 'keys') {
-    const rows: [string, string][] = [
-      [t("新建项目"), 'Ctrl N'],
-      [t("新建终端"), 'Ctrl T'],
-      [t("关闭标签"), 'Ctrl W'],
-      [t("切换文件面板"), 'Ctrl B'],
-      [t("搜索文件"), 'Ctrl E'],
-      [t("搜索内容"), 'Ctrl Shift F'],
-      [t("打开设置"), 'Ctrl ,'],
-      [t("保存当前文件"), 'Ctrl S'],
-      [t("撤销文件编辑"), 'Ctrl Z'],
-      [t("重做文件编辑"), 'Ctrl Shift Z'],
-      [t("文件 / Diff 查找"), 'Ctrl F'],
-      [t("终端搜索"), 'Ctrl F'],
-      [t("终端复制 / 粘贴"), 'Ctrl C / Ctrl V'],
-      [t("终端程序鼠标操作"), 'Alt'],
-      [t("文件 / Diff 替换"), 'Ctrl H'],
-      [t("下一个匹配（查找框内）"), 'Enter'],
-      [t("上一个匹配（查找框内）"), 'Shift Enter'],
-      [t("下一个匹配"), 'F3'],
-      [t("上一个匹配"), 'Shift F3'],
-      [t("关闭搜索"), 'Esc'],
-      [t("文件 / Diff / 媒体缩放"), `Ctrl ${t("滚轮")}`],
-      [t("PDF 上一页"), 'PageUp'],
-      [t("PDF 下一页"), 'PageDown'],
-      [t("PDF 滚动 / 边缘翻页"), t("滚轮")]
-    ]
-    body = (
-      <>
-        <div className="group">
-          <h2>{t("常用")}</h2>
-          <div className="card">
-            {rows.map(([label, keys]) => (
-              <Row
-                key={label}
-                title={label}
-                control={
-                  <span className="keys">
-                    {keys.split(' ').map((key) => (
-                      <kbd key={key}>{key}</kbd>
-                    ))}
-                  </span>
-                }
-              />
-            ))}
-          </div>
-        </div>
-        <div className="group">
-          <h2>{t("终端内")}</h2>
-          <div className="card">
-            <Row
-              title={t("中断")}
-              desc={t("发给前台进程")}
-              control={
-                <span className="keys">
-                  <kbd>Ctrl</kbd>
-                  <kbd>C</kbd>
-                </span>
-              }
-            />
-          </div>
-        </div>
-      </>
-    )
-  }
+  if (section === 'keys') body = <ShortcutSettings />
   if (section === 'about') body = <AboutView />
   return (
     <section className="settings">
@@ -373,7 +355,7 @@ export function SettingsView({
       <div className={`scontent${resourcePage ? ' settings-resource-page' : ''}`}>
         <div className="scol">
           {section !== 'about' ? <header className="settings-page-heading">
-            <div><h1>{title}</h1>{LEADS[section] ? <p className="lead">{LEADS[section]}</p> : null}</div>
+            <h1>{title}</h1>
             {section === 'hosts' ? <button className="btn" data-a="host" onClick={onNewHost}><Icon name="plus" />{t("添加机器")}</button> : null}
           </header> : null}
           {body}

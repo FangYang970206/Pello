@@ -438,8 +438,6 @@ kbd {
 .host-color-option:hover { background:var(--hover); }
 .host-local-description { color:var(--muted); }
 .terminal-status.failed { background: var(--red); }
-.themes { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; width: 100%; }
-.themes .th { width: auto; min-width: 0; }
 [data-density=compact] { --control-height: 32px; --control-small: 26px; }
 [data-density=compact] .project-open { min-height: 30px; padding-block: 2px; }
 [data-density=compact] .sidebar-term-open { min-height: 30px; }
