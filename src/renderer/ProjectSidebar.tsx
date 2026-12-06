@@ -121,8 +121,11 @@ export function ProjectSidebar(props: Props) {
     const openAgent = activeAgentKind(term) && term.state === 'running'
     if (!project || !openAgent) return []
     const status = terminalStatus(term)
-    return filters.includes(status.activity) ? [{ term, project, status }] : []
-  })
+    if (!filters.includes(status.activity)) return []
+    const inSelectedSession = projectId === term.projectId && selectedSession === sessionOf(term)
+    const priority = term.id === activeId ? 0 : status.activity === 'running' ? 1 : inSelectedSession ? 2 : 3
+    return [{ term, project, status, priority }]
+  }).sort((a, b) => a.priority - b.priority)
   const sessionRow = (project: Project, session: WorkSession, temporary = false) => {
     const name = temporary && session.name === '会话一' ? project.name : session.name
     const host = hosts.find((item) => item.id === project.host)

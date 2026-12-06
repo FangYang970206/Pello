@@ -169,21 +169,21 @@ try {
   await agent('busy').filter({ has: page.locator('.terminal-status.ready') }).waitFor()
   assert.equal(await agent('busy').locator('.spinning').count(), 0, 'No activity report defaults to available')
   await agent('native').waitFor()
-  await agent('temp-agent').waitFor()
+  await page.waitForFunction(() => window.__awbBuffer('temp-agent').includes('STATUS_PROBE_OK'))
   const chooseMachine = async (filter, machine) => {
     await filter.press('Enter')
     await page.getByRole('menuitemcheckbox', { name: machine, exact: true }).click()
   }
-  const recentIds = () => page.locator('[data-a=side-term]').evaluateAll((nodes) => nodes.map((node) => node.dataset.id).sort())
+  const recentIds = () => page.locator('[data-a=side-term]').evaluateAll((nodes) => nodes.map((node) => node.dataset.id))
   const machineResults = {}
   await chooseMachine(projectsFilter, '测试机器')
-  machineResults.projectsOnly = await recentIds()
+  machineResults.projectsOnly = (await recentIds()).sort()
   await chooseMachine(tempFilter, '测试机器')
   machineResults.bothGroups = await recentIds()
   await chooseMachine(projectsFilter, '所有机器')
-  machineResults.temporaryOnly = await recentIds()
+  machineResults.temporaryOnly = (await recentIds()).sort()
   await chooseMachine(tempFilter, '所有机器')
-  machineResults.allMachines = await recentIds()
+  machineResults.allMachines = (await recentIds()).sort()
   assert.deepEqual(machineResults, {
     projectsOnly: ['temp-agent'],
     bothGroups: [],
@@ -197,9 +197,26 @@ try {
   assert.equal(await agent('failed').count(), 0)
   await agent('native').click()
   await page.locator('.tab.on [data-a=tab][data-id=native]').waitFor()
-  const nativeInput = async (text) => {
-    await page.evaluate(({ id, text }) => window.awb.ptyWrite(id, text + '\r'), { id: 'native', text })
+  assert.deepEqual(await recentIds(), ['native', 'busy', 'temp-agent'], 'The focused idle Agent moves to the top')
+  const nativeInput = async (text, id = 'native') => {
+    await page.evaluate(({ id, text }) => window.awb.ptyWrite(id, text + '\r'), { id, text })
   }
+  await agent('busy').focus()
+  await nativeInput('work', 'temp-agent')
+  await page.locator('[data-a=side-term][data-id=temp-agent][data-status=running]').waitFor()
+  assert.deepEqual(await recentIds(), ['native', 'temp-agent', 'busy'], 'A background running Agent moves ahead of other idle entries')
+  assert.equal(await agent('busy').evaluate((node) => node === document.activeElement), true, 'Background reordering preserves keyboard focus')
+  await toggleFilter('空闲中')
+  assert.deepEqual(await recentIds(), ['temp-agent'], 'Focus does not override the activity filter')
+  await toggleFilter('空闲中')
+  await nativeInput('done', 'temp-agent')
+  await page.locator('[data-a=side-term][data-id=temp-agent][data-status=waiting]').waitFor()
+  assert.deepEqual(await recentIds(), ['native', 'busy', 'temp-agent'], 'After completion, the idle entries return to their original order')
+  await agent('temp-agent').click()
+  await page.locator('.tab.on [data-a=tab][data-id=temp-agent]').waitFor()
+  assert.deepEqual(await recentIds(), ['temp-agent', 'busy', 'native'], 'Changing sessions promotes the newly focused Agent')
+  await agent('native').click()
+  await page.locator('.tab.on [data-a=tab][data-id=native]').waitFor()
   await nativeInput('work')
   await page.locator('[data-a=side-term][data-id=native][data-status=running]').waitFor()
   assert.equal(await select('native').locator('.spinning').count(), 1)
@@ -238,6 +255,7 @@ try {
   await chooseMachine(tempFilter, '所有机器')
   await select('ready').click()
   await page.locator('.tab.on [data-a=tab][data-id=ready]').waitFor()
+  assert.deepEqual(await recentIds(), ['native', 'busy', 'temp-agent'], 'The selected session stays near the top when its active tab is outside Recent')
   assert.ok(await page.evaluate(() => window.__awbBuffer('ready').includes('SIDEBAR_READY')))
   await page.evaluate(() => { window.__sidebarTerminal = document.querySelector('.pane:not([hidden]) .xterm') })
   await menu(page.locator('[data-a=proj][data-id=p2]'), '重命名项目')
@@ -371,7 +389,7 @@ try {
   await menu(page.locator('[data-a=proj][data-id=p2]'), '移除项目'); await page.click('[data-a=confirm]')
   await page.getByRole('button', { name: '打开项目 跨项目排查', exact: true }).waitFor({ state: 'detached' })
   assert.equal(fs.readFileSync(path.join(data, 'keep.txt'), 'utf8'), 'Keep the actual project files')
-  console.log('PASS compact sidebar, session migration/isolation/restore, double-click and keyboard collapse, native running/waiting spinners, Recent machine/status filters and jumps, host colors, persistent names and safe process-tree/session/project deletion; four theme/size captures')
+  console.log('PASS compact sidebar, session migration/isolation/restore, double-click and keyboard collapse, native running/waiting spinners, Recent ordering, machine/status filters and jumps, host colors, persistent names and safe process-tree/session/project deletion; four theme/size captures')
 } finally {
   await app.close()
   for (const child of launchedProcesses) assert.equal(child.exitCode, 0, `Sidebar app ${child.pid}: normal exit after native PTY cleanup`)
