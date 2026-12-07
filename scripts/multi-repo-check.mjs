@@ -182,10 +182,15 @@ try {
   assert.equal(git(repoA, 'diff', '--cached', '--name-only'), '')
   git(repoA, 'rm', '中文 空格.txt')
   fs.writeFileSync(path.join(repoA, '中文 空格.txt'), 'created after staged deletion\n')
-  const recreated = await (await page.waitForFunction(async () => {
-    const status = await window.awb.gitStatus('multi')
-    return status.files.some((file) => file.path === 'repo-a/中文 空格.txt') ? status : false
-  })).jsonValue()
+  const recreated = await page.evaluate(async () => {
+    const deadline = Date.now() + 10000
+    let status = await window.awb.gitStatus('multi')
+    while (!status.files.some((file) => file.path === 'repo-a/中文 空格.txt') && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      status = await window.awb.gitStatus('multi')
+    }
+    return status
+  })
   assert.equal(recreated.files.filter((file) => file.path === 'repo-a/中文 空格.txt').length, 1)
   assert.equal(recreated.untracked['repo-a/中文 空格.txt'], false)
   await page.evaluate(() => window.awb.gitDiscard('multi', 'repo-a/中文 空格.txt', false))

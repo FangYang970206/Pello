@@ -123,15 +123,18 @@ try {
         }
         if (!baseline && section === 'keys') {
           const search = page.getByRole('searchbox', { name: '搜索快捷键', exact: true })
-          assert.equal(await page.locator('.shortcut-row').count(), 25)
+          assert.equal(await page.locator('.shortcut-row').count(), 26)
           await search.fill('Ctrl+Shift+F')
           assert.deepEqual(await page.locator('.shortcut-row dt').allTextContents(), ['搜索内容'])
+          await search.fill('Markdown 图片预览缩放')
+          assert.deepEqual(await page.locator('.shortcut-row dt').allTextContents(), ['Markdown 图片预览缩放'])
+          assert.deepEqual(await page.locator('.shortcut-row kbd').allTextContents(), ['Ctrl', '滚轮', '+', '-'])
           await search.fill('PDF')
           assert.equal(await page.locator('.shortcut-row').count(), 3)
           await search.fill('no-shortcut-fixture')
           await page.getByText('没有匹配的结果', { exact: true }).waitFor()
           await search.clear()
-          assert.equal(await page.locator('.shortcut-row').count(), 25)
+          assert.equal(await page.locator('.shortcut-row').count(), 26)
         }
         if (section === 'mcp' || section === 'skills') {
           const label = section === 'mcp' ? '添加 MCP' : '添加'
