@@ -192,7 +192,7 @@ export function FilePane({ path, snippetName, anchor, location, onNavigate, docu
       onContextMenu={(event) => { event.preventDefault(); void contextMenu(contextMenuPoint(event)) }}
       onCompositionStartCapture={(event) => { if (!(event.target as Element).closest('.document-search')) onCompose(true) }} onCompositionEndCapture={(event) => { if (!(event.target as Element).closest('.document-search')) onCompose(false) }}
       onKeyDownCapture={(event) => {
-        if ((event.target as Element).closest('.document-search')) return
+        if (!event.currentTarget.contains(event.target as Node) || (event.target as Element).closest('.document-search')) return
         if (isContextMenuKey(event)) { event.preventDefault(); void contextMenu(contextMenuPoint(event)); return }
         if (event.nativeEvent.isComposing || !(event.ctrlKey || event.metaKey) || event.altKey) return
         const key = event.key.toLowerCase()

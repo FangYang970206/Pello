@@ -1099,6 +1099,7 @@ export const en: Record<string, string> = {
   "下一个匹配（查找框内）": "Next match (in find field)",
   "上一个匹配（查找框内）": "Previous match (in find field)",
   "文件 / Diff / 媒体缩放": "Zoom file / diff / media",
+  "Markdown 图片预览缩放": "Zoom Markdown image preview",
   "滚轮": "Wheel",
   "PDF 上一页": "Previous PDF page",
   "PDF 下一页": "Next PDF page",

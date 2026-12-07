@@ -17,6 +17,7 @@ import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { tags } from '@lezer/highlight'
 import { diagramPreview, retainDiagramRenderer } from './diagram-preview'
 import { preserveCodeLayout } from './markdown-code-layout'
+import { MarkdownImagePreview, type MarkdownImage } from './MarkdownImagePreview'
 import { Icon } from './icons'
 import type { SearchAdapter } from './search-types'
 import { clearSearchHighlights, domText, revealSearchRect, setSearchHighlights } from './document-search'
@@ -37,6 +38,10 @@ function imageSource(source: string, base: string): string {
   const scope = `/${root.pathname.split('/')[1]}/`
   const target = new URL(source.startsWith('/') ? scope + source.slice(1) : source, root)
   return target.origin === root.origin && target.pathname.startsWith(scope) ? target.href : ''
+}
+
+function renderedImage(target: EventTarget | null): HTMLImageElement | null {
+  return target instanceof HTMLImageElement && target.closest('.ProseMirror') && target.complete && target.naturalWidth && target.naturalHeight ? target : null
 }
 
 type Heading = { text: string; level: number; id: string }
@@ -70,6 +75,12 @@ export default function MarkdownEditor({ value, projectId, path, anchor, onNavig
   const assetBase = useRef('')
   const [error, setError] = useState('')
   const [linkError, setLinkError] = useState('')
+  const [imagePreview, setImagePreview] = useState<MarkdownImage | null>(null)
+  const showImage = (image: HTMLImageElement) => setImagePreview({
+    opener: image, src: image.currentSrc, alt: image.alt,
+    fitWidth: Math.max(image.naturalWidth, image.width), aspectRatio: image.naturalWidth / image.naturalHeight,
+    diagram: !!image.closest('.diagram-preview')
+  })
   const requestedAnchor = useRef(anchor)
   const headingTargets = useRef<HeadingTarget[]>([])
   requestedAnchor.current = anchor
@@ -364,10 +375,24 @@ export default function MarkdownEditor({ value, projectId, path, anchor, onNavig
     </aside> : null}
     <div className="markdown-editor"
     onBeforeInputCapture={() => { interacted.current = true }}
-    onKeyDownCapture={() => { interacted.current = true }}
+    onKeyDownCapture={(event) => {
+      const image = renderedImage(event.target)
+      if (image && !event.ctrlKey && !event.metaKey && !event.altKey && (event.key === 'Enter' || event.key === ' ')) {
+        event.preventDefault()
+        event.stopPropagation()
+        if (!event.repeat) showImage(image)
+      } else interacted.current = true
+    }}
     onPointerDownCapture={() => { interacted.current = true }}
     onClickCapture={(event) => {
       const link = (event.target as Element).closest('a[href]')
+      const image = renderedImage(event.target)
+      if (image && (!link || !(event.ctrlKey || event.metaKey))) {
+        event.preventDefault()
+        event.stopPropagation()
+        showImage(image)
+        return
+      }
       if (!link) return
       event.preventDefault()
       const href = link.getAttribute('href') || ''
@@ -381,7 +406,15 @@ export default function MarkdownEditor({ value, projectId, path, anchor, onNavig
     </details> : null}
     {error ? <p className="file-error" role="alert">{t("编辑器加载失败，请切换到源码编辑。")}{error}</p> : null}
     {linkError ? <p className="file-error" role="alert">{linkError}</p> : null}
-    <div ref={host} />
+    <div ref={host} onLoadCapture={(event) => {
+      const image = renderedImage(event.target)
+      if (!image) return
+      image.tabIndex = 0
+      image.setAttribute('role', 'button')
+      image.setAttribute('aria-haspopup', 'dialog')
+      if (!image.alt) image.setAttribute('aria-label', t("图片预览"))
+    }} />
     </div>
+    {imagePreview ? <MarkdownImagePreview image={imagePreview} onClose={() => setImagePreview(null)} /> : null}
   </div>
 }

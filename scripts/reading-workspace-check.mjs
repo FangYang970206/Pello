@@ -7,8 +7,11 @@ import { installDocumentHarness, documentCommand, openNativeMenu } from './fixtu
 
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pello-reading-'))
 const original = '# 阅读测试\n\n- Java 21\n- Spring Boot\n\n[跳到第二节](#第二节)\n\n' + '长文导航回归段落。\n\n'.repeat(30) + '## 第二节\n\n```json\n{"answer": 42, "enabled": true}\n```\n\n```mermaid\ngraph LR\n  A[输入] --> B[输出]\n```\n\n```plantuml\n@startuml\nAlice -> Bob: Hello\n@enduml\n```\n\n' + '后续内容。\n\n'.repeat(30)
+const mediaGuide = '# 图片\n\n![独立图片](sample.svg "独立图片")\n\n行内 ![行内图片](sample.svg) 图片。\n'
 const originalJson = '{"answer": 42, "enabled": true}'
 fs.writeFileSync(path.join(data, 'guide.md'), original)
+fs.writeFileSync(path.join(data, 'media.md'), mediaGuide)
+fs.writeFileSync(path.join(data, 'sample.svg'), '<svg xmlns="http://www.w3.org/2000/svg" width="1400" height="840" viewBox="0 0 1400 840"><rect width="1400" height="840" fill="#dddff0"/><circle cx="700" cy="420" r="300" fill="#5355d1"/></svg>')
 fs.writeFileSync(path.join(data, 'chapter.md'), '# 下一页\n\n' + '下一页内容。\n\n'.repeat(25) + '## 目标\n\n导航目标正文。\n')
 fs.writeFileSync(path.join(data, 'config.json'), originalJson)
 fs.writeFileSync(path.join(data, 'config.yaml'), 'enabled: true\nname: sample\n')
@@ -114,6 +117,96 @@ try {
     await page.waitForFunction(() => document.querySelector('.diagram-preview[data-language=plantuml] img')?.naturalWidth > 0, null, { timeout: 20000 })
     assert.match(await page.locator('.diagram-preview[data-language=plantuml] img').getAttribute('src'), /^https:\/\/www\.plantuml\.com\/plantuml\/svg\//)
   })
+  await check('Markdown media opens a lightbox with independent Ctrl+wheel zoom and dismissal', async () => {
+    const dialog = page.getByRole('dialog', { name: '图片预览', exact: true })
+    const image = dialog.locator('img')
+    const inline = page.locator('.markdown-editor')
+    const fontSize = () => inline.locator('h1').evaluate((node) => getComputedStyle(node).fontSize)
+    const openImage = async (source, keyboard = false) => {
+      await source.scrollIntoViewIfNeeded()
+      const alt = await source.getAttribute('alt')
+      await page.waitForFunction((alt) => Array.from(document.querySelectorAll('.markdown-editor img')).some((node) => node.alt === alt && node.complete && node.naturalWidth > 0), alt)
+      if (keyboard) await source.press('Enter')
+      else await source.click()
+      await dialog.waitFor({ timeout: 3000 })
+      assert.equal(await image.getAttribute('src'), await source.evaluate((node) => node.currentSrc))
+      assert.equal(await image.getAttribute('alt'), alt)
+    }
+    const wheel = async (delta) => {
+      await page.keyboard.down('Control')
+      try { await page.mouse.wheel(0, delta) }
+      finally { await page.keyboard.up('Control') }
+    }
+    const width = () => image.evaluate((node) => node.getBoundingClientRect().width)
+    const originalSize = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getContentSize())
+    const initialFont = await fontSize()
+    const mermaid = inline.locator('.diagram-preview[data-language=mermaid] img')
+    await openImage(mermaid)
+    const scroll = await inline.evaluate((node) => node.scrollTop)
+    await image.hover()
+    const initialWidth = await width()
+    assert.ok(initialWidth >= await mermaid.evaluate((node) => node.width) - 1, 'The floating diagram should be at least as wide as the inline diagram when it fits')
+    await wheel(-120)
+    await page.waitForFunction((initial) => document.querySelector('dialog[open] img')?.getBoundingClientRect().width > initial, initialWidth)
+    await wheel(120)
+    await page.waitForFunction((initial) => Math.abs(document.querySelector('dialog[open] img')?.getBoundingClientRect().width - initial) < .25, initialWidth)
+    await image.click()
+    assert.equal(await dialog.isVisible(), true, 'Clicking the previewed image must keep the lightbox open')
+    await page.keyboard.press('Escape')
+    await dialog.waitFor({ state: 'hidden' })
+    assert.equal(await mermaid.evaluate((node) => node === document.activeElement), true)
+    assert.equal(await inline.evaluate((node) => node.scrollTop), scroll)
+    assert.equal(await fontSize(), initialFont)
+
+    await openImage(inline.locator('.diagram-preview[data-language=plantuml] img'))
+    await page.mouse.click(10, 100)
+    await dialog.waitFor({ state: 'hidden' })
+
+    await page.click('[data-a=preview][data-id="media.md"]')
+    try {
+      const block = inline.locator('img[alt="独立图片"]')
+      await openImage(block)
+      await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1024, 680))
+      await page.waitForFunction(() => window.innerWidth === 1024 && window.innerHeight === 680)
+      const fitted = await image.boundingBox()
+      assert.ok(fitted.x >= 24 && fitted.y >= 24 && fitted.x + fitted.width <= 1000 && fitted.y + fitted.height <= 656, JSON.stringify(fitted))
+      await page.screenshot({ path: path.resolve('output/playwright/markdown-image-lightbox.png') })
+      await image.hover()
+      for (let tick = 0; tick < 5; tick++) await wheel(-120)
+      await page.waitForFunction(() => document.querySelector('dialog[open] img')?.getBoundingClientRect().width > window.innerWidth).catch(async (error) => {
+        const dimensions = await image.evaluate((node) => {
+          const style = getComputedStyle(node)
+          return { width: style.width, maxWidth: style.maxWidth, height: style.height, scale: style.getPropertyValue('--image-scale'), parent: [node.parentElement.clientWidth, node.parentElement.clientHeight], rect: node.getBoundingClientRect().toJSON() }
+        })
+        throw new Error(`The enlarged image must extend past the viewport: ${JSON.stringify(dimensions)}`, { cause: error })
+      })
+      await page.mouse.wheel(180, 180)
+      await page.waitForFunction(() => {
+        const viewport = document.querySelector('.markdown-image-viewport')
+        return viewport.scrollLeft > 0 && viewport.scrollTop > 0
+      })
+      await page.keyboard.press('Escape')
+      await dialog.waitFor({ state: 'hidden' })
+      await openImage(block)
+      assert.ok(Math.abs(await width() - fitted.width) < .25, 'Reopening must reset the image zoom')
+      await page.mouse.click(30, 60)
+      await dialog.waitFor({ state: 'hidden' })
+      await openImage(inline.locator('img[alt="行内图片"]'), true)
+      const keyboardWidth = await width()
+      await page.keyboard.press('+')
+      await page.waitForFunction((initial) => document.querySelector('dialog[open] img')?.getBoundingClientRect().width > initial, keyboardWidth).catch(async (error) => {
+        throw new Error(`The plus key must enlarge the inline image: ${keyboardWidth} → ${await width()}`, { cause: error })
+      })
+      await page.keyboard.press('Escape')
+      await dialog.waitFor({ state: 'hidden' })
+      assert.equal(fs.readFileSync(path.join(data, 'media.md'), 'utf8'), mediaGuide)
+    } finally {
+      await page.keyboard.press('Escape')
+      await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(...size), originalSize)
+      await page.click('[data-a=preview][data-id="guide.md"]')
+      await inline.locator('.milkdown-code-block').first().scrollIntoViewIfNeeded()
+    }
+  })
   await check('light mode updates every code gutter', async () => {
     await page.evaluate(() => { const root = document.documentElement; root.dataset.theme = 'light'; for (const key of [...root.style]) if (key.startsWith('--')) root.style.removeProperty(key) })
     const color = await page.locator('.cm-activeLineGutter').first().evaluate((node) => getComputedStyle(node).backgroundColor)
@@ -205,6 +298,15 @@ try {
       if (await page.locator('.markdown-view[data-compact=true]').count()) {
         assert.equal(await page.getByRole('navigation', { name: '文档目录' }).count(), 0, 'Narrow outline closes after navigation')
         assert.equal(await page.getByRole('button', { name: '展开文档目录', exact: true }).evaluate((node) => node === document.activeElement), true)
+      }
+      if (theme === 'light' && width === 1440) {
+        await page.waitForFunction(() => document.querySelector('.diagram-preview[data-language=mermaid] img')?.naturalWidth > 0)
+        await page.locator('.diagram-preview[data-language=mermaid] img').click()
+        const preview = page.getByRole('dialog', { name: '图片预览', exact: true })
+        await preview.waitFor()
+        await page.screenshot({ path: path.resolve('output/playwright/markdown-diagram-lightbox-light.png') })
+        await preview.getByRole('button', { name: '关闭', exact: true }).click()
+        await preview.waitFor({ state: 'hidden' })
       }
     }
   })

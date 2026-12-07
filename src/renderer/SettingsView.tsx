@@ -64,6 +64,7 @@ function ShortcutSettings() {
       [t("撤销文件编辑"), 'Ctrl Z'],
       [t("重做文件编辑"), 'Ctrl Shift Z'],
       [t("文件 / Diff / 媒体缩放"), `Ctrl ${t("滚轮")}`],
+      [t("Markdown 图片预览缩放"), `Ctrl ${t("滚轮")} / + / -`],
       [t("PDF 上一页"), 'PageUp'],
       [t("PDF 下一页"), 'PageDown'],
       [t("PDF 滚动 / 边缘翻页"), t("滚轮")],

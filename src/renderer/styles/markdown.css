@@ -40,6 +40,15 @@
 .markdown-editor .milkdown .ProseMirror a{color:var(--blue);text-underline-offset:3px}
 .markdown-editor .milkdown .ProseMirror blockquote{border-left:1px solid var(--ctl);padding-left:16px;color:var(--muted)}
 .markdown-editor .milkdown .ProseMirror img{max-width:100%;height:auto}
+.markdown-editor .milkdown .ProseMirror img[role=button]{cursor:zoom-in}
+.markdown-editor .milkdown .milkdown-image-block.selected > .image-wrapper::before{pointer-events:none}
+.markdown-image-preview{position:fixed;inset:0;width:100%;height:100%;max-width:none;max-height:none;overflow:hidden;border:0;background:transparent;color:var(--text)}
+.markdown-image-preview::backdrop{background:#000a}
+.markdown-image-close.ib{position:absolute;z-index:1;top:16px;right:24px;background:var(--elev);color:var(--text);box-shadow:var(--shadow)}
+.markdown-image-close.ib:hover{background:var(--elev2)}
+.markdown-image-viewport{position:absolute;inset:56px 24px;display:flex;overflow:auto;overscroll-behavior:contain;container-type:size}
+.markdown-image-viewport img{flex:none;width:calc(min(var(--image-width), 100cqw, 100cqh * var(--image-ratio)) * var(--image-scale));height:auto;max-width:none;max-height:none;margin:auto;border-radius:var(--r1);background:var(--panel);user-select:none}
+.markdown-image-viewport img[data-diagram=true]{background:#fff}
 .markdown-metadata{max-width:860px;margin:auto;padding:20px 56px 0;font-size:12px;color:var(--muted)}
 .markdown-metadata summary{cursor:pointer;min-height:28px;line-height:28px}
 .markdown-metadata textarea{width:100%;min-height:100px;margin-top:10px;padding:10px;font:12px/1.7 var(--mono);background:var(--elev);border:1px solid var(--line2);border-radius:6px;resize:vertical}
