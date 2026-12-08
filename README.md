@@ -11,9 +11,9 @@
 
 Pello 是一款面向本机与 SSH 环境的编码 Agent 桌面工作台。它以 **项目 → 会话 → 多终端与多标签** 组织工作，让你在同一处并行处理任务、运行多个 Agent、检查代码改动。
 
-[下载 Windows x64](https://github.com/FangYang970206/Pello/releases/latest) · [图解使用指南](https://github.com/FangYang970206/Pello/wiki/Home) · [更新记录](CHANGELOG.md) · [反馈问题](https://github.com/FangYang970206/Pello/issues)
+[下载 Windows x64](https://github.com/FangYang970206/Pello/releases/latest) · [更新记录](CHANGELOG.md) · [反馈问题](https://github.com/FangYang970206/Pello/issues)
 
-![Pello 工作区中的终端与源代码分栏](assets/tutorials/11-split-3.jpg)
+![Pello 工作区中的终端与源代码分栏](assets/screenshots/workspace-split.jpg)
 
 ```text
 项目（本机目录或 SSH 目录，可置顶）
@@ -36,5 +36,3 @@ Pello 是一款面向本机与 SSH 环境的编码 Agent 桌面工作台。它�
 1. 下载 Windows x64 安装包或 ZIP，安装或解压后启动 Pello。
 2. 点击侧栏「项目」旁的加号，选择本机或 SSH 项目目录。
 3. 点击项目行旁的加号，选择已安装并完成认证的 Agent CLI，或选择「仅 Shell」启动第一个会话。
-
-功能动图与操作步骤见 [Pello Wiki](https://github.com/FangYang970206/Pello/wiki/Home)。
