@@ -11,7 +11,7 @@ import { cmdline, PRESETS } from '../shared/types'
 import { effectiveExecutor, executorTemplate, isConfiguredLaunch, submittedCustomAgent } from '../shared/executor'
 import { db } from './store'
 import { discoverLocalShells } from './local-shells'
-import { OscStrip } from './osc'
+import { cmdTerminalEnvironment, OscStrip } from './osc'
 import { TerminalContextTracker } from './terminal-context'
 import type { TerminalContext } from '../shared/types'
 import { ProgramStatus } from './program-status'
@@ -64,12 +64,6 @@ export interface SessionInfo {
 }
 
 type Send = (event: { type: 'data'; id: string; data: string } | PtyStateEvent) => void
-
-function stripMarker(text: string): { text: string; code: number | null } {
-  const match = text.match(/AWB_EC:(-?\d+)/)
-  if (!match) return { text, code: null }
-  return { text: text.replace(/\r?\n?AWB_EC:-?\d+\r?\n?/g, ''), code: Number(match[1]) }
-}
 
 async function childPids(pid: number): Promise<number[]> {
   try {
@@ -213,7 +207,6 @@ class Session {
   private statusAbort = new AbortController()
   private phase: 'starting' | 'armed' | 'command' | 'prompt' | 'dead' = 'starting'
   private lastC = 0
-  private exitAnnounced = false
   private restartPending = false
   private override: { state: ProcState; code: number; reason: 'kill' | 'ctrlc' } | null = null
   private commandSentAt = 0
@@ -395,7 +388,7 @@ class Session {
       if (spec.env) Object.assign(this.env, spec.env)
       if (process.platform === 'win32' && spec.env?.PATH) for (const key of Object.keys(this.env)) { if (key.toLowerCase() === 'path' && key !== 'PATH') delete this.env[key] }
       if (process.platform === 'win32' && spec.shell === 'bash') this.env.AWB_CWD = this.cwd.replaceAll('\\', '/')
-      if (spec.shell === 'cmd') this.env.PROMPT = `${this.env.PROMPT || '$P$G'}$E]133;B$E\\`
+      if (spec.shell === 'cmd') Object.assign(this.env, cmdTerminalEnvironment(this.env.PROMPT || undefined))
       proc = pty.spawn(spec.file, spec.args, {
         name: 'xterm-256color',
         cols: 80,
@@ -406,7 +399,7 @@ class Session {
       })
     } else {
       this.shell = shellForHost(host.platform, this.shell)
-      const boot = remoteBootstrap(host.platform, this.cwd, this.contextToken, remoteEnvironment)
+      const boot = remoteBootstrap(host.platform, this.cwd, this.contextToken, remoteEnvironment, this.shell)
       this.remoteAbort = new AbortController()
       proc = needsSshClient(host) ? await passwordTerminal(host, boot, this.remoteAbort.signal) : pty.spawn('ssh', sshArgs(host, [remoteCommand(host, boot)]), {
         name: 'xterm-256color',
@@ -452,7 +445,7 @@ class Session {
         // a new connection starts so the file panel cannot switch machines.
         if (this.hostId !== 'local') this.contextTracker?.dispose()
         const state: ProcState = code === 0 ? 'exited' : 'failed'
-        this.apply(state, code, !this.exitAnnounced, 'exit')
+        this.apply(state, code, 'exit')
         this.onProcessExit?.(code)
       })
     })
@@ -496,7 +489,6 @@ class Session {
       this.state = 'running'
       this.startedAt = Date.now()
       this.exitCode = null
-      this.exitAnnounced = false
       this.commandSentAt = Date.now()
       this.emit(false)
     } else if (!binary && this.phase === 'prompt') {
@@ -584,7 +576,6 @@ class Session {
         this.state = 'idle'
         this.exitCode = null
         this.startedAt = null
-        this.exitAnnounced = false
         this.emit(false)
         return 'exit'
       }
@@ -760,7 +751,7 @@ class Session {
 
   private launchLine(): string {
     const command = this.command + (this.kind === 'claude' && this.lifecycleFile ? ` --settings ${this.quoteLifecycleFile()}` : '')
-    if (this.shell === 'cmd' && command) return `${command} & echo AWB_EC:!ERRORLEVEL!`
+    if (this.shell === 'cmd' && command) return `${command} & echo(!PELLO_CMD_EXIT_PREFIX!!ERRORLEVEL!!PELLO_CMD_EXIT_SUFFIX!`
     return command
   }
 
@@ -779,7 +770,6 @@ class Session {
     this.state = 'running'
     this.startedAt = Date.now()
     this.exitCode = null
-    this.exitAnnounced = false
     this.commandSentAt = Date.now()
     this.emit(false)
     this.proc.write(this.launchLine() + '\r')
@@ -797,12 +787,21 @@ class Session {
     }
   }
 
+  private enterPrompt(): void {
+    this.phase = 'prompt'
+    this.activeAgent = null
+    if (this.kind === 'shell') this.agentSessionId = null
+    this.nativeStatus = false
+    this.programWaiting = false
+    this.shellInput = ''
+  }
+
   private flushOverride(): void {
     if (!this.override || this.phase === 'dead') return
     const pending = this.override
     this.override = null
-    this.phase = 'prompt'
-    this.apply(pending.state, pending.code, true, pending.reason)
+    this.enterPrompt()
+    this.apply(pending.state, pending.code, pending.reason)
   }
 
   private emitData(data: string): void {
@@ -856,22 +855,9 @@ class Session {
       this.programWaiting = report.state === 'waiting'
       this.emit(false)
     }
-    const parsed = this.osc.push(activity.text)
-    const head = stripMarker(parsed.text).text
-    const tail = stripMarker(parsed.tail).text
-    const code = parsed.codes.length ? parsed.codes[parsed.codes.length - 1] : null
-    // Design exit() prints the exit line and only then the next prompt.
-    // The shell writes that prompt in the same chunk, after the marker.
-    const announceThenPrompt = (state: ProcState, exitCode: number, reason: PtyStateEvent['reason']) => {
-      this.phase = 'prompt'
-      this.activeAgent = null
-      if (this.kind === 'shell') this.agentSessionId = null
-      this.nativeStatus = false
-      this.emitData(head)
-      this.apply(state, exitCode, true, reason)
-      this.emitData(tail)
-    }
-    if (this.phase === 'starting' && parsed.codes.length) {
+    const { text: head, tail, codes } = this.osc.push(activity.text)
+    const code = codes.at(-1)
+    if (this.phase === 'starting' && code !== undefined) {
       this.emitData(head + tail)
       this.phase = 'armed'
       setTimeout(() => this.armLaunch(), 80)
@@ -881,7 +867,7 @@ class Session {
       this.emitData(head + tail)
       return
     }
-    if (code === null) {
+    if (code === undefined) {
       this.emitData(head + tail)
       return
     }
@@ -896,36 +882,30 @@ class Session {
       this.beginCommand()
       return
     }
-    if (this.override) {
-      const pending = this.override
-      this.override = null
-      announceThenPrompt(pending.state, pending.code, pending.reason)
-      return
-    }
-    if (this.phase !== 'command') {
+    const pending = this.override
+    if (!pending && this.phase !== 'command') {
       this.emitData(head + tail)
       return
     }
-    if (this.kind === 'shell') {
-      this.phase = 'prompt'
-      this.activeAgent = null
-      this.agentSessionId = null
-      this.shellInput = ''
+    this.override = null
+    this.enterPrompt()
+    this.emitData(head)
+    if (pending) this.apply(pending.state, pending.code, pending.reason)
+    else if (this.kind === 'shell' || code === null) {
       this.state = 'idle'
       this.exitCode = null
       this.startedAt = null
       this.emit(false)
-      this.emitData(head + tail)
-      return
-    }
-    announceThenPrompt(code === 0 ? 'exited' : 'failed', code, 'exit')
+    } else this.apply(code === 0 ? 'exited' : 'failed', code, 'exit')
+    this.emitData(tail)
   }
 
-  private apply(state: ProcState, code: number | null, announce: boolean, reason?: PtyStateEvent['reason']): void {
+  private apply(state: ProcState, code: number, reason: PtyStateEvent['reason']): void {
     this.state = state
     this.exitCode = code
-    if (announce) this.exitAnnounced = true
-    this.emit(announce, reason)
+    // A live shell can repaint at absolute coordinates (e.g. PSReadLine via
+    // ConPTY). Extra renderer output would shift the screen away from its cursor.
+    this.emit(this.phase === 'dead', reason)
   }
 
   private emit(announce: boolean, reason?: PtyStateEvent['reason']): void {

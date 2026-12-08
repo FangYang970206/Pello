@@ -127,6 +127,9 @@ try {
   })
   await check('completed agent accepts another command', async () => {
     await page.click('[data-a=tab][data-id=ready]')
+    const tab = page.locator('[data-a=tab][data-id=ready]')
+    assert.match(await tab.getAttribute('title'), /进程已退出 · 退出码 0/)
+    assert.ok(!(await page.evaluate(() => window.__awbBuffer('ready'))).includes('[进程已退出，退出码'), 'A live shell may repaint at absolute coordinates')
     await page.evaluate(() => window.awb.ptyWrite('ready', 'echo AWB_STILL_READY\r'))
     await page.waitForFunction(() => window.__awbBuffer('ready').includes('AWB_STILL_READY'))
     await page.waitForSelector('[data-a=tab][data-id=ready][data-state=exited]')

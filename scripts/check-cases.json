@@ -52,6 +52,7 @@
     "windows-icon-check",
     "shell-profile-check",
     "terminal-check",
+    "terminal-cmd-check",
     "terminal-close-shortcut-check",
     "terminal-input-check",
     "terminal-search-check",

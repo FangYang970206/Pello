@@ -6,6 +6,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import type { OsKind, ShellKind } from '../shared/types'
 import { localShell } from './local-shells'
+import { cmdTerminalEnvironment } from './osc'
 import { terminalContextShell } from './terminal-context-shell'
 import { applyStartupEnvironment, receiveRemoteEnv, withExecutorEnvironment } from './executor-env'
 
@@ -243,11 +244,22 @@ export function sshBatchArgs(host: { user: string; addr: string; port: number; a
   return ['-T', '-o', 'BatchMode=yes', ...sshArgs(host, remote).filter((a) => a !== '-tt')]
 }
 
-export function remoteBootstrap(platform: OsKind, cwd: string, token = '', hasEnvironment = false): string[] {
+export function remoteBootstrap(platform: OsKind, cwd: string, token = '', hasEnvironment = false, shell?: ShellKind): string[] {
   if (platform === 'linux') {
     const rc = Buffer.from(bashRc() + (hasEnvironment ? receiveRemoteEnv(platform, true) : '')).toString('base64')
     const script = `export AWB_CWD=${bashQuote(cwd)} PELLO_CONTEXT_TOKEN=${bashQuote(token)}; exec bash --noprofile --rcfile <(printf %s ${rc} | base64 -d) -i`
     return ['bash', '-lc', script]
+  }
+  if (shell === 'cmd') {
+    const markers = Object.entries(cmdTerminalEnvironment()).map(([name, value]) => `$env:${name} = ${psQuote(value)}`).join('\n')
+    const script = `
+if (Test-Path -LiteralPath ${psQuote(cwd)}) { Set-Location -LiteralPath ${psQuote(cwd)} }
+${hasEnvironment ? receiveRemoteEnv(platform, true) : ''}
+${markers}
+& $env:ComSpec /Q /V:ON
+exit $LASTEXITCODE
+`
+    return ['powershell.exe', '-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', script]
   }
   const script = `
 $Global:__awb_ready = $true

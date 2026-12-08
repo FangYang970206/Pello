@@ -29,20 +29,47 @@ try {
   await page.click('[data-a=quick]')
   terminal = await page.locator('[data-type=term][data-a=pane]').getAttribute('data-id')
   await page.waitForFunction((id) => /π[^\n]*gpt-5\.2/i.test(window.__awbBuffer?.(id) || ''), terminal, { timeout: 15000 })
-  const oldClipboard = await app.evaluate(({ clipboard }) => clipboard.readText())
-  try {
-    const text = 'BEGIN_OMP_PASTE\n' + '0123456789 ABC 中文 🧪\n'.repeat(5000) + 'END_OMP_PASTE'
-    await app.evaluate(({ clipboard }, text) => clipboard.writeText(text), text)
-    const input = page.locator(`[data-term="${terminal}"] textarea`)
-    const start = performance.now()
-    await input.press('Control+v')
-    await page.waitForFunction((id) => /Pasted 5,?002 lines/.test(window.__awbBuffer?.(id) || ''), terminal, { timeout: 20000 })
-    const elapsed = Math.round(performance.now() - start)
-    console.log(`OMP rendered a ${Buffer.byteLength(text)} byte paste in ${elapsed} ms`)
-    await input.press('Escape')
-    await page.waitForFunction((id) => window.__awbBuffer?.(id)?.includes('📄 #1'), terminal)
-    if (!systemConpty) assert.ok(elapsed <= 5000, 'OMP should render a large paste promptly')
-  } finally { await app.evaluate(({ clipboard }, text) => clipboard.writeText(text), oldClipboard) }
+  const input = page.locator(`[data-term="${terminal}"] textarea`)
+  if (process.argv.includes('--exit-only')) {
+    assert.equal(process.platform, 'win32', 'The exit regression uses Windows PowerShell')
+    const tab = page.locator(`[data-a=tab][data-id="${terminal}"]`)
+    const prompt = `PS ${project}>`
+    const command = "Write-Output ('PELLO_CWD=' + $PWD.Path)"
+    await input.focus()
+    await page.keyboard.type('/exit')
+    await input.press('Enter')
+    await tab.and(page.locator('[data-state=exited]')).waitFor()
+    await page.waitForFunction(({ terminal, prompt }) => window.__awbBuffer(terminal).trimEnd().endsWith(prompt), { terminal, prompt })
+    assert.match(await tab.getAttribute('title'), /退出码 0/)
+
+    await page.keyboard.type(command)
+    await page.waitForFunction(({ terminal, command }) => window.__awbBuffer(terminal).includes(command), { terminal, command })
+    const lines = await page.evaluate((terminal) => window.__awbBuffer(terminal).split('\n').map((line) => line.trimEnd()), terminal)
+    assert.ok(lines.includes(`${prompt} ${command}`), 'PowerShell must draw input on its prompt row after Oh My Pi exits')
+    await input.press('Enter')
+    await page.waitForFunction(({ terminal, project }) => window.__awbBuffer(terminal).split('\n').includes(`PELLO_CWD=${project}`), { terminal, project })
+
+    await page.waitForFunction(({ terminal, prompt }) => window.__awbBuffer(terminal).trimEnd().endsWith(prompt), { terminal, prompt })
+    await page.keyboard.type('exit 7')
+    await input.press('Enter')
+    await page.waitForFunction((terminal) => window.__awbBuffer(terminal).includes('[进程已退出，退出码 7]'), terminal)
+    assert.match(await tab.getAttribute('title'), /退出码 7/)
+    console.log('PASS Oh My Pi exit preserves PowerShell prompt, command echo, working directory, and exit status')
+  } else {
+    const oldClipboard = await app.evaluate(({ clipboard }) => clipboard.readText())
+    try {
+      const text = 'BEGIN_OMP_PASTE\n' + '0123456789 ABC 中文 🧪\n'.repeat(5000) + 'END_OMP_PASTE'
+      await app.evaluate(({ clipboard }, text) => clipboard.writeText(text), text)
+      const start = performance.now()
+      await input.press('Control+v')
+      await page.waitForFunction((id) => /Pasted 5,?002 lines/.test(window.__awbBuffer?.(id) || ''), terminal, { timeout: 20000 })
+      const elapsed = Math.round(performance.now() - start)
+      console.log(`OMP rendered a ${Buffer.byteLength(text)} byte paste in ${elapsed} ms`)
+      await input.press('Escape')
+      await page.waitForFunction((id) => window.__awbBuffer?.(id)?.includes('📄 #1'), terminal)
+      if (!systemConpty) assert.ok(elapsed <= 5000, 'OMP should render a large paste promptly')
+    } finally { await app.evaluate(({ clipboard }, text) => clipboard.writeText(text), oldClipboard) }
+  }
 } catch (error) {
   console.error(await page.evaluate((id) => window.__awbBuffer?.(id)?.slice(-3500), terminal))
   throw error

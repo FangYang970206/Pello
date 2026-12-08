@@ -727,6 +727,7 @@ export const en: Record<string, string> = {
   "正在运行": "Running",
   "执行失败 · 退出码 {{0}}": "Execution failed · exit code {{0}}",
   "终端已退出 · 退出码 {{0}}": "Terminal exited · exit code {{0}}",
+  "进程已退出 · 退出码 {{0}}": "Process exited · exit code {{0}}",
   "正在启动": "Starting",
   "上传中": "Uploading",
   "上传已取消": "Upload cancelled",

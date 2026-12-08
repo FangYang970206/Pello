@@ -14,14 +14,12 @@ async function waitFor(selector: string, timeout = 8000): Promise<HTMLElement> {
   throw new Error(`找不到 ${selector}`)
 }
 
-function assertExitOrder(name: string): void {
+function assertReturnedToPrompt(name: string): void {
   const pane = [...document.querySelectorAll('.pane')].find((node) => !node.hasAttribute('hidden') && node.querySelector('.xterm') && (node as HTMLElement).offsetWidth > 0)
   const id = pane?.getAttribute('data-id') || ''
   const text = window.__awbBuffer?.(id) || ''
-  const mark = '[进程已退出，退出码'
-  const at = text.lastIndexOf(mark)
-  if (at < 0) throw new Error(`${name} 没有退出提示`)
-  if (!text.slice(at).includes('$')) throw new Error(`${name} 提示符不在退出码之后`)
+  if (!$(".tab.on [data-a=tab]")?.title.includes('退出码')) throw new Error(`${name} 标签没有退出码`)
+  if (!text.trimEnd().endsWith('$')) throw new Error(`${name} 未返回 Shell 提示符`)
 }
 
 function assertReview(name: string): void {
@@ -288,7 +286,7 @@ export async function runTour(): Promise<void> {
     click('[data-a=nt-ok]')
     await sleep(600)
     await shot('v4_12_term_corp')
-    assertExitOrder('v4_exit_banner')
+    assertReturnedToPrompt('v4_exit_banner')
     await shot('v4_exit_banner')
     click('[data-a=settings]')
     await waitFor('[data-a=sec][data-id=agents]')
@@ -317,7 +315,7 @@ export async function runTour(): Promise<void> {
     click('[data-a=back]')
     await waitFor('.center')
     await sleep(300)
-    assertExitOrder('v4_37_light_workspace')
+    assertReturnedToPrompt('v4_37_light_workspace')
     await shot('v4_37_light_workspace')
     const again = $('[data-a=diff]')
     if (again) {

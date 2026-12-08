@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import ts from 'typescript'
+import { loadTypeScript } from './fixtures/load-ts.mjs'
 
 const source = fs.readFileSync(new URL('../src/main/program-status.ts', import.meta.url), 'utf8')
 const { ProgramStatus } = await import(`data:text/javascript;base64,${Buffer.from(ts.transpile(source, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext })).toString('base64')}`)
@@ -21,6 +22,22 @@ const oversized = '\x1b]7501;' + 'x'.repeat(17000)
 assert.equal(parser.push(oversized).text, oversized)
 assert.deepEqual(parser.push('no output means nothing about state').states, [])
 console.log('PASS native CLI status protocols, all packet splits, capability query, child-report isolation, unrelated escapes and bounded buffering')
+
+const { cmdTerminalEnvironment, OscStrip } = await loadTypeScript(new URL('../src/main/osc.ts', import.meta.url))
+const cmd = cmdTerminalEnvironment()
+const cmdPrompt = cmd.PROMPT.slice(0, cmd.PROMPT.indexOf('$P')).replaceAll('$E', '\x1b')
+const cmdExit = `${cmd.PELLO_CMD_EXIT_PREFIX}7${cmd.PELLO_CMD_EXIT_SUFFIX}`
+const stream = `AWB_EC:44\r\n${cmdExit}\r\n${cmdPrompt}C:\\Project>${cmdPrompt}C:\\Project>`
+for (let at = 0; at <= stream.length; at++) {
+  const parser = new OscStrip()
+  const records = [parser.push(stream.slice(0, at)), parser.push(stream.slice(at))]
+  assert.deepEqual(records.flatMap(({ codes }) => codes), [7, null], `CMD prompt and exit metadata at split ${at}`)
+  assert.equal(records.map(({ text, tail }) => text + tail).join(''), 'AWB_EC:44\r\n\r\nC:\\Project>C:\\Project>')
+}
+const beforeCmdPrompt = new OscStrip()
+assert.deepEqual(beforeCmdPrompt.push(cmdExit).codes, [], 'Exit metadata waits for a real CMD prompt')
+assert.deepEqual(beforeCmdPrompt.push(cmdPrompt).codes, [7])
+console.log('PASS CMD prompt codes, ordinary marker-like output, and preserved newlines across packet splits')
 
 const lifecycleSource = fs.readFileSync(new URL('../src/main/agent-lifecycle.ts', import.meta.url), 'utf8')
 const { claudeLifecycle, submittedAgent, nativeAgent } = await import(`data:text/javascript;base64,${Buffer.from(ts.transpile(lifecycleSource, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext })).toString('base64')}`)

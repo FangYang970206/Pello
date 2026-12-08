@@ -1,14 +1,26 @@
-const MARK = '\x1b]777;awb;prompt;'
+const PROMPT = ']777;awb;prompt;'
+const MARK = '\x1b' + PROMPT
+const CMD_PROMPT = 'cmd'
+const CMD_EXIT = 'cmd-exit:'
+
+export function cmdTerminalEnvironment(prompt = '$P$G'): Record<string, string> {
+  return {
+    PROMPT: `$E${PROMPT}${CMD_PROMPT}$E\\${prompt}$E]133;B$E\\`,
+    PELLO_CMD_EXIT_PREFIX: MARK + CMD_EXIT,
+    PELLO_CMD_EXIT_SUFFIX: '\x07'
+  }
+}
 
 /** Pull AWB prompt markers out of a pty chunk without holding unrelated escapes. */
 export class OscStrip {
   private pending = ''
+  private cmdExitCode: number | null = null
 
-  push(chunk: string): { text: string; tail: string; codes: number[] } {
+  push(chunk: string): { text: string; tail: string; codes: (number | null)[] } {
     this.pending += chunk
     let text = ''
     let tail = ''
-    const codes: number[] = []
+    const codes: (number | null)[] = []
     const take = (value: string) => {
       if (!value) return
       if (codes.length) tail += value
@@ -47,12 +59,19 @@ export class OscStrip {
         this.pending = this.pending.slice(at)
         break
       }
-      const num = Number(rest.slice(0, end).trim())
-      if (!Number.isNaN(num)) codes.push(num)
-      // A later marker means the previous "tail" was still command output.
-      if (codes.length > 1) {
-        text += tail
-        tail = ''
+      const payload = rest.slice(0, end).trim()
+      if (payload.startsWith(CMD_EXIT)) {
+        const code = payload.slice(CMD_EXIT.length)
+        this.cmdExitCode = /^-?\d+$/.test(code) ? Number(code) : null
+      } else {
+        const code = payload === CMD_PROMPT ? this.cmdExitCode : Number(payload)
+        this.cmdExitCode = null
+        if (code === null || !Number.isNaN(code)) {
+          // A later prompt means the previous "tail" was still command output.
+          text += tail
+          tail = ''
+          codes.push(code)
+        }
       }
       this.pending = rest.slice(end + skip)
     }
