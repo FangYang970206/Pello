@@ -11,9 +11,9 @@
 
 Pello is a desktop workbench for coding agents on local and SSH projects. It organizes work by **Project → Session → Multiple Terminals and Tabs**, so you can run several agents, work on separate tasks, and review code changes in the same place.
 
-[Download for Windows x64](https://github.com/FangYang970206/Pello/releases/latest) · [Illustrated guides (Chinese)](https://github.com/FangYang970206/Pello/wiki/Home) · [Changelog](CHANGELOG.md) · [Report an issue](https://github.com/FangYang970206/Pello/issues)
+[Download for Windows x64](https://github.com/FangYang970206/Pello/releases/latest) · [Changelog](CHANGELOG.md) · [Report an issue](https://github.com/FangYang970206/Pello/issues)
 
-![Terminal and source editor side by side in Pello](assets/tutorials/11-split-3.jpg)
+![Terminal and source editor side by side in Pello](assets/screenshots/workspace-split.jpg)
 
 ```text
 Project (local or SSH directory, with pinning)
@@ -36,5 +36,3 @@ Project (local or SSH directory, with pinning)
 1. Download the Windows x64 installer or ZIP, then install or extract and launch Pello.
 2. Click the plus button beside **Projects** in the sidebar and choose a local or SSH project directory.
 3. Click the plus button on the project row and pick an installed, authenticated agent CLI or **Shell only** to start your first session.
-
-Visit the [Pello Wiki](https://github.com/FangYang970206/Pello/wiki/Home) for animated walkthroughs and step-by-step instructions in Chinese.
