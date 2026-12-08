@@ -8,9 +8,9 @@ import { parse as parseJson, modify, applyEdits, type ParseError } from 'jsonc-p
 import { parse as parseYaml, parseDocument } from 'yaml'
 import { unzipSync } from 'fflate'
 import type { Executor, ResourceTarget, ResourceItem, ResourcePage, ResourceResult, ResourceDetail, ResourceSourceItem } from '../shared/types'
-import { setTomlValue } from './resource-config'
+import { setTomlValue, writeTomlEntry } from './resource-config'
 import { mcpImportEntry, readMcpImport } from './mcp-import'
-import { SKILL_PACKAGE_BYTES, SKILL_PACKAGE_FILES, SKILL_TRANSFER_BYTES } from './skill-package'
+import { SKILL_PACKAGE_BYTES, SKILL_PACKAGE_FILES, SKILL_PUBLICATION_DIR, SKILL_TRANSFER_BYTES } from './skill-package'
 
 type ObjectValue = Record<string, unknown>
 type SkillImport = { folder: string; name: string; description: string; path: string }
@@ -21,7 +21,6 @@ const object = (value: unknown): ObjectValue => {
 const namePattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const CONFIG_BYTES = 32 * 1024 * 1024
 const message = (error: unknown) => error instanceof Error ? error.message : String(error)
-export class ResourceDuplicate extends Error {}
 function mcpDescription(value: ObjectValue): string {
   if (typeof value.url === 'string') {
     try { const url = new URL(value.url); return `${url.protocol}//${url.host}${url.pathname}` } catch { return t("无效 URL") }
@@ -127,6 +126,7 @@ const localFiles: ResourceFiles = {
         const file = path.join(folder, 'SKILL.md')
         if (fs.existsSync(file) || fs.existsSync(file + '.awb-disabled')) { yield file; return }
         for (const entry of fs.readdirSync(folder, { withFileTypes: true })) {
+          if (SKILL_PUBLICATION_DIR.test(entry.name)) continue
           if (entry.isDirectory() || entry.isSymbolicLink()) yield* scan(path.join(folder, entry.name), withinRoots ? root || real : undefined)
         }
       } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') errors.push(`${folder}: ${message(error)}`) }
@@ -420,7 +420,7 @@ export class ResourceManager {
     this.busy = true
     try { return [...new Set(agents)].map((agent) => {
       try { run(this.target(targets, agent)); return { agent, ok: true } }
-      catch (error) { return { agent, ok: false, error: message(error), ...(error instanceof ResourceDuplicate ? { skipped: true } : {}) } }
+      catch (error) { return { agent, ok: false, error: message(error) } }
     }) } finally { this.busy = false }
   }
   scanMcp(source: string) {
@@ -480,9 +480,9 @@ export class ResourceManager {
       if (!target.mcpPath) throw new Error(t("请先设置这个 Agent 的 MCP 配置路径"))
       const before = this.files.read(target.mcpPath), parsed = parseConfig(target, before)
       const { keys: activeKeys, servers, v2 } = mcpRoot(target, parsed)
+      const parkedServers = object(parsed.awbDisabledMcp || {})
       const parked = !enabled && target.format === 'standard' && target.id !== 'pi' && target.id !== 'omp'
       const keys = parked ? ['awbDisabledMcp'] : activeKeys
-      if (Object.hasOwn(servers, name) || Object.hasOwn(object(parsed.awbDisabledMcp || {}), name)) throw new ResourceDuplicate(t("已存在同名 MCP，保留原配置"))
       let value: ObjectValue
       if (target.format === 'codex') value = { ...(remote ? { url: config.url, ...(config.headers ? { http_headers: config.headers } : {}) } : { command: config.command, args: config.args || [], ...(config.env ? { env: config.env } : {}) }), ...(!enabled ? { enabled: false } : {}) }
       else if (target.format === 'opencode') value = { ...(remote ? { type: 'remote', url: config.url, ...(config.headers ? { headers: config.headers } : {}) } : { type: 'local', command: [config.command, ...(config.args as string[] || [])], ...(config.env ? { environment: config.env } : {}) }), ...(v2 ? { disabled: !enabled } : { enabled }) }
@@ -490,13 +490,17 @@ export class ResourceManager {
       if (!enabled && !parked && target.format === 'standard') value.enabled = false
       let next: string
       if (target.format === 'codex') {
-        // Append a new table to preserve comments, ordering and unrelated settings.
-        next = before + '\n' + stringifyToml({ mcp_servers: { [name]: value } })
+        const source = Object.hasOwn(parkedServers, name) ? writeTomlEntry(before, 'awbDisabledMcp', name) : before
+        next = writeTomlEntry(source, 'mcp_servers', name, value)
         toml(next)
       } else {
         const bom = before.startsWith('\ufeff') ? '\ufeff' : ''
-        const source = before.replace(/^\ufeff/, '') || '{}'
-        next = bom + applyEdits(source, modify(source, [...keys, name], value, { formattingOptions: { insertSpaces: true, tabSize: 2, eol: before.includes('\r\n') ? '\r\n' : '\n' } }))
+        let source = before.replace(/^\ufeff/, '') || '{}'
+        const options = { formattingOptions: { insertSpaces: true, tabSize: 2, eol: before.includes('\r\n') ? '\r\n' : '\n' } }
+        const other = parked ? servers : parkedServers
+        const otherKeys = parked ? activeKeys : ['awbDisabledMcp']
+        if (Object.hasOwn(other, name)) source = applyEdits(source, modify(source, [...otherKeys, name], undefined, options))
+        next = bom + applyEdits(source, modify(source, [...keys, name], value, options))
         json(next)
       }
       this.files.write(target.mcpPath, before, next)
@@ -504,42 +508,6 @@ export class ResourceManager {
   }
   scanSkills(source: string): ResourceSourceItem[] {
     return this.withSkills(source, (skills, rejected) => [...skills.map(({ name, description, path }) => ({ id: name, name, description, path })), ...rejected])
-  }
-  importSkills(targets: ResourceTarget[], source: string, agents: string[], names?: string[]): ResourceResult[] {
-    return this.withSkills(source, (discovered, rejected) => {
-      const skills = names ? discovered.filter((skill) => names.includes(skill.name)) : discovered
-      if (!names && !skills.length && rejected[0]?.error) throw new Error(rejected[0].error)
-      if (!skills.length || (names && names.some((name) => !discovered.some((skill) => skill.name === name)))) throw new Error(t("请选择扫描结果中的 Skill"))
-      const results = this.distribute(targets, agents, (target) => {
-        if (!target.skillPath) throw new Error(t("请先设置这个 Agent 的 Skill 目录"))
-        fs.mkdirSync(target.skillPath, { recursive: true })
-        const root = fs.realpathSync(target.skillPath)
-        for (const skill of skills) if (fs.existsSync(path.join(root, skill.name))) throw new Error(t("已存在 {{0}}，保留原文件", skill.name))
-        const prepared: { temp: string; dest: string }[] = [], installed: string[] = []
-        try {
-          for (const skill of skills) {
-            const temp = path.join(root, `.awb-${randomUUID()}`), dest = path.join(root, skill.name)
-            prepared.push({ temp, dest }); fs.cpSync(skill.folder, temp, { recursive: true, errorOnExist: true, force: false })
-          }
-          for (const item of prepared) {
-            if (fs.existsSync(item.dest)) throw new Error(t("目标目录已变化，请刷新后重试"))
-            fs.renameSync(item.temp, item.dest); installed.push(item.dest)
-          }
-        } catch (error) { for (const dest of installed) removeInside(root, dest); throw error }
-        finally { for (const { temp } of prepared) removeInside(root, temp) }
-      })
-      return skills.length === 1 ? results : results.flatMap((result) => skills.map((skill) => ({ ...result, name: skill.name })))
-    })
-  }
-  async installSkill(rootPath: string, folder: string, name: string, publish: (root: string, stage: string, name: string) => Promise<unknown>) {
-    fs.mkdirSync(rootPath, { recursive: true })
-    const root = fs.realpathSync(rootPath), dest = path.join(root, name)
-    if (fs.lstatSync(dest, { throwIfNoEntry: false })) throw new ResourceDuplicate(t("已存在 {{0}}，保留原文件", name))
-    const temp = fs.mkdtempSync(path.join(root, '.awb-'))
-    try {
-      fs.cpSync(folder, temp, { recursive: true, errorOnExist: true, force: false })
-      await publish(root, path.basename(temp), name)
-    } finally { removeInside(root, temp) }
   }
   withSkills<T>(source: string, operation: (skills: SkillImport[], rejected: ResourceSourceItem[]) => T,
     options?: { restoreDisabledManifest?: boolean; transferred?: boolean }): T {

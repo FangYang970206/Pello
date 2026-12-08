@@ -79,7 +79,7 @@ export interface ResourceTarget extends ResourcePaths { id: string; name: string
 export interface ResourceItem { name: string; description: string; path: string; transport?: string; enabled?: boolean }
 export interface ResourceDetail extends ResourceItem { content: string; notice?: string }
 export interface ResourcePage { items: ResourceItem[]; total: number; page: number; pages: number; errors: string[] }
-export interface ResourceResult { agent: string; hostId?: string; ok: boolean; skipped?: boolean; error?: string; name?: string; id?: string }
+export interface ResourceResult { agent: string; hostId?: string; ok: boolean; error?: string; name?: string; id?: string }
 export interface ResourceSourceItem { id: string; name: string; path: string; description?: string; enabled?: boolean; error?: string }
 
 export interface Project {

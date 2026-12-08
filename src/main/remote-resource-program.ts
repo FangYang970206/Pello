@@ -1,6 +1,7 @@
 import type { OsKind } from '../shared/types'
 import { t } from '../shared/i18n'
 import { psQuote } from './platform'
+import { SKILL_PUBLICATION_DIR } from './skill-package'
 
 function localize(program: string, quote: (text: string) => string) {
   const messages: Record<string, string> = {
@@ -17,11 +18,12 @@ function localize(program: string, quote: (text: string) => string) {
 }
 
 const linux = String.raw`
-import hashlib, json, os, stat, sys, tempfile
+import hashlib, json, os, re, stat, sys, tempfile
 
 q = json.loads(sys.stdin.readline())
 op = q['op']
 limit = 32 * 1024 * 1024
+publication_dir = re.compile(${JSON.stringify(SKILL_PUBLICATION_DIR.source)})
 
 def read(file, links=True):
     try:
@@ -104,7 +106,7 @@ try:
                     skills.append(file)
                 else:
                     del files[file], files[file + '.awb-disabled']
-                    pending.extend(item.path for item in os.scandir(folder) if item.is_dir())
+                    pending.extend(item.path for item in os.scandir(folder) if item.is_dir() and not publication_dir.fullmatch(item.name))
             except FileNotFoundError:
                 continue
             except OSError as error:
@@ -133,7 +135,7 @@ try:
                     if name: found.append([os.path.join(folder, name), os.path.join(real, name)])
                     else:
                         with os.scandir(folder) as entries:
-                            pending.extend(entry.path for entry in entries if entry.is_dir(follow_symlinks=False))
+                            pending.extend(entry.path for entry in entries if entry.is_dir(follow_symlinks=False) and not publication_dir.fullmatch(entry.name))
                 except (FileNotFoundError, NotADirectoryError):
                     continue
         print(json.dumps(found, ensure_ascii=False))
@@ -238,7 +240,7 @@ switch($q.op){
         $f=Join-Path $d 'SKILL.md'
         try{$r=read $f;if(!$r.ContainsKey('content')){$r=read ($f+'.awb-disabled')}}catch{$r=@{path=$f;error=$_.Exception.Message}}
         if($r.ContainsKey('content') -or $r.error){$files[$r.path]=$r;$skills.Add($f);$bytes+=$r.content.Length}
-        else{Get-ChildItem -LiteralPath $i.FullName -Directory -Force|%{$dirs.Push($_.FullName)}}
+        else{Get-ChildItem -LiteralPath $i.FullName -Directory -Force|? Name -CNotMatch ${psQuote(SKILL_PUBLICATION_DIR.source)}|%{$dirs.Push($_.FullName)}}
       }catch [Management.Automation.ItemNotFoundException]{}catch{$errors.Add($_.Exception.Message)}
       if($bytes -gt 32MB){throw 'PELLO_RESOURCE_SNAPSHOT'}
    }
@@ -261,7 +263,7 @@ switch($q.op){
          if(!$candidate.PSIsContainer -and !($candidate.Attributes -band 1024)){$manifest=$candidate;break}
        }
        if($manifest){$found.Add(@((Join-Path $d $manifest.Name),(Join-Path $real $manifest.Name)))}
-       else{Get-ChildItem -LiteralPath $d -Force -Directory|Where-Object {!($_.Attributes -band 1024)}|ForEach-Object {$dirs.Push($_.FullName)}}
+       else{Get-ChildItem -LiteralPath $d -Force -Directory|Where-Object {!($_.Attributes -band 1024) -and ($_.Name -cnotmatch ${psQuote(SKILL_PUBLICATION_DIR.source)})}|ForEach-Object {$dirs.Push($_.FullName)}}
      }
    }
    out @($found.ToArray())

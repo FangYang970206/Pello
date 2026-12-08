@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { promisify } from 'node:util'
 import { psQuote } from './platform'
-import { treePath, type Target } from './project-paths'
+import { cleanRelative, validateEntryName, type Target } from './project-paths'
 import { openRemoteStream } from './ssh'
 
 // Versions exclude the top entry's name and ctime so a rename preserves the version.
@@ -200,10 +200,18 @@ finally: os.close(source_fd)
   await command(target, ['python3', '-c', script], signal, JSON.stringify([target.cwd, source, destination, stage, directory ? 'd' : 'f']))
 }
 
+function publicationPath(target: Target, path: string): string {
+  const relative = cleanRelative(path)
+  if (!relative) throw new Error(t("不能替换项目根目录"))
+  // The entry may not exist yet. The platform commands check each parent
+  // without following links and access the leaf only from the checked parent.
+  for (const name of relative.split('/')) validateEntryName(name, target.platform)
+  return relative
+}
+
 /** Recursive version of a regular file or directory; refuses every linked descendant. */
 export async function treeEntryVersion(target: Target, path: string, signal: AbortSignal): Promise<string> {
-  const relative = treePath(target, path).relative
-  if (relative === '.') throw new Error(t("不能替换项目根目录"))
+  const relative = publicationPath(target, path)
   const name = relative.split('/').at(-1)!
   const args = target.platform === 'windows'
     ? ['powershell.exe', '-NoProfile', '-OutputFormat', 'Text', '-Command', `$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); ${WINDOWS_ENTRY()}; ${windowsParent(target, relative)}; Get-AwbEntryVersion (Join-Path $parent ${psQuote(name)})`]
@@ -275,8 +283,8 @@ finally:
 
 /** Publish a completed sibling stage. Linux exchanges atomically; Windows keeps a rollback backup. */
 export async function publishRemoteStage(target: Target, path: string, stage: string, expected: string): Promise<string | undefined> {
-  const relative = treePath(target, path).relative
-  if (relative === '.' || !/^\.awb-upload-tree-[a-f0-9-]{36}$/.test(stage)) throw new Error(t("替换路径无效"))
+  const relative = publicationPath(target, path)
+  if (!/^\.awb-upload-tree-[a-f0-9-]{36}$/.test(stage)) throw new Error(t("替换路径无效"))
   const name = relative.split('/').at(-1)!
   const backup = stage.replace('tree-', 'backup-')
   let args: string[]
@@ -295,8 +303,8 @@ try {
 } catch {
   $reason=$_
   if($moved -and -not $published) {
-    if(Test-Path -LiteralPath $dest) { throw (${psQuote(t("替换失败，原对象保留于 "))}+$backup) }
-    Move-AwbEntry $backup $dest; $moved=$false
+    try { Move-AwbEntry $backup $dest; $moved=$false }
+    catch { throw (${psQuote(t("替换失败，原对象保留于 "))}+$backup) }
   }
   throw $reason
 } finally {
@@ -323,10 +331,15 @@ try:
     if expected == 'absent': move(1)
     else:
         move(2); old_in_stage = True
-        if entry_version(parent, stage) != expected:
-            if entry_version(parent, name) != staged: raise ValueError(${JSON.stringify(t("目标正在更改，原对象保留于 "))} + stage)
-            move(2); old_in_stage = False
-            raise ValueError(${JSON.stringify(t("目标已更改，原对象已保留"))})
+        try:
+            if entry_version(parent, stage) != expected: raise ValueError(${JSON.stringify(t("目标已更改，原对象已保留"))})
+        except Exception:
+            try:
+                if entry_version(parent, name) != staged: raise ValueError()
+                move(2); old_in_stage = False
+            except Exception:
+                raise ValueError(${JSON.stringify(t("替换失败，原对象保留于 "))} + os.path.join(root, os.path.dirname(relative), stage))
+            raise
         try:
             remove_entry(parent, stage); old_in_stage = False
         except Exception:

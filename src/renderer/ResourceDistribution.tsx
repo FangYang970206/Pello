@@ -160,13 +160,14 @@ export function ResourceDistribution({ kind, state, current, currentValid, onRef
             </>}
           {kind === 'skills' ? <>
             {sourceMode === 'local' ? <p className={`resource-help${source ? ' mono' : ''}`}>{source || t("请选择文件夹或 ZIP，将递归扫描所有 SKILL.md 所在目录。")}</p> : null}
-            <p className="resource-help">{t("保留 scripts、references 等附属文件。同名 Skill 不覆盖。导入上限为 100 MB、10000 个文件。")}</p>
+            <p className="resource-help">{t("保留 scripts、references 等附属文件。导入上限为 100 MB、10000 个文件。")}</p>
           </> : null}
           {sourceItems.length ? <ResourceImportPreview key={source} items={sourceItems} selected={selectedItems} onChange={setSelectedItems} disabled={busy} namesOnly={kind === 'skills' && sourceMode === 'agent'} /> : null}
         </>}
       </fieldset> : null}
       {step === 2 ? <div className="resource-destinations">
         <p className="resource-help">{t("可同时选择多台机器，并分别勾选每台机器的执行器。")}</p>
+        <p className="resource-help">{kind === 'skills' ? t("同名 Skill 将被整体替换。") : t("同名 MCP 配置将被覆盖。")}</p>
         {state.hosts.map((host) => {
           const choices = agents.map((agent) => {
             const scope = { hostId: host.id, executorId: agent.id }, template = executorTemplate(state, host.id, agent.id)
@@ -204,10 +205,10 @@ export function ResourceDistribution({ kind, state, current, currentValid, onRef
         {results.map((row) => {
           const host = state.hosts.find((entry) => entry.id === row.hostId)
           return <div className="resource-result-row" key={JSON.stringify([row.hostId, row.agent, row.id || row.name])}>
-          <Icon name={row.ok || row.skipped ? 'check' : 'info'} />
+          <Icon name={row.ok ? 'check' : 'info'} />
           <div><b>{host ? hostDisplayName(host) : row.hostId} · {agents.find((agent) => agent.id === row.agent)?.name || row.agent}</b>
-            <p className={row.ok || row.skipped ? 'resource-help' : 'file-error'}>{row.name || format} · {row.ok ? t("添加成功") : row.error}</p></div>
-          {row.ok || row.skipped ? null : <button type="button" className="btn ghost settings-link" disabled={busy} onClick={() => void distribute(row)}>{t("重试")}</button>}
+            <p className={row.ok ? 'resource-help' : 'file-error'}>{row.name || format} · {row.ok ? t("添加成功") : row.error}</p></div>
+          {row.ok ? null : <button type="button" className="btn ghost settings-link" disabled={busy} onClick={() => void distribute(row)}>{t("重试")}</button>}
           </div>
         })}
       </div> : null}

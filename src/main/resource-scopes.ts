@@ -5,11 +5,11 @@ import { executorTemplate } from '../shared/executor'
 import { t } from '../shared/i18n'
 import { PRESETS, type Database, type Host, type ResourceItem, type ResourceResult, type ResourceScope, type ResourceSourceItem, type ResourceTarget } from '../shared/types'
 import { machine, resourcePath } from './executor-templates'
-import { ResourceDuplicate, ResourceManager, nativeResourceTargets } from './resources'
+import { ResourceManager, nativeResourceTargets } from './resources'
 import { readMcpImport, parseMcpImport } from './mcp-import'
 import { remoteResource, remoteSnapshot, type RemoteProfile } from './remote-resources'
-import { createTreeEntry, renameTreeEntry } from './project-tree'
-import { targetFor } from './project-paths'
+import { createTreeEntry } from './project-tree'
+import { targetFor, validateEntryName } from './project-paths'
 import { publishRemoteStage, removeRemoteStage, treeEntryVersion } from './remote-replace'
 import { uploadRemoteFile } from './remote-file'
 import { downloadSkillPackage, unpackSkillPackage } from './remote-skill-package'
@@ -208,7 +208,7 @@ export class ScopedResources {
     run: (item: T, scope: ResolvedScope, canonical: string) => Promise<void>): Promise<ResourceResult[]> {
     if (this.distributing) throw new Error(t("正在分发资源，请稍候"))
     if (!scopes.length) throw new Error(t("请选择至少一个 Code Agent"))
-    const results: ResourceResult[] = [], completed = new Map<string, Pick<ResourceResult, 'ok' | 'error' | 'skipped'>>()
+    const results: ResourceResult[] = [], completed = new Map<string, Pick<ResourceResult, 'ok' | 'error'>>()
     const unique = new Map(scopes.map((scope) => [JSON.stringify([scope.hostId, scope.executorId]), scope]))
     const targets = [...unique.values()].map((scope) => {
       try { return { scope, guard: this.guard(scope) } }
@@ -218,9 +218,9 @@ export class ScopedResources {
     this.distributing = true
     try {
       for (const { scope, guard, error: scopeError } of targets) {
-        const result = (item: T, outcome: Pick<ResourceResult, 'ok' | 'error' | 'skipped'>): ResourceResult =>
+        const result = (item: T, outcome: Pick<ResourceResult, 'ok' | 'error'>): ResourceResult =>
           ({ agent: scope.executorId, hostId: scope.hostId, name: item.name, id: item.id, ...outcome })
-        const failed = (error: unknown) => ({ ok: false, error: error instanceof Error ? error.message : String(error), skipped: error instanceof ResourceDuplicate })
+        const failed = (error: unknown) => ({ ok: false, error: error instanceof Error ? error.message : String(error) })
         let context: ResolvedScope, canonical: string, key: string
         try {
           if (scopeError) throw scopeError
@@ -259,7 +259,6 @@ export class ScopedResources {
       const { manager, publish } = await this.manager(scope, 'mcp')
       scope.guard()
       const result = manager.addMcp([scope.target], entry.name, entry.config, [scope.target.id], entry.enabled)[0]
-      if (result.skipped) throw new ResourceDuplicate(result.error)
       if (!result.ok) throw new Error(result.error)
       await publish()
     })
@@ -277,22 +276,22 @@ export class ScopedResources {
       return this.distribute('skills', skills, scopes, ({ folder, name }, scope, canonical) => this.installSkill(scope, canonical, folder, name))
     })
   }
-  private async installSkill(scope: ResolvedScope, canonical: string, folder: string, name: string) {
-    if (scope.host.id !== 'local') return this.uploadSkill(scope, canonical, folder, name)
-    await this.local.installSkill(canonical, folder, name, (root, stage, basename) => {
-      scope.guard()
-      return renameTreeEntry(targetFor(root, null), stage, basename, true)
-    })
-  }
-  private async uploadSkill({ host, guard }: ResolvedScope, root: string, folder: string, name: string) {
-    await remoteResource(host, { op: 'mkdir', path: root }, guard)
+  private async installSkill({ host, guard }: ResolvedScope, root: string, folder: string, name: string) {
+    validateEntryName(name, host.platform)
+    if (host.id === 'local') await fs.promises.mkdir(root, { recursive: true })
+    else await remoteResource(host, { op: 'mkdir', path: root }, guard)
     const target = targetFor(root, host), stage = '.awb-upload-tree-' + randomUUID()
-    if (await treeEntryVersion(target, name, AbortSignal.timeout(20000)) !== 'absent') throw new ResourceDuplicate(t("已存在 {{0}}，保留原文件", name))
+    const expected = await treeEntryVersion(target, name, AbortSignal.timeout(20000))
+    if (expected.startsWith('f:')) throw new Error(t("目标不是目录"))
     guard()
     await createTreeEntry(target, '', stage, true)
     try {
-      const archive = `.pello-skill-${randomUUID()}.zip`
-      await withSkillWorkspace(async (directory) => {
+      if (host.id === 'local') {
+        for (const entry of await fs.promises.readdir(folder)) {
+          await fs.promises.cp(path.join(folder, entry), path.join(root, stage, entry), { recursive: true, errorOnExist: true, force: false })
+        }
+      } else await withSkillWorkspace(async (directory) => {
+        const archive = `.pello-skill-${randomUUID()}.zip`
         const file = path.join(directory, archive)
         await packStagedSkill(folder, file)
         guard()
@@ -302,11 +301,13 @@ export class ScopedResources {
         await unpackSkillPackage(host, paths.join(root, stage), archive)
       })
       guard()
-      const warning = await publishRemoteStage(target, name, stage, 'absent')
-      if (warning) throw new Error(warning)
     } catch (error) {
       await removeRemoteStage(target, stage).catch(() => undefined)
       throw error
     }
+    // The publisher owns the stage once called. A failed rollback may leave the
+    // original directory there and reports its location.
+    const warning = await publishRemoteStage(target, name, stage, expected)
+    if (warning) throw new Error(warning)
   }
 }

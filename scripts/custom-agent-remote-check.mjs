@@ -132,19 +132,27 @@ try{
     { source, scopes: [scope('root'), scope('owner')], ids: previews.map((item) => item.id) })
   assert.ok(imported.every((row) => row.ok), JSON.stringify(imported))
   assert.match(wsl('cat', configs[1].mcpPath), /from-ssh/)
-  const samePath = await page.evaluate(async (paths) => {
+  const sharedMcp = `${repo}/shared-mcp.jsonc`
+  const samePath = await page.evaluate(async (sharedMcp) => {
     const { db } = await window.awb.getState()
     const original = db.templates.find((entry) => entry.hostId === 'root')
+    const owner = db.templates.find((entry) => entry.hostId === 'owner')
     const renamed = await window.awb.saveHosts(db.hosts.map((host) => host.id === 'owner' ? { ...host, name: 'Renamed SSH owner' } : host))
     if (!renamed.templateBindings.some((entry) => entry.hostId === 'owner')) throw new Error('Machine rename broke its template binding')
-    await window.awb.saveTemplate({ ...original, mcpPath: paths.owner })
     try {
+      await window.awb.saveTemplate({ ...owner, mcpPath: sharedMcp })
+      await window.awb.saveTemplate({ ...original, mcpPath: sharedMcp })
       return await window.awb.addMcp('same-path-two-hosts', { command: 'node' }, ['owner', 'root'].map((hostId) => ({ hostId, executorId: 'machine-custom' })))
-    } finally { await window.awb.saveTemplate(original) }
-  }, { owner: configs[1].mcpPath })
+    } finally {
+      await window.awb.saveTemplate(original)
+      await window.awb.saveTemplate(owner)
+    }
+  }, sharedMcp)
   assert.equal(samePath[0].ok, true)
-  // Both fixture identities use the same Linux filesystem. The second actual write sees the duplicate.
-  assert.equal(samePath[1].skipped, true)
+  // The fixture shares a filesystem across two machine identities, so the
+  // second write backs up and replaces the entry created by the first write.
+  assert.ok(samePath[1].ok, samePath[1].error)
+  assert.equal(parseJson(rootRead('cat', sharedMcp + '.awb-backup')).mcpServers['same-path-two-hosts'].command, 'node')
   console.log('PASS machine-scoped MCP list, toggle, backups, shared paths and redacted SSH file import')
 
   const archive = path.join(data, 'fixture.zip')
@@ -160,10 +168,24 @@ try{
   const listing = await page.evaluate((folder) => window.awb.browseResources('owner', folder, true), `${repo}/owner`)
   assert.ok(listing.dirs.some((item) => item.name === '.agents'))
   assert.ok(listing.files.some((item) => item.name === 'mcp.jsonc'))
+  fs.writeFileSync(archive, zipSync({
+    'zip/SKILL.md': strToU8('---\nname: team-skill\ndescription: Updated fixture\n---\nUpdated body\n'),
+    'zip/references/new.md': strToU8('Updated supporting file')
+  }))
   const repeated = await page.evaluate(({ archive, scopes }) => window.awb.importSkills(archive, scopes, ['team-skill']), { archive, scopes: [scope('owner')] })
-  assert.equal(repeated[0].ok, false)
-  assert.equal(wsl('cat', `${configs[1].skillPath}/team-skill/references/guide.md`), 'Supporting file')
-  console.log('PASS SSH Skill ZIP, shared destination deduplication, hidden paths, native toggles and conflict preservation')
+  assert.ok(repeated[0].ok, repeated[0].error)
+  assert.equal(wsl('cat', `${configs[1].skillPath}/team-skill/references/new.md`), 'Updated supporting file')
+  assert.equal(wsl('ls', `${configs[1].skillPath}/team-skill/references`), 'new.md')
+  assert.equal(rootRead('cat', `${configs[0].skillPath}/team-skill/references/guide.md`), 'Supporting file')
+  const retained = `${configs[1].skillPath}/.awb-upload-tree-00000000-0000-0000-0000-000000000000`
+  wsl('cp', '-r', `${configs[1].skillPath}/team-skill`, retained)
+  const visible = await page.evaluate(async (scope) => ({
+    listed: (await window.awb.resourceList('skills', scope, 1, 'team-skill')).items,
+    importable: await window.awb.scanAgentResources('skills', scope)
+  }), scope('owner'))
+  assert.equal(visible.listed.length, 1)
+  assert.deepEqual(visible.importable.map((item) => item.name), ['team-skill'])
+  console.log('PASS SSH Skill ZIP, shared destination deduplication, hidden paths, native toggles and whole-directory replacement')
 
   const agentSource = path.join(home, '.codex'), agentSkill = path.join(agentSource, 'skills', 'agent-to-ssh')
   fs.mkdirSync(path.join(agentSkill, 'references'), { recursive: true })

@@ -5,6 +5,7 @@ import { zip } from 'fflate'
 
 export const SKILL_PACKAGE_BYTES = 100 * 1024 * 1024
 export const SKILL_PACKAGE_FILES = 10000
+export const SKILL_PUBLICATION_DIR = /^\.awb-upload-(tree|backup)-[a-f0-9-]{36}$/
 // Internal ZIPs can be slightly larger than their contents due to headers and compression overhead.
 export const SKILL_TRANSFER_BYTES = 110 * 1024 * 1024
 

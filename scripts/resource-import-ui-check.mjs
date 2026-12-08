@@ -35,6 +35,11 @@ for (const [folder, manifest, content] of [
 }
 fs.mkdirSync(path.join(chosenSkill, 'references'))
 fs.writeFileSync(path.join(chosenSkill, 'references', 'guide.md'), 'Agent reference file')
+const oldSkillFile = path.join(home, '.claude/skills/cli-parked/old.md')
+fs.writeFileSync(oldSkillFile, 'Remove this file when replacing the Skill')
+const piMcp = path.join(home, '.pi/agent/mcp.json')
+fs.mkdirSync(path.dirname(piMcp), { recursive: true })
+fs.writeFileSync(piMcp, JSON.stringify({ mcpServers: { 'agent-chosen': { command: 'old-command', args: ['obsolete.js'] } } }))
 const agentMcpText = '{\n  // Team config\n  "mcp":{"servers":{"agent-chosen":{"type":"local","command":["node","fixture.js"],"environment":{"TOKEN":"agent-private-token"},"disabled":true},"agent-ignored":{"type":"remote","url":"https://example.invalid/mcp"},"agent-unsupported":{"type":"remote","url":"https://example.invalid/mcp","oauth":{}}}}\n}'
 fs.writeFileSync(agentConfig, agentMcpText)
 const env = { ...process.env, AWB_USER_DATA: data, AWB_RESOURCE_HOME: home }
@@ -176,7 +181,7 @@ try {
   await page.getByRole('checkbox', { name: 'Claude Code', exact: true }).check()
   await page.getByRole('checkbox', { name: 'Pi', exact: true }).check()
   await confirm.click()
-  await page.getByText(/已存在 cli-parked，保留原文件/).waitFor()
+  await page.getByText('cli-parked · 添加成功', { exact: true }).first().waitFor()
   await page.getByText(/cli-broken · SKILL.md 缺少 YAML 文档属性/).first().waitFor()
   await page.getByRole('button', { name: '完成', exact: true }).click()
   assert.ok(await addSkill.evaluate((button) => button === document.activeElement))
@@ -184,7 +189,8 @@ try {
     assert.equal(fs.readFileSync(path.join(home, root, 'cli-chosen/references/guide.md'), 'utf8'), 'Agent reference file')
     assert.equal(fs.existsSync(path.join(home, root, 'cli-ignored')), false)
   }
-  assert.equal(fs.readFileSync(path.join(home, '.claude/skills/cli-parked/SKILL.md'), 'utf8'), skill('cli-parked') + '\nExisting destination')
+  assert.equal(fs.readFileSync(path.join(home, '.claude/skills/cli-parked/SKILL.md'), 'utf8'), skill('cli-parked'))
+  assert.equal(fs.existsSync(oldSkillFile), false)
   assert.equal(fs.readFileSync(path.join(home, '.pi/agent/skills/cli-parked/SKILL.md'), 'utf8'), skill('cli-parked'))
   assert.equal(fs.readFileSync(path.join(agentSkills, 'cli-parked/SKILL.md.awb-disabled'), 'utf8'), skill('cli-parked'))
   assert.equal(fs.existsSync(path.join(agentSkills, 'cli-parked/SKILL.md')), false)
@@ -220,5 +226,5 @@ try {
   assert.deepEqual(importedMcp['agent-chosen'], { command: 'node', args: ['fixture.js'], env: { TOKEN: 'agent-private-token' }, enabled: false })
   assert.equal(importedMcp['agent-ignored'], undefined)
   assert.equal(fs.readFileSync(agentConfig, 'utf8'), agentMcpText)
-  console.log(`PASS selective Agent import at ${Number(dpi) * 100}% DPI, including native Skill folders, bound MCP settings, source switching, duplicate destinations and stale selections`)
+  console.log(`PASS selective Agent import at ${Number(dpi) * 100}% DPI, including native Skill folders, bound MCP settings, source switching, same-name replacement and stale selections`)
 } finally { await app.close() }
