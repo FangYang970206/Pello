@@ -48,7 +48,10 @@ async function launch() {
       const request = globalThis.__sidebarMenuRequest
       if (!request) return original.call(this, options)
       globalThis.__sidebarMenuRequest = null
-      globalThis.__sidebarNativeItems = this.items.filter((item) => item.type !== 'separator').map((item) => item.label)
+      globalThis.__sidebarNativeMenu = {
+        items: this.items.filter((item) => item.type !== 'separator').map((item) => item.label),
+        point: { x: options.x, y: options.y }
+      }
       if (request.action) this.items.find((item) => item.label === request.action)?.click()
       options?.callback?.()
     }
@@ -72,15 +75,23 @@ try {
     await page.keyboard.press('Escape')
   }
   const menu = async (button, action, keyboard = false) => {
-    await app.evaluate((_electron, action) => { globalThis.__sidebarMenuRequest = { action }; globalThis.__sidebarNativeItems = null }, action)
+    await app.evaluate((_electron, action) => { globalThis.__sidebarMenuRequest = { action }; globalThis.__sidebarNativeMenu = null }, action)
+    let point
     if (keyboard) await button.press('Shift+F10')
-    else await button.click({ button: 'right' })
-    let items
-    for (let attempt = 0; attempt < 30 && !items; attempt++) {
-      items = await app.evaluate(() => globalThis.__sidebarNativeItems)
-      if (!items) await page.waitForTimeout(50)
+    else {
+      await button.scrollIntoViewIfNeeded()
+      const box = await button.boundingBox()
+      point = { x: Math.floor(box.x + box.width * .8), y: Math.floor(box.y + box.height / 2) }
+      await page.mouse.click(point.x, point.y, { button: 'right' })
     }
-    assert.ok(items, 'The menu must open through Electron Menu.popup, like the file tree')
+    let opened
+    for (let attempt = 0; attempt < 30 && !opened; attempt++) {
+      opened = await app.evaluate(() => globalThis.__sidebarNativeMenu)
+      if (!opened) await page.waitForTimeout(50)
+    }
+    assert.ok(opened, 'The menu must open through Electron Menu.popup, like the file tree')
+    if (point) assert.deepEqual(opened.point, point, 'The native menu uses the mouse position within the row')
+    const { items } = opened
     if (action) assert.ok(items.includes(action), items.join(', '))
     return items
   }
@@ -133,6 +144,7 @@ try {
   assert.equal(await page.locator('.project-open').count(), 1)
   await page.locator('[data-a=proj][data-id=remote-project]').waitFor()
   assert.equal(await page.locator('.temporary-group .sidebar-session-open').count(), 2, 'Project filtering leaves temporary sessions visible')
+  assert.equal((await menu(session('session:temp-local'), null))[0], '重命名会话')
   assert.equal(await page.locator('.temporary-group [data-project-id=temp-local] .host-color-mark').getAttribute('data-color'), 'teal')
   assert.equal(await page.locator('.temporary-group [data-project-id=temp-remote] .host-color-mark').getAttribute('data-color'), 'purple')
   await tempFilter.locator('..').hover()
@@ -193,6 +205,7 @@ try {
   assert.equal(await page.locator('.sidebar-term .more').count(), 0, 'Agent entries have no ellipsis buttons')
   assert.equal((await menu(agent('native'), null, true))[0], '重命名终端')
   assert.equal(await agent('native').evaluate((node) => node === document.activeElement), true)
+  assert.equal((await menu(agent('native'), null))[0], '重命名终端')
   assert.equal(await agent('native').getAttribute('data-status'), 'waiting')
   assert.equal(await agent('failed').count(), 0)
   await agent('native').click()

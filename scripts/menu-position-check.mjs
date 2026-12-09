@@ -8,14 +8,17 @@ const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pello-menu-position-'))
 const home = path.join(data, 'home'), shots = path.resolve('output/playwright/menu-position')
 fs.mkdirSync(shots, { recursive: true })
 const files = Array.from({ length: 8 }, (_, i) => `long-filename-for-tabs-fixture-${i}.txt`)
+const machineNames = ['公司数据平台上海生产环境批处理任务执行机器', 'ProductionBuildWorkerEuropeCentral20261209'.repeat(2)]
 for (const name of files) fs.writeFileSync(path.join(data, name), 'Menu fixture\n')
+fs.writeFileSync(path.join(data, 'preview.html'), '<p>Preview context menu fixture</p>')
 for (let i = 0; i < 15; i++) {
   const folder = path.join(home, '.claude/skills', `fixture-${String(i).padStart(2, '0')}`)
   fs.mkdirSync(folder, { recursive: true })
   fs.writeFileSync(path.join(folder, 'SKILL.md'), `---\nname: fixture-${String(i).padStart(2, '0')}\ndescription: Menu placement fixture\n---\nFixture\n`)
 }
 fs.writeFileSync(path.join(data, 'workbench.json'), JSON.stringify({
-  settings: { theme: 'light', restore: false, confirmKill: false, autoCheckUpdates: false },
+  settings: { theme: 'light', language: 'zh-CN', restore: false, confirmKill: false, autoCheckUpdates: false },
+  hosts: machineNames.map((name, index) => ({ id: `machine-${index}`, name, platform: 'linux', os: 'Linux', on: false, port: 22, auth: 'key', addr: 'example.invalid', user: 'test' })),
   projects: [{ id: 'p', name: 'Menu fixture', path: data, host: 'local', agent: 'shell' }],
   workSessions: { p: [{ id: 's', name: 'Session fixture' }] }
 }))
@@ -58,7 +61,14 @@ try {
         overflow: menu.scrollHeight > menu.clientHeight + 1, viewport: { width: innerWidth, height: innerHeight } }
     }, selector)
   }
-  async function measure(name, anchor, theme, width, alignSidebar = false) {
+  async function rightClick(owner, fraction) {
+    await owner.scrollIntoViewIfNeeded()
+    const box = await owner.boundingBox()
+    const point = { x: Math.floor(box.x + box.width * fraction), y: Math.floor(box.y + box.height / 2) }
+    await page.mouse.click(point.x, point.y, { button: 'right' })
+    return point
+  }
+  async function measure(name, anchor, theme, width, point) {
     const selector = name.startsWith('skill') ? '.resource-menu[data-state=open]' : '.menu-surface:popover-open'
     const menu = page.locator(selector)
     await menu.waitFor()
@@ -73,10 +83,10 @@ try {
     // Wait for layout/focus scroll events, rather than accepting initial inline coordinates.
     await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))))
     const g = await geometry(anchor, selector), { anchor: a, menu: m, viewport: v } = g
-    const expectedX = alignSidebar ? await page.locator('.plist').evaluate((node) => node.getBoundingClientRect().left) : a.x
+    const expectedX = point?.x ?? a.x
     const x = Math.max(12, Math.min(expectedX, v.width - m.width - 12))
     const below = v.height - a.y - a.height - 12
-    const y = below >= m.height ? a.y + a.height + 4 : Math.max(12, a.y - m.height - 4)
+    const y = point ? Math.max(12, Math.min(point.y, v.height - m.height - 12)) : below >= m.height ? a.y + a.height + 4 : Math.max(12, a.y - m.height - 4)
     const label = `${name}/${theme}/${width}`
     if (Math.abs(m.x - x) > 1 || Math.abs(m.y - y) > 1 || g.overflow) failures.push(`${label}: misplaced or overflowing: ${JSON.stringify(g)}, expected ${x},${y}`)
     const key = `${name}/${width}`, baseline = baselines.get(key)
@@ -88,19 +98,76 @@ try {
     await page.waitForFunction((node) => document.activeElement === node, await anchor.elementHandle())
     assert.equal(await menu.count(), 0, `${label}: Escape dismisses the open menu`)
   }
-  async function checkNative(name, owner, command, theme, width, sidebar = false) {
+  async function checkNative(name, owner, command, theme, width, fraction, key = 'Shift+F10') {
     await app.evaluate(() => { globalThis.__nativePlacement = null })
-    await owner.press('Shift+F10')
+    let point
+    if (fraction === undefined) await owner.press(key)
+    else point = await rightClick(owner, fraction)
     const actual = await app.evaluate(async () => {
       for (let attempt = 0; attempt < 60 && !globalThis.__nativePlacement; attempt++) await new Promise((resolve) => setTimeout(resolve, 25))
       return globalThis.__nativePlacement
     })
     assert.ok(actual?.commands.includes(command), `${name} opens the native menu with ${command}`)
-    const expected = await owner.evaluate((node, sidebar) => ({ x: Math.round((sidebar ? node.closest('.plist') : node).getBoundingClientRect().left + 8), y: Math.min(innerHeight - 1, Math.round(node.getBoundingClientRect().bottom)) }), sidebar)
-    assert.deepEqual({ x: actual.x, y: actual.y }, expected)
-    assert.equal(await owner.evaluate((node) => node === document.activeElement), true)
-    measurements.push({ name, theme, width, native: actual })
+    const expected = point ?? await owner.evaluate((node) => ({ x: Math.round(node.getBoundingClientRect().left + 8), y: Math.min(innerHeight - 1, Math.round(node.getBoundingClientRect().bottom)) }))
+    // Allow one CSS pixel for rounding through physical screen coordinates at fractional DPI.
+    if (Math.abs(actual.x - expected.x) > 1 || Math.abs(actual.y - expected.y) > 1) failures.push(`${name}: native menu at ${actual.x},${actual.y}, expected ${expected.x},${expected.y}`)
+    if (fraction === undefined) assert.equal(await owner.evaluate((node) => node === document.activeElement), true)
+    measurements.push({ name, theme, width, native: actual, expected })
   }
+  async function checkMachineNames(filter, label, width) {
+    await filter.press('Enter')
+    const menu = page.locator('.sidebar-filter-menu:popover-open')
+    await menu.waitFor()
+    for (const name of machineNames) {
+      const option = menu.getByRole('menuitemcheckbox', { name, exact: true })
+      const layout = await option.evaluate((node) => {
+        const label = node.lastElementChild
+        return { width: label.clientWidth, textWidth: label.scrollWidth, height: label.clientHeight, textHeight: label.scrollHeight }
+      })
+      if (layout.textWidth > layout.width || layout.textHeight > layout.height) failures.push(`${label}/${width}: ${name} is clipped (${JSON.stringify(layout)})`)
+    }
+    await page.screenshot({ path: path.join(shots, `machine-names-${label}-${width}.png`) })
+    await page.keyboard.press('Escape')
+    assert.equal(await filter.evaluate((node) => node === document.activeElement), true)
+  }
+  const project = page.locator('[data-a=proj]'), session = page.locator('[data-a=side-session]')
+  const recent = page.locator('[data-a=agents-toggle]')
+  const projectsFilter = page.locator('.plist > .sidebar-section-heading .sidebar-machine-filter')
+  const temporaryFilter = page.locator('.temporary-group .sidebar-machine-filter')
+  await page.evaluate(() => window.awb.winResize(1024, 680))
+  await page.waitForFunction(() => innerWidth === 1024)
+  await checkNative('project-left', project, 'pin', 'light', 1024, .2)
+  await checkNative('project-right', project, 'pin', 'light', 1024, .8)
+  await checkNative('session-right', session, 'rename', 'light', 1024, .8)
+  await checkNative('session-menu-key', session, 'rename', 'light', 1024, undefined, 'ContextMenu')
+  await checkNative('file-tree-right', page.locator('[data-a=preview]').first(), 'rename', 'light', 1024, .75)
+  await checkNative('file-tab-right', page.locator('.tab.on [data-a=tab]'), 'reload', 'light', 1024, .6)
+  await checkNative('editor-right', page.locator('.file-content:visible textarea'), 'save', 'light', 1024, .6)
+  await page.locator('[data-a=rmode][data-id=snippets]').click()
+  await checkNative('snippets-right', page.locator('.snippet-list'), 'add-category', 'light', 1024, .6)
+  await page.locator('[data-a=rmode][data-id=files]').click()
+  await page.locator('[data-a=preview][data-id="preview.html"]').click()
+  await page.frameLocator('iframe.html-preview').getByText('Preview context menu fixture').waitFor()
+  await checkNative('html-preview-right', page.locator('iframe.html-preview'), 'source', 'light', 1024, .6)
+  await page.locator('.tab.on [data-a=close]').click()
+  await measure('recent-left', recent, 'light', 1024, await rightClick(recent, .2))
+  await measure('recent-right', recent, 'light', 1024, await rightClick(recent, .8))
+  await recent.press('Shift+F10'); await measure('recent-keyboard', recent, 'light', 1024)
+  await checkMachineNames(projectsFilter, 'zh-CN-projects', 1024)
+  await checkMachineNames(temporaryFilter, 'zh-CN-temporary', 1024)
+  assert.deepEqual(failures, [])
+
+  await page.click('[data-a=settings]'); await page.click('[data-a=sec][data-id=general]')
+  await page.locator('[data-set=language]').selectOption('en')
+  await page.click('[data-a=back]')
+  const resize = page.locator('.sidebar-resize')
+  for (let i = 0; i < 3; i++) await resize.press('ArrowLeft')
+  await checkMachineNames(projectsFilter, 'en-narrow-projects', 1024)
+  await checkMachineNames(temporaryFilter, 'en-narrow-temporary', 1024)
+  for (let i = 0; i < 3; i++) await resize.press('ArrowRight')
+  await page.click('[data-a=settings]'); await page.click('[data-a=sec][data-id=general]')
+  await page.locator('[data-set=language]').selectOption('zh-CN')
+  await page.click('[data-a=back]')
   for (const [width, height] of [[1024, 680], [1440, 900]]) {
     await page.evaluate(([w, h]) => window.awb.winResize(w, h), [width, height])
     await page.waitForFunction((w) => innerWidth === w, width)
@@ -150,15 +217,11 @@ try {
       await page.locator('[data-a=tabs-menu]').click()
       await compareSurface('all-tabs', '.tabs-popover', theme, width)
       await page.keyboard.press('Escape')
-      const project = page.locator('[data-a=proj]')
-      await checkNative('project', project, 'pin', theme, width, true)
-      const session = page.locator('[data-a=side-session]')
-      await checkNative('session', session, 'rename', theme, width, true)
+      await checkNative('project', project, 'pin', theme, width)
+      await checkNative('session', session, 'rename', theme, width)
       await checkNative('file-tree', page.locator('[data-a=preview]').first(), 'rename', theme, width)
-      const machineFilter = page.locator('.temporary-group .sidebar-machine-filter')
-      await machineFilter.press('Enter'); await measure('machine', machineFilter, theme, width)
-      const recent = page.locator('[data-a=agents-toggle]')
-      await recent.click({ button: 'right' }); await measure('recent', recent, theme, width, true)
+      await temporaryFilter.press('Enter'); await measure('machine', temporaryFilter, theme, width)
+      await measure('recent', recent, theme, width, await rightClick(recent, .75))
       await page.locator('[data-a=projects-toggle]').hover()
       await page.click('[data-a=newproj]')
       await compareSurface('new-project-dialog', '.dlg', theme, width)
@@ -170,5 +233,5 @@ try {
   }
   fs.writeFileSync(path.join(shots, 'geometry.json'), JSON.stringify(measurements, null, 2))
   assert.deepEqual(failures, [])
-  console.log('PASS anchored click/context/keyboard menus: identical geometry across six themes, two sizes, scrolled Skills, viewport edges and focus return')
+  console.log('PASS native and workbench menu placement across six themes and two sizes, focus return, and complete machine names in narrow sidebars')
 } finally { await app.close() }

@@ -1,11 +1,12 @@
 import { contextMenuPoint, isContextMenuKey } from './menu-interaction'
 import { MenuItem, MenuSurface } from './MenuSurface'
+import type { MenuPoint } from '../shared/api'
 import { t } from '../shared/i18n'
 import { useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react'
 import type { AgentInfo, Host, Project, WorkSession } from '../shared/types'
 import { hostColor } from '../shared/host-colors'
 import { legacySessionId, sessionOf } from '../shared/work-sessions'
-import { shellLabel } from '../shared/types'
+import { hostDisplayName, shellLabel } from '../shared/types'
 import type { TermTab } from './Workspace'
 import { activeAgentKind, terminalStatus } from './terminal-state'
 import { Icon } from './icons'
@@ -14,13 +15,13 @@ import { useRenameDismiss } from './useRenameDismiss'
 
 function MachineFilter({ hosts, value, onChange }: { hosts: Host[]; value: string; onChange: (value: string) => void }) {
   const [trigger, setTrigger] = useState<HTMLButtonElement>()
-  const menu = useAnchoredMenu(!!trigger, () => setTrigger(undefined), { minWidth: 148, itemRole: 'menuitem', trigger })
+  const menu = useAnchoredMenu(!!trigger, () => setTrigger(undefined), { minWidth: 240, itemRole: 'menuitem', trigger })
   const choose = (id: string) => { onChange(id); setTrigger(undefined); trigger?.focus() }
   return <>
     <button type="button" className="sidebar-machine-filter" aria-label={t("按机器筛选")} title={t("按机器筛选")} aria-haspopup="menu" aria-expanded={!!trigger} data-filtered={!!value} onClick={(event) => setTrigger(trigger ? undefined : event.currentTarget)}><Icon name="filter" className="s" /></button>
     {trigger ? <MenuSurface ref={menu} className="sidebar-filter-menu" label={t("按机器筛选")}>
       <MenuItem role="menuitemcheckbox" aria-checked={!value} onClick={() => choose('')}><span className="filter-check">{!value ? <Icon name="check" className="s" /> : null}</span>{t("所有机器")}</MenuItem>
-      {hosts.map((host) => <MenuItem key={host.id} role="menuitemcheckbox" aria-checked={value === host.id} onClick={() => choose(host.id)}><span className="filter-check">{value === host.id ? <Icon name="check" className="s" /> : null}</span><span className="host-color-mark" data-color={hostColor(host.color)} aria-hidden="true" /><span className="grow">{host.id === 'local' ? t("本机") : host.name}</span></MenuItem>)}
+      {hosts.map((host) => <MenuItem key={host.id} role="menuitemcheckbox" aria-checked={value === host.id} onClick={() => choose(host.id)}><span className="filter-check">{value === host.id ? <Icon name="check" className="s" /> : null}</span><span className="host-color-mark" data-color={hostColor(host.color)} aria-hidden="true" /><span className="grow">{hostDisplayName(host)}</span></MenuItem>)}
     </MenuSurface> : null}
   </>
 }
@@ -79,7 +80,8 @@ export function ProjectSidebar(props: Props) {
   const projectFilter = hosts.some((host) => host.id === projectHost) ? projectHost : ''
   const temporaryFilter = hosts.some((host) => host.id === temporaryHost) ? temporaryHost : ''
   const recentTrigger = useRef<HTMLButtonElement>(null)
-  const recentMenu = useAnchoredMenu(menuId === 'agents-filter', () => onMenu(null), { minWidth: 180, itemRole: 'menuitem', alignTo: '.plist', trigger: recentTrigger.current ?? undefined })
+  const [recentPoint, setRecentPoint] = useState<MenuPoint>()
+  const recentMenu = useAnchoredMenu(menuId === 'agents-filter', () => onMenu(null), { minWidth: 180, itemRole: 'menuitem', trigger: recentTrigger.current ?? undefined, point: recentPoint })
   const nativeMenu = (project: string, kind: 'project' | 'session' | 'terminal', onAction: (action: string) => void) => {
     const open = (event: MouseEvent | KeyboardEvent) => {
       event.preventDefault()
@@ -87,10 +89,8 @@ export function ProjectSidebar(props: Props) {
       const target = event.target as HTMLElement
       const owner = target.closest<HTMLElement>('button') ?? event.currentTarget.querySelector<HTMLElement>('button')
       if (!owner || owner.closest('form')) return
-      owner?.focus({ preventScroll: true })
-      const box = owner.getBoundingClientRect()
-      const x = (owner.closest('.plist')?.getBoundingClientRect().left ?? box.left) + 8
-      const { y } = contextMenuPoint(event, owner)
+      owner.focus({ preventScroll: true })
+      const { x, y } = contextMenuPoint(event, owner)
       void window.awb.sidebarMenu(project, kind, x, y).then((action) => { if (action && owner.isConnected) onAction(action) })
     }
     return {
@@ -98,11 +98,12 @@ export function ProjectSidebar(props: Props) {
       onKeyDown: (event: KeyboardEvent) => { if (isContextMenuKey(event)) open(event) }
     }
   }
-  const recentContext = {
-    onContextMenu: (event: MouseEvent) => { event.preventDefault(); onMenu('agents-filter') },
-    onKeyDown: (event: KeyboardEvent) => {
-      if (isContextMenuKey(event)) { event.preventDefault(); event.stopPropagation(); onMenu('agents-filter') }
-    }
+  const openRecentMenu = (event: MouseEvent | KeyboardEvent) => {
+    event.preventDefault()
+    event.stopPropagation()
+    recentTrigger.current?.focus({ preventScroll: true })
+    setRecentPoint('clientX' in event ? contextMenuPoint(event) : undefined)
+    onMenu('agents-filter')
   }
   const beginRename = (kind: 'project' | 'session' | 'term', id: string) => { onMenu(null); setEditing({ kind, id }) }
   const finishRename = (restoreFocus = true) => {
@@ -162,7 +163,7 @@ export function ProjectSidebar(props: Props) {
       <div className="sidebar-section-heading"><button data-a="temporary-toggle" aria-expanded={temporaryOpen} onClick={() => setTemporaryOpen(!temporaryOpen)} onKeyDown={(event) => { if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); setTemporaryOpen(event.key === 'ArrowRight') } }}><span className="sidebar-heading-label">{t("临时会话")}</span><Icon name="chev" className={`s chev sidebar-disclosure${temporaryOpen ? ' open' : ''}`} /></button><MachineFilter hosts={hosts} value={temporaryFilter} onChange={(id) => { setTemporaryHost(id); setTemporaryOpen(true) }} /><button className="sidebar-add" data-a="temporary-session" title={t("新建临时会话")} aria-label={t("新建临时会话")} disabled={props.temporaryBusy} onClick={() => { setTemporaryOpen(true); props.onNewTemporary() }}><Icon name="plus" className="s" /></button></div>
       {temporaryOpen ? <div className="sidebar-sessions">{temporaryProjects.flatMap((project) => (sessions[project.id] ?? [{ id: legacySessionId(project.id), name: project.name }]).map((session) => sessionRow(project, session, true)))}{!temporaryProjects.length && temporaryFilter ? <p className="sidebar-empty">{t("此机器暂无临时会话")}</p> : null}</div> : null}
     </section>
-    <div className="sidebar-section-heading agents-heading" {...recentContext}><button ref={recentTrigger} data-a="agents-toggle" aria-expanded={agentsOpen} onClick={() => setAgentsOpen(!agentsOpen)} onKeyDown={(event) => { if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); setAgentsOpen(event.key === 'ArrowRight') } }}><span className="sidebar-heading-label">{t("最近")}</span><Icon name="chev" className={`s chev sidebar-disclosure${agentsOpen ? ' open' : ''}`} /></button>
+    <div className="sidebar-section-heading agents-heading" onContextMenu={openRecentMenu} onKeyDown={(event) => { if (isContextMenuKey(event)) openRecentMenu(event) }}><button ref={recentTrigger} data-a="agents-toggle" aria-expanded={agentsOpen} onClick={() => setAgentsOpen(!agentsOpen)} onKeyDown={(event) => { if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); setAgentsOpen(event.key === 'ArrowRight') } }}><span className="sidebar-heading-label">{t("最近")}</span><Icon name="chev" className={`s chev sidebar-disclosure${agentsOpen ? ' open' : ''}`} /></button>
       {menuId === 'agents-filter' ? <MenuSurface ref={recentMenu} label={t("筛选最近终端")}>{FILTERS.map((filter) => <MenuItem key={filter.id} role="menuitemcheckbox" aria-checked={filters.includes(filter.id)} onClick={() => setFilters((value) => value.includes(filter.id) ? value.filter((item) => item !== filter.id) : [...value, filter.id])}><span className="filter-check">{filters.includes(filter.id) ? <Icon name="check" className="s" /> : null}</span>{filter.name}</MenuItem>)}</MenuSurface> : null}
     </div>
     {agentsOpen ? <div className="sidebar-agents">{recent.map(({ term, project, status }) => {

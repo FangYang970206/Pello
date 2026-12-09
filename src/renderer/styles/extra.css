@@ -387,7 +387,7 @@ kbd {
 .sidebar-section-heading:has(.sidebar-add) > button:first-child { padding-right:48px; }
 .sidebar-section-heading .sidebar-machine-filter { position:absolute; right:28px; top:50%; transform:translateY(-50%); display:grid; place-items:center; width:20px; height:26px; border-radius:var(--r1); }
 .sidebar-section-heading .sidebar-machine-filter[data-filtered=true],.sidebar-section-heading .sidebar-machine-filter[aria-expanded=true] { color:var(--accent); }
-.sidebar-filter-menu button .grow { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.sidebar-filter-menu button .grow { white-space:normal; overflow-wrap:anywhere; }
 .host-color-mark { flex:none; width:8px; height:8px; border-radius:50%; background:var(--host-color); }
 .sidebar-heading-label { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .sidebar-disclosure { flex:none; pointer-events:none; }
@@ -398,7 +398,7 @@ kbd {
 .sidebar-section-heading .sidebar-add { position:absolute; right:4px; top:50%; transform:translateY(-50%); display:grid; place-items:center; width:24px; height:26px; border-radius:var(--r1); }
 .sidebar-sessions { padding:2px 0 4px 24px; }
 .temporary-group > .sidebar-sessions { padding-left:0; }
-.temporary-group .host-color-mark { margin-inline:4px; }
+.temporary-group .sidebar-session-open .host-color-mark { margin-inline:4px; }
 .sidebar-session,.sidebar-term { position:relative; border-radius:var(--r1); }
 .sidebar-session.on,.sidebar-term.on { background:var(--sel); }
 .sidebar-session:hover,.sidebar-term:hover { background:var(--hover); }
