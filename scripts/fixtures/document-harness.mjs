@@ -26,20 +26,22 @@ export async function installDocumentHarness(app, page, accelerate = true) {
       }
       if (probe) globalThis.__documentMenuResult = {
         x: options.x,
-        labels: this.items.filter((item) => item.type !== 'separator').map((item) => item.label)
+        labels: this.items.filter((item) => item.type !== 'separator').map((item) => item.label),
+        submenus: Object.fromEntries(this.items.filter((item) => item.submenu).map((item) => [item.label, item.submenu.items.filter((child) => child.type !== 'separator').map((child) => child.label)]))
       }
       options?.callback?.()
     }
   })
 }
 
-export async function openNativeMenu(app, owner, command) {
+export async function openNativeMenu(app, owner, command, key) {
   await app.evaluate((_electron, command) => {
     globalThis.__documentMenuResult = null
     globalThis.__documentMenuProbe = { command }
   }, command)
   try {
-    await owner.click({ button: 'right' })
+    if (key) await owner.press(key)
+    else await owner.click({ button: 'right' })
     return await app.evaluate(async () => {
       for (let attempt = 0; attempt < 60 && !globalThis.__documentMenuResult; attempt++) {
         await new Promise((resolve) => setTimeout(resolve, 25))

@@ -14,8 +14,11 @@ export function registerWorkbenchMenus(projectTargets: ProjectTargets, getWindow
     const resolved = treePath(target, rel)
     if (host.id === 'local' && fs.statSync(resolved.full).isDirectory() !== directory) throw new Error(t("文件类型已更改，请刷新目录"))
     const action = nativeMenuAction(resolve)
+    const copyMenu: MenuItemConstructorOptions = { label: t("复制"), submenu: [
+      action(t("复制名称"), 'copy-name'), action(t("复制引用"), 'copy-reference'), action(t("复制文件或文件夹"), 'copy')
+    ] }
     if (options?.multiple && resolved.relative !== '.') {
-      popupNativeMenu(getWindow(), [action(t("复制"), 'copy'), action(t("移动到…"), 'move'), action(t("下载…"), 'download'), { type: 'separator' }, action(t("删除"), 'trash')], () => resolve(null), point)
+      popupNativeMenu(getWindow(), [copyMenu, action(t("移动到…"), 'move'), action(t("下载…"), 'download'), { type: 'separator' }, action(t("删除"), 'trash')], () => resolve(null), point)
       return
     }
     const template: MenuItemConstructorOptions[] = []
@@ -27,7 +30,7 @@ export function registerWorkbenchMenus(projectTargets: ProjectTargets, getWindow
     if (!directory) template.push(action(t("打开"), 'open'), action(t("刷新文件"), 'reload'), action(t("引用到当前终端"), 'reference'), { type: 'separator' })
     if (resolved.relative !== '.') template.push(action(t("重命名"), 'rename'), action(t("移动到…"), 'move'))
     if (resolved.relative !== '.') template.push(action(t("删除"), 'trash'))
-    if (resolved.relative !== '.') template.push(action(t("复制"), 'copy'))
+    if (resolved.relative !== '.') template.push(copyMenu)
     if (directory && options?.paste) template.push(action(t("粘贴到此处"), 'paste'))
     template.push({ label: t("复制路径"), submenu: [action(t("复制完整路径"), 'copy-full'), action(t("复制项目相对路径"), 'copy-relative')] })
     if (host.id === 'local') {

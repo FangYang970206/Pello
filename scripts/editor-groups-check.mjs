@@ -44,6 +44,17 @@ for (const dpi of process.argv.includes('--visual') ? [1, 1.25, 1.5, 2] : [1]) {
     const pane = (id) => page.locator(`[data-a=pane][data-id="${id}"]`)
     const group = (id) => page.locator(`[data-a=editor-group]:has([data-a=tab][data-id="${id}"])`)
     const activeId = () => page.locator('[data-a=editor-group][data-focused=true] .tab.on [data-a=tab]').getAttribute('data-id')
+    const showPanel = () => page.getByRole('button', { name: '显示文件面板', exact: true })
+    const collapsePanel = () => page.getByRole('button', { name: '收起文件面板', exact: true })
+    const assertPanelCorner = async (id) => {
+      assert.equal(await showPanel().count(), 1, 'The workspace has exactly one show-panel button')
+      const button = await showPanel().boundingBox()
+      const bar = await group(id).boundingBox()
+      const inset = button && bar ? bar.x + bar.width - (button.x + button.width) : Infinity
+      assert.ok(button && bar && inset >= 0 && inset <= 8
+        && button.y >= bar.y && button.y + button.height <= bar.y + bar.height,
+        `Show-panel button must be in the top-right group: ${JSON.stringify({ button, bar })}`)
+    }
     const count = (n) => page.waitForFunction((n) => document.querySelectorAll('[data-a=editor-group]').length === n && document.querySelectorAll('.pane:not([hidden])').length === n, n)
     const command = async (id, action) => { await app.evaluate((_electron, value) => { globalThis.__documentMenuCommand = value }, action); await tab(id).dispatchEvent('contextmenu') }
     const dragTab = async (id, target) => {
@@ -60,6 +71,16 @@ for (const dpi of process.argv.includes('--visual') ? [1, 1.25, 1.5, 2] : [1]) {
     await command(alpha, 'split-right'); await count(2)
     const clone = await activeId(), left = await group(alpha).getAttribute('data-group'), right = await group(clone).getAttribute('data-group')
     assert.notEqual(left, right)
+    await collapsePanel().click()
+    await assertPanelCorner(clone)
+    await tab(alpha).click()
+    assert.equal(await activeId(), alpha)
+    await assertPanelCorner(clone)
+    await page.screenshot({ path: path.join(shots, `${dpi}-left-focused-panel-collapsed.png`) })
+    await showPanel().press('Enter')
+    await collapsePanel().waitFor()
+    assert.equal(await activeId(), alpha, 'Reopening the file panel preserves the active group')
+    await tab(clone).click()
     assert.equal(await group(alpha).locator(`[data-a=tab][data-id="${clone}"]`).count(), 0)
     assert.equal(await group(clone).locator('[data-a=tab]').count(), 1)
     assert.equal(await openFile('alpha.txt'), clone, 'Opening an already split file prefers the current group\'s view')
@@ -121,6 +142,10 @@ for (const dpi of process.argv.includes('--visual') ? [1, 1.25, 1.5, 2] : [1]) {
       await page.click('[data-a=settings]'); await page.click('[data-a=sec][data-id=look]'); await page.click(`[data-a=theme][data-id=${theme}]`)
       await page.getByLabel('界面字号', { exact: true }).selectOption(String(size)); await page.click('[data-a=back]')
       await page.waitForTimeout(100)
+      await collapsePanel().click()
+      await assertPanelCorner(rightTop)
+      await page.screenshot({ path: path.join(shots, `${dpi}-${theme}-${width}-${size}-panel-collapsed.png`) })
+      await showPanel().click()
       const geometry = await page.locator('[data-a=editor-group]').evaluateAll((nodes) => nodes.map((bar) => {
         const box = bar.getBoundingClientRect(), id = bar.querySelector('.tab.on [data-a=tab]').dataset.id
         const pane = document.querySelector(`[data-a=pane][data-id="${id}"]`), area = pane.getBoundingClientRect(), content = pane.querySelector('.termhost,.file-content,.diff')?.getBoundingClientRect()
@@ -150,7 +175,7 @@ for (const dpi of process.argv.includes('--visual') ? [1, 1.25, 1.5, 2] : [1]) {
       await page.waitForFunction(() => window.__awbBuffer?.('term')?.includes('EDITOR_GROUP_CONTENT'))
     }
     assert.deepEqual(errors, [])
-    console.log(`PASS ${dpi * 100}% independent tab lists/content, group-local file/terminal opening, draft/undo, drag ownership, empty groups, four-way layout, merge and ${dpi === 1 ? 'restart/history' : 'terminal instances'}; eight fresh theme/size/font captures`)
+    console.log(`PASS ${dpi * 100}% independent tab lists/content, group-local file/terminal opening, draft/undo, drag ownership, empty groups, four-way layout, fixed file-panel button, merge and ${dpi === 1 ? 'restart/history' : 'terminal instances'}; fresh theme/size/font captures`)
   } catch (error) {
     const page = await app.firstWindow(); await page.screenshot({ path: path.join(shots, `failure-${dpi}.png`) }); throw error
   } finally { await app.close() }

@@ -3,6 +3,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import ts from 'typescript'
 import postcss from 'postcss'
+import { architectureFiles, checkArchitecture, formatArchitectureError } from './architecture-lint.mjs'
 import { getCheckSuites } from './check-cases.mjs'
 
 const checkManifest = 'scripts/check-cases.json'
@@ -455,7 +456,9 @@ export function checkInvariants(files) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const errors = checkInvariants(projectFiles())
+  const architectureErrors = checkArchitecture(architectureFiles())
   for (const error of errors) console.error(`${error.file}: ${error.id} ${error.message}`)
-  if (errors.length) process.exitCode = 1
+  for (const error of architectureErrors) console.error(formatArchitectureError(error))
+  if (errors.length || architectureErrors.length) process.exitCode = 1
   else console.log('Project invariant lint passed')
 }

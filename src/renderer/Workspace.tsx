@@ -197,6 +197,7 @@ export function Workspace({
 
   const agentOf = (id: string) => agents.find((item) => item.id === id) || resolveAgent(id, [], installed)
   const launchAgent = project && !shown ? agentOf(project.agent) : null
+  const showFilePanel = rightOpen ? undefined : onToggleRight
 
   return (
     <main className="center" id="center">
@@ -213,7 +214,7 @@ export function Workspace({
       ) : (
         <>
           {!shown ? <WorkspaceTabs groupId="empty" index={0} focused style={{ width: '100%' }} tabs={[]} activeId="" agents={agents} installed={installed}
-            rightOpen={rightOpen} onToggleRight={onToggleRight} onSelect={onSelect} onClose={onClose} onPaneMenu={(id, point) => void paneMenu(id, point)} onRenameTerm={onRenameTerm}
+            onShowFilePanel={showFilePanel} onSelect={onSelect} onClose={onClose} onPaneMenu={(id, point) => void paneMenu(id, point)} onRenameTerm={onRenameTerm}
             renaming={renaming} setRenaming={setRenaming} onMoveTab={(id) => moveTab(id, 'empty')} onNewTerm={onNewTerm} isTabDirty={isTabDirty} /> : null}
           {launchAgent ? (
             <div className="project-start">
@@ -244,7 +245,8 @@ export function Workspace({
               {groups.map((group, index) => <WorkspaceTabs key={`group:${group.id}`} groupId={group.id} index={index} focused={group.tabs.includes(shown?.id || '')}
                 style={{ gridColumn: `${group.x + 1} / span ${group.width}`, gridRow: `${group.y + 1} / span ${group.height}` }}
                 tabs={group.tabs.map((id) => tabById.get(id)!)} activeId={group.active} agents={agents} installed={installed} isTabDirty={isTabDirty}
-                rightOpen={rightOpen} onToggleRight={onToggleRight} onSelect={onSelect} onClose={onClose} onPaneMenu={(id, point) => void paneMenu(id, point, true)} onRenameTerm={onRenameTerm}
+                onShowFilePanel={group.y === 0 && group.x + group.width === 2 ? showFilePanel : undefined}
+                onSelect={onSelect} onClose={onClose} onPaneMenu={(id, point) => void paneMenu(id, point, true)} onRenameTerm={onRenameTerm}
                 renaming={renaming} setRenaming={setRenaming} onMoveTab={(id, before) => moveTab(id, group.id, before)}
                 onNewTerm={() => { onSelect(group.active); onNewTerm() }} />)}
               {[...terms, ...htmlTabs, ...mine.filter((tab) => tab.type === 'diff' || (tab.type === 'file' && !/\.html?$/i.test(tab.path)))].map((tab) => {

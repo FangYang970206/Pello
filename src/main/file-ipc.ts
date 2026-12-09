@@ -1,6 +1,7 @@
 import { clipboard, dialog, ipcMain, shell, type BrowserWindow } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
+import type { TreeTextCopyFormat } from '../shared/api'
 import { t } from '../shared/i18n'
 import type { ShellKind, TreeEntry } from '../shared/types'
 import { installedEditors, launchEditor } from './external-editors'
@@ -25,6 +26,17 @@ export function registerFileIpc(projectTargets: ProjectTargets, filePublication:
   ipcMain.handle('tree:copy', (_e, projectId: string, entries: TreeEntry[]) => {
     const captured = projectTarget(projectId)
     copied = { captured, entries: checkedTreeEntries(captured.target, entries) }
+  })
+  ipcMain.handle('tree:copy-text', (_e, projectId: string, paths: string[], format: TreeTextCopyFormat) => {
+    if (!Array.isArray(paths) || !paths.length || (format !== 'name' && format !== 'reference')) throw new Error(t("文件选择无效"))
+    const { target } = projectTarget(projectId)
+    const values = paths.map((relative) => {
+      if (typeof relative !== 'string' || !relative) throw new Error(t("文件选择无效"))
+      const resolved = treePath(target, relative)
+      if (resolved.relative === '.' || resolved.relative !== relative) throw new Error(t("文件选择无效"))
+      return format === 'name' ? path.posix.basename(relative) : `@${relative}`
+    })
+    clipboard.writeText(values.join(' '))
   })
   ipcMain.handle('tree:paste', async (_e, projectId: string, rel: string) => {
     if (!copied || copied.captured.project.id !== projectId || typeof rel !== 'string') throw new Error(t("文件选择无效"))

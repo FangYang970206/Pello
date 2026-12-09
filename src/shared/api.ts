@@ -38,6 +38,7 @@ import type {
 export type PaneLayoutOptions = { horizontal: boolean; vertical: boolean; merge: boolean }
 export type PaneMenuOptions = PaneLayoutOptions & { terminal: boolean; reconnect?: boolean; closeFiles?: boolean; closeTerminals?: boolean }
 export type MenuPoint = { x: number; y: number }
+export type TreeTextCopyFormat = 'name' | 'reference'
 
 export interface WorkbenchApi {
   openHomepage(): Promise<void>
@@ -94,6 +95,7 @@ export interface WorkbenchApi {
   treeTrash(projectId: string, rel: string, directory: boolean): Promise<void>
   treeTrashMany(projectId: string, entries: import('./types').TreeEntry[]): Promise<{ path: string; error?: string }[]>
   treeCopy(projectId: string, entries: import('./types').TreeEntry[]): Promise<void>
+  treeCopyText(projectId: string, paths: string[], format: TreeTextCopyFormat): Promise<void>
   treePaste(projectId: string, parent: string): Promise<{ path: string; error: string }[]>
   transferPick(projectId: string, parent: string, kind: 'files' | 'directory'): Promise<string | null>
   droppedFilePath(file: File): string

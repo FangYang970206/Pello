@@ -289,7 +289,8 @@ export function RightPanel({
   const selectedPaths = useMemo(() => new Set(selected?.map((entry) => entry.path)), [selected])
   const selection = selected?.at(-1)
   const normalizePath = (value: string) => host.platform === 'windows' ? value.toLowerCase() : value
-  const entriesAt = (path: string, dir: boolean) => topLevelTreeEntries(selectedPaths.has(path) ? selected! : [{ path, dir }], host.platform === 'windows')
+  const selectionAt = (path: string, dir: boolean) => selectedPaths.has(path) ? selected! : [{ path, dir }]
+  const entriesAt = (path: string, dir: boolean) => topLevelTreeEntries(selectionAt(path, dir), host.platform === 'windows')
   function parentOf(file: string) { const index = file.lastIndexOf('/'); return index < 0 ? '' : file.slice(0, index) }
   function dragDirectory(element: EventTarget | null, internal = false): string {
     const row = element instanceof Element ? element.closest<HTMLElement>('[data-a="tog"], [data-a="preview"], [data-a="search-file"]') : null
@@ -445,11 +446,12 @@ export function RightPanel({
     setTreeError(error instanceof Error ? error.message : t("文件操作失败"))
   }
   async function treeMenu(path: string, dir: boolean, owner: HTMLElement, point: MenuPoint) {
-    const entries = path ? entriesAt(path, dir) : []
+    const menuSelection = path ? selectionAt(path, dir) : []
+    const entries = topLevelTreeEntries(menuSelection, host.platform === 'windows')
     if (path && !selectedPaths.has(path)) selectNode({ path, dir })
     setTreeError('')
     try {
-      const action = await window.awb.treeMenu(project.id, path, dir, point, { multiple: !!path && selectedPaths.has(path) && selectedPaths.size > 1, paste: copiedProject === project.id })
+      const action = await window.awb.treeMenu(project.id, path, dir, point, { multiple: menuSelection.length > 1, paste: copiedProject === project.id })
       if (!owner.isConnected || currentTree.current.projectId !== project.id || currentTree.current.mode !== 'files') return
       if (action === 'open') onOpenFile(path)
       else if (action === 'reload') onReloadFile(project.id, path)
@@ -458,6 +460,7 @@ export function RightPanel({
       else if (action === 'rename') setRenaming({ projectId: project.id, path, dir })
       else if (action === 'move') setMoving({ projectId: project.id, entries })
       else if (action === 'copy') await copyEntries(entries)
+      else if (action === 'copy-name' || action === 'copy-reference') await window.awb.treeCopyText(project.id, menuSelection.map((entry) => entry.path), action === 'copy-name' ? 'name' : 'reference')
       else if (action === 'paste') await pasteEntries(path)
       else if (action === 'download') {
         if (host.id === 'local' || entries.length > 1) await window.awb.transferDownloadMany(project.id, entries)

@@ -69,6 +69,7 @@ const api: WorkbenchApi = {
   treeTrash: (projectId, rel, directory) => ipcRenderer.invoke('tree:trash', projectId, rel, directory),
   treeTrashMany: (projectId, entries) => ipcRenderer.invoke('tree:trash-many', projectId, entries),
   treeCopy: (projectId, entries) => ipcRenderer.invoke('tree:copy', projectId, entries),
+  treeCopyText: (projectId, paths, format) => ipcRenderer.invoke('tree:copy-text', projectId, paths, format),
   treePaste: (projectId, parent) => ipcRenderer.invoke('tree:paste', projectId, parent),
 
   // Transfers and replacement confirmation

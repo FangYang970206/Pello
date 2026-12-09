@@ -11,10 +11,10 @@ import type { DiffTab, FileTab, Tab } from './Workspace'
 import { useAnchoredMenu } from './useAnchoredMenu'
 import { FileIcon } from './FileIcon'
 
-export function WorkspaceTabs({ groupId, index, tabs, activeId, focused, style, agents, installed, rightOpen, onToggleRight, onSelect, onClose, onPaneMenu, onRenameTerm, onNewTerm, renaming, setRenaming, onMoveTab, isTabDirty }: {
+export function WorkspaceTabs({ groupId, index, tabs, activeId, focused, style, agents, installed, onShowFilePanel, onSelect, onClose, onPaneMenu, onRenameTerm, onNewTerm, renaming, setRenaming, onMoveTab, isTabDirty }: {
   groupId: string; index: number; tabs: Tab[]; activeId: string; focused: boolean; style: CSSProperties
-  agents: AgentInfo[]; installed: Record<string, boolean>; rightOpen: boolean
-  onToggleRight: () => void; onSelect: (id: string) => void; onClose: (id: string) => void
+  agents: AgentInfo[]; installed: Record<string, boolean>; onShowFilePanel?: () => void
+  onSelect: (id: string) => void; onClose: (id: string) => void
   onPaneMenu: (id: string, point: MenuPoint) => void; onRenameTerm: (id: string, name: string) => Promise<void>
   onNewTerm: () => void; renaming: string | null; setRenaming: (id: string | null) => void
   onMoveTab: (id: string, before?: string) => void
@@ -229,7 +229,7 @@ export function WorkspaceTabs({ groupId, index, tabs, activeId, focused, style, 
         </button>
       </div>
       <span className="grow" />
-      {!rightOpen && focused ? <button className="ib" data-a="right" title={t("显示文件面板")} aria-label={t("显示文件面板")} onClick={onToggleRight}><Icon name="panel" /></button> : null}
+      {onShowFilePanel ? <button className="ib" data-a="right" title={t("显示文件面板")} aria-label={t("显示文件面板")} onClick={onShowFilePanel}><Icon name="panel" /></button> : null}
     </div>
   )
 }
