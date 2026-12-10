@@ -26,6 +26,7 @@ export async function installDocumentHarness(app, page, accelerate = true) {
       }
       if (probe) globalThis.__documentMenuResult = {
         x: options.x,
+        y: options.y,
         labels: this.items.filter((item) => item.type !== 'separator').map((item) => item.label),
         submenus: Object.fromEntries(this.items.filter((item) => item.submenu).map((item) => [item.label, item.submenu.items.filter((child) => child.type !== 'separator').map((child) => child.label)]))
       }

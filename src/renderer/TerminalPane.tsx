@@ -1,7 +1,7 @@
 import { codeFont } from '../shared/fonts'
 import { workbenchTheme } from '../shared/themes'
 import { useEffect, useLayoutEffect, useRef } from 'react'
-import { Terminal } from '@xterm/xterm'
+import { Terminal, type IMarker } from '@xterm/xterm'
 import { FitAddon } from '@xterm/addon-fit'
 import { WebglAddon } from '@xterm/addon-webgl'
 import '@xterm/xterm/css/xterm.css'
@@ -16,6 +16,35 @@ function xtermTheme(theme: ThemeName) {
   return { background: colors.panel, foreground: colors.text, cursor: colors.text, selectionBackground: `${colors.accent}38`,
     black: mode === 'light' ? colors.text : colors.elev, red: colors.red, green: colors.green, yellow: colors.amber, blue: colors.blue, magenta: colors.magenta, cyan: colors.cyan, white: colors.text,
     brightBlack: colors.faint, brightRed: colors.red, brightGreen: colors.green, brightYellow: colors.amber, brightBlue: colors.blue, brightMagenta: colors.magenta, brightCyan: colors.cyan, brightWhite: colors.text }
+}
+
+type ScrollAnchor = { following: true } | { following: false; marker: IMarker; offset: number }
+
+function captureScroll(term: Terminal): ScrollAnchor | undefined {
+  const buffer = term.buffer.active
+  if (buffer.type !== 'normal') return
+  if (buffer.viewportY >= buffer.baseY) return { following: true }
+  // The first row of a wrapped line survives reflow when its continuation rows merge.
+  let line = buffer.viewportY
+  while (line > 0 && buffer.getLine(line)?.isWrapped) line--
+  const marker = term.registerMarker(line - buffer.baseY - buffer.cursorY)
+  if (marker) return { following: false, marker, offset: (buffer.viewportY - line) * term.cols }
+}
+
+function restoreScroll(term: Terminal, anchor: ScrollAnchor | undefined) {
+  if (!anchor) return
+  const buffer = term.buffer.active
+  if (anchor.following) {
+    if (buffer.type === 'normal') term.scrollToBottom()
+    return
+  }
+  if (buffer.type === 'normal') {
+    let line = Math.max(0, anchor.marker.line)
+    const limit = Math.floor(anchor.offset / term.cols)
+    for (let row = 0; !anchor.marker.isDisposed && row < limit && buffer.getLine(line + 1)?.isWrapped; row++) line++
+    term.scrollToLine(line)
+  }
+  anchor.marker.dispose()
 }
 
 export function TerminalPane({
@@ -57,7 +86,7 @@ export function TerminalPane({
   const reconnectRef = useRef(onDisconnectEnter)
   const syntaxRef = useRef<ReturnType<typeof installTerminalSyntax> | null>(null)
   const syntaxOptions = useRef({ shell, theme, enabled: visible && shellSyntax })
-  const hiddenScroll = useRef<{ following: boolean; viewport: number; buffer: string } | null>(null)
+  const hiddenScroll = useRef<ScrollAnchor | undefined>(undefined)
   interruptRef.current = onInterrupt
   keyRef.current = onAppKey
   reconnectRef.current = onDisconnectEnter
@@ -148,27 +177,19 @@ export function TerminalPane({
     const syntax = installTerminalSyntax(term, () => syntaxOptions.current)
     syntaxRef.current = syntax
     termRef.current = term
-    if (!visible) hiddenScroll.current = { following: true, viewport: 0, buffer: 'normal' }
+    if (!visible) hiddenScroll.current = captureScroll(term)
     bindTerm(id, term)
     if (visible && focused) term.focus()
     let frame = 0
+    let intersecting = false
     const redraw = () => {
       cancelAnimationFrame(frame)
       frame = requestAnimationFrame(() => {
-        if (!host.clientWidth || !host.clientHeight || termRef.current !== term) return
-        const buffer = term.buffer.active
-        const followingOutput = buffer.type === 'normal' && buffer.viewportY >= buffer.baseY
+        if (!intersecting || !host.clientWidth || !host.clientHeight || termRef.current !== term) return
+        const anchor = hiddenScroll.current ?? captureScroll(term)
+        hiddenScroll.current = undefined
         fit.fit()
-        // Shrinking a pane can add scrollback while retaining the old viewport.
-        // Keep live output at the bottom, but preserve deliberate scrollback.
-        const saved = hiddenScroll.current
-        hiddenScroll.current = null
-        if (term.buffer.active.type === 'normal') {
-          if (saved?.buffer === 'normal') {
-            if (saved.following) term.scrollToBottom()
-            else term.scrollToLine(saved.viewport)
-          } else if (followingOutput) term.scrollToBottom()
-        }
+        restoreScroll(term, anchor)
         if (term.rows > 0) term.refresh(0, term.rows - 1)
       })
     }
@@ -179,7 +200,9 @@ export function TerminalPane({
     })
     ro.observe(host)
     const io = new IntersectionObserver((entries) => {
-      if (entries.some((entry) => entry.isIntersecting)) redraw()
+      // Fit after xterm's own visibility observer resumes the renderer.
+      intersecting = entries[entries.length - 1].isIntersecting
+      if (intersecting) redraw()
     })
     io.observe(host)
     return () => {
@@ -187,6 +210,7 @@ export function TerminalPane({
       io.disconnect()
       cancelAnimationFrame(frame)
       scheduleFit.current = () => {}
+      hiddenScroll.current = undefined
       unbindTerm(id, term)
       syntax.dispose()
       syntaxRef.current = null
@@ -208,8 +232,9 @@ export function TerminalPane({
     const term = termRef.current
     if (!term) return
     if (!visible) {
-      const buffer = term.buffer.active
-      hiddenScroll.current = { following: buffer.viewportY >= buffer.baseY, viewport: buffer.viewportY, buffer: buffer.type }
+      const saved = hiddenScroll.current
+      if (saved && !saved.following) saved.marker.dispose()
+      hiddenScroll.current = captureScroll(term)
     } else scheduleFit.current()
   }, [visible, id])
 

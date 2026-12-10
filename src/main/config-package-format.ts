@@ -153,6 +153,11 @@ export function portableMachine(host: Host): PackageMachine {
   return parseHost(host)
 }
 
+function mcpCredential(name: string, value: string) {
+  return secretField.test(name) || /access[-_]?key|client[-_]?key|signature/i.test(name) ||
+    /(?:^|[-_])(?:auth|sig|session(?:[-_]?id)?|key)$/i.test(name) || /^(?:Bearer\s|Basic\s|-----BEGIN )/i.test(value.trimStart())
+}
+
 export function portableMcp(name: string, input: unknown) {
   const raw = record(input)
   const entry = mcpImportEntry(name, raw, '')
@@ -160,12 +165,20 @@ export function portableMcp(name: string, input: unknown) {
   const { config } = entry
   if (typeof config.url === 'string') {
     const url = new URL(config.url)
-    url.username = ''; url.password = ''; url.search = ''; url.hash = ''
+    url.username = ''
+    url.password = ''
+    url.hash = ''
+    // Retain the original encoding and ordering of ordinary query parameters.
+    url.search = url.search.slice(1).split('&').filter((part) => {
+      const [key, value] = new URLSearchParams(part).entries().next().value ?? ['', '']
+      return !mcpCredential(key, value)
+    }).join('&')
     return { url: url.href }
   }
   const command = commandText(config.command)
   if (!command.trim()) throw new Error(t("执行器命令包含凭证或无效"))
-  return { command, args: scrubArgs(config.args as string[]) }
+  const env = Object.entries((config.env ?? {}) as Record<string, string>).filter(([key, value]) => !mcpCredential(key, value))
+  return { command, args: scrubArgs(config.args as string[]), ...(env.length ? { env: Object.fromEntries(env) } : {}) }
 }
 
 function parseManifest(value: unknown): ArchiveManifest {

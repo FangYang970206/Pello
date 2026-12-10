@@ -56,12 +56,21 @@ try {
   await page.locator('[data-a=side-session]').waitFor()
   assert.equal(await page.locator('.proj.on').count(), 0)
   assert.equal(await page.locator('.sidebar-session.on').count(), 1)
-  const projectMenu = await openNativeMenu(app, page.getByLabel('打开项目 Layout', { exact: true }))
-  const sessionMenu = await openNativeMenu(app, page.locator('[data-a=side-session]'))
-  assert.ok(projectMenu.labels.includes('重命名项目') && sessionMenu.labels.includes('重命名会话'))
-  assert.ok(Number.isFinite(projectMenu.x))
-  assert.equal(sessionMenu.x, projectMenu.x)
-  console.log('PASS native idle/working states, no phantom work on Enter, protocol precedence, Agent jump expansion, session-only selection and aligned menus')
+  for (const [owner, label] of [
+    [page.getByLabel('打开项目 Layout', { exact: true }), '重命名项目'],
+    [page.locator('[data-a=side-session]'), '重命名会话']
+  ]) {
+    await owner.evaluate((node) => {
+      node.addEventListener('contextmenu', (event) => {
+        window.__layoutMenuPoint = { x: event.clientX, y: event.clientY }
+      }, { once: true })
+    })
+    const menu = await openNativeMenu(app, owner)
+    assert.ok(menu.labels.includes(label))
+    const point = await page.evaluate(() => window.__layoutMenuPoint)
+    assert.ok(Math.abs(menu.x - point.x) <= 1 && Math.abs(menu.y - point.y) <= 1, JSON.stringify({ label, menu, point }))
+  }
+  console.log('PASS native idle/working states, no phantom work on Enter, protocol precedence, Agent jump expansion, session-only selection and menus at the click point')
 
   await tab('s').click()
   await tab('s').press('F2')
@@ -124,20 +133,32 @@ try {
     await page.screenshot({ path: path.resolve(`output/playwright/terminal-split-${theme}-${width}.png`) })
   }
   await tab('s').click()
-  const scrollCommand = shell === 'pwsh' ? '1..120 | ForEach-Object { Write-Output ("SCROLL_" + $_) }' : 'for i in $(seq 1 120); do echo SCROLL_$i; done'
+  const scrollFixture = path.join(data, 'scroll-output.cjs')
+  fs.writeFileSync(scrollFixture,
+    "for (let i = 0; i < 80; i++) console.log('wrapped '.repeat(20)); for (let i = 1; i <= 120; i++) console.log('SCROLL_' + i)")
+  const scrollCommand = `${command} ${quote(scrollFixture)}`
   await page.evaluate((text) => window.awb.ptyWrite('s', text + '\r'), scrollCommand)
-  await page.waitForFunction(() => window.__awbBuffer('s').includes('SCROLL_120'))
+  await page.waitForFunction(() => window.__awbBuffer('s').split('\n').includes('SCROLL_120'))
   await page.locator('[data-term=s] .xterm-screen').hover()
   await page.mouse.wheel(0, -600)
   await page.waitForFunction(() => { const state = window.__awbGeometry('s'); return state.viewportY < state.baseY - 5 })
-  const anchor = await page.evaluate(() => window.__awbGeometry('s').visibleText.match(/SCROLL_\d+/)?.[0])
+  const anchor = await page.evaluate(() => window.__awbGeometry('s').visibleText.split('\n').find((line) => /^SCROLL_\d+$/.test(line)))
   assert.ok(anchor, 'Scrollback must show actual earlier output')
   await page.getByRole('separator', { name: '调整项目侧栏宽度', exact: true }).press('ArrowRight')
   await page.waitForTimeout(150)
   const retainedScroll = await page.evaluate(() => window.__awbGeometry('s'))
   assert.ok(retainedScroll.viewportY < retainedScroll.baseY - 5 && retainedScroll.visibleText.includes(anchor), 'Resizing must preserve deliberate scrollback')
-  await page.click('[data-a=settings]'); await page.click('[data-a=sec][data-id=look]'); await page.getByLabel('终端字体', { exact: true }).selectOption('JetBrains Mono'); await page.keyboard.press('Escape')
-  await page.waitForFunction((anchor) => window.__awbGeometry('s').visibleText.includes(anchor), anchor)
+  await page.click('[data-a=settings]')
+  await page.click('[data-a=sec][data-id=look]')
+  await page.getByLabel('终端字体', { exact: true }).selectOption('JetBrains Mono')
+  await page.getByRole('combobox', { name: '字号', exact: true }).selectOption('24')
+  await page.keyboard.press('Escape')
+  await page.waitForFunction((cols) => window.__awbGeometry('s').cols < cols, retainedScroll.cols)
+  const anchored = (anchor) => window.__awbGeometry('s').visibleText.split('\n').includes(anchor)
+  await page.waitForFunction(anchored, anchor).catch(async (error) => {
+    console.error('Terminal scrollback after font reflow', { anchor, before: retainedScroll, after: await page.evaluate(() => window.__awbGeometry('s')) })
+    throw error
+  })
   const afterFont = await page.evaluate(() => window.__awbGeometry('s'))
   assert.ok(afterFont.viewportY < afterFont.baseY - 5, 'Font/settings changes must preserve deliberate scrollback')
   for (let scroll = 0; scroll < 12; scroll++) {

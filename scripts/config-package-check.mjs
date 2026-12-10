@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { _electron as electron } from 'playwright'
 import { strFromU8, unzipSync, zipSync, strToU8 } from 'fflate'
+import { parse as parseToml } from 'smol-toml'
 
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pello-config-package-'))
 const archive = path.join(root, 'selected.pello.zip')
@@ -42,7 +43,24 @@ write(path.join(skillPath, 'SKILL.md'), '---\nname: portable-skill\ndescription:
 write(path.join(skillPath, 'references', 'note.txt'), 'supporting file')
 write(path.join(skillPath, 'private.pem'), '-----BEGIN PRIVATE KEY-----\n' + secret)
 write(path.join(codex(source), 'skills/skip-skill/SKILL.md'), '---\nname: skip-skill\ndescription: Unselected fixture\n---\n')
-write(path.join(codex(source), 'config.toml'), '[mcp_servers.portable-mcp]\ncommand = "node"\nargs = ["check.mjs"]\n[mcp_servers.portable-mcp.env]\nAPI_KEY = "' + secret + '"\n[mcp_servers.skip-mcp]\ncommand = "node"\n')
+const httpUrl = 'https://example.invalid/mcp?workspace=qa&label=two%20words&label=two%2Bwords'
+write(path.join(codex(source), 'config.toml'), `
+[mcp_servers.portable-mcp]
+command = "node"
+args = ["check.mjs", "--api-token", "${secret}", "--mode", "test"]
+[mcp_servers.portable-mcp.env]
+API_KEY = "${secret}"
+WORKSPACE_MODE = "staging"
+
+[mcp_servers.portable-http]
+url = "https://test:${secret}@example.invalid/mcp?workspace=qa&%61ccess_token=${secret}&label=two%20words&label=two%2Bwords#${secret}"
+[mcp_servers.portable-http.http_headers]
+Authorization = "Bearer ${secret}"
+
+[mcp_servers.skip-mcp]
+command = "node"
+`)
+const portableStdio = { command: 'node', args: ['check.mjs', '--mode', 'test'], env: { WORKSPACE_MODE: 'staging' } }
 write(path.join(codex(target), 'config.toml'), '# Keep this comment\n[mcp_servers.portable-mcp]\ncommand = "example-old-command"\n')
 write(invalidArchive, zipSync({ 'pello.json': strToU8('{}'), '../unsafe.txt': strToU8('invalid') }))
 
@@ -129,7 +147,9 @@ try {
   assert.equal(manifest.texts.some(({ id }) => id === 'text-63'), false)
   assert.equal(manifest.hostPasswords?.[host.id], ciphertext ? sshPassword : undefined)
   assert.ok(!('passwordHosts' in manifest) && !('passwords' in manifest))
-  assert.deepEqual(manifest.resources.map(({ name }) => name).sort(), ['portable-mcp', 'portable-skill'])
+  assert.deepEqual(manifest.resources.map(({ name }) => name).sort(), ['portable-http', 'portable-mcp', 'portable-skill'])
+  assert.deepEqual(manifest.resources.find(({ name }) => name === 'portable-mcp').config, portableStdio)
+  assert.deepEqual(manifest.resources.find(({ name }) => name === 'portable-http').config, { url: httpUrl })
   const nested = unzipSync(zipped[manifest.resources.find(({ kind }) => kind === 'skills').file])
   assert.ok(nested['references/note.txt'])
   assert.ok(!nested['private.pem'])
@@ -201,7 +221,7 @@ try {
   assert.equal(fs.readFileSync(path.join(target, 'home/.agents/skills/portable-skill/references/note.txt'), 'utf8'), 'supporting file')
   const mcp = fs.readFileSync(path.join(codex(target), 'config.toml'), 'utf8')
   assert.match(mcp, /# Keep this comment/)
-  assert.match(mcp, /command = "node"/)
+  assert.deepEqual(structuredClone(parseToml(mcp).mcp_servers), { 'portable-mcp': portableStdio, 'portable-http': { url: httpUrl } })
   assert.ok(!mcp.includes(secret))
   await dialog.getByRole('button', { name: '完成', exact: true }).click()
   await page.locator('[data-a=sec][data-id=mcp]').click()

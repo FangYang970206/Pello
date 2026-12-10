@@ -2,7 +2,7 @@
 export const en: Record<string, string> = {
   "Pello 配置包": "Pello configuration package",
   "勾选的 SSH 登录密码将以明文写入 ZIP。": "Selected SSH login passwords will be written in plaintext inside the ZIP.",
-  "私钥、证书、SSH Agent 凭证和已识别的密钥不随包导出。请检查自定义文本和命令。": "Private keys, certificates, SSH agent credentials, and recognized secrets are excluded. Review your custom text and commands.",
+  "私钥、证书、SSH Agent 凭证、MCP 请求头和已识别的密钥不随包导出。请检查自定义文本、命令和 MCP 配置。": "Private keys, certificates, SSH agent credentials, MCP headers, and recognized secrets are excluded. Review your custom text, commands, and MCP settings.",
   "Skill 来源": "Skill sources",
   "MCP 来源": "MCP sources",
   "{{0}} 的冲突处理": "Resolve conflict for {{0}}",

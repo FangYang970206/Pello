@@ -330,7 +330,7 @@ export function ConfigPackageDialog(props: DialogProps) {
         onReplace={importMode ? (id, value) => { invalidate(); setReplaces((current) => toggleSet(current, [id], value)); if (!value) setPasswords((current) => toggleSet(current, [id], false)) } : undefined}
         resourceTree={importMode ? undefined : (kind) => <ResourceExportTree kind={kind} data={data} scope={scope} choices={choices} busy={busy} onSelect={select} onScan={scanResources} />} />
       {!importMode && passwords.size > 0 ? <p className="settings-warning resource-help">{t("勾选的 SSH 登录密码将以明文写入 ZIP。")}</p> : null}
-      {!importMode ? <p className="resource-help">{t("私钥、证书、SSH Agent 凭证和已识别的密钥不随包导出。请检查自定义文本和命令。")}</p> : null}
+      {!importMode ? <p className="resource-help">{t("私钥、证书、SSH Agent 凭证、MCP 请求头和已识别的密钥不随包导出。请检查自定义文本、命令和 MCP 配置。")}</p> : null}
     </> : <p className="resource-help" role="status">{busy ? t("正在读取…") : t("选择 Pello ZIP 配置包以预览")}</p>}
     {error ? <p className="file-error" role="alert">{error}</p> : null}
   </ResourceDialog>
