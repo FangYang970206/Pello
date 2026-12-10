@@ -13,9 +13,9 @@ export type ResourceKind = 'skills' | 'mcp'
 const same = (a: ResourceScope, b: ResourceScope) => a.hostId === b.hostId && a.executorId === b.executorId
 type SourceMode = 'manual' | 'local' | 'remote' | 'agent'
 
-export function ResourceDistribution({ kind, state, current, currentValid, onRefresh, onClose }: {
+export function ResourceDistribution({ kind, state, current, currentValid, onRefresh, onClose, onPackage }: {
   kind: ResourceKind; state: ResourceSettingsState; current: ResourceScope; currentValid: boolean
-  onRefresh: () => void; onClose: () => void
+  onRefresh: () => void; onClose: () => void; onPackage?: () => void
 }) {
   const [step, setStep] = useState(1)
   const [busy, setBusy] = useState(false)
@@ -127,6 +127,7 @@ export function ResourceDistribution({ kind, state, current, currentValid, onRef
         <div className="resource-source-modes" role="group" aria-label={t("添加方式")}>
           {sourceModes.map(([mode, label]) => <button type="button" key={mode} className="btn" aria-pressed={sourceMode === mode}
             onClick={() => { if (mode !== sourceMode) { setSourceMode(mode); clearSource() } }}>{label}</button>)}
+          {onPackage && currentValid ? <button type="button" className="btn" onClick={onPackage}>{t("从配置包导入")}</button> : null}
         </div>
         {!importMode ? <>
           <label className="fld"><span>{t("MCP 名称")}</span><input className="tx" autoFocus required placeholder={t("例如 github-search")} value={name} onChange={(event) => setName(event.target.value)} /></label>

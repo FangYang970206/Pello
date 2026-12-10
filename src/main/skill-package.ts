@@ -17,13 +17,17 @@ export async function withSkillWorkspace<T>(operation: (directory: string) => Pr
 }
 
 /** Compress a private staging directory that has already passed Skill import validation. */
-export async function packStagedSkill(folder: string, destination: string) {
+export async function packStagedSkill(folder: string, destination: string, portable = false) {
   const entries: Record<string, Uint8Array> = Object.create(null)
   async function add(directory: string, prefix = '') {
     for (const entry of await fs.readdir(directory, { withFileTypes: true })) {
+      if (portable && /^(?:\.ssh|\.aws|\.gnupg|\.npmrc|\.netrc|\.git-credentials|\.env(?:\.(?!example$|sample$|template$).+)?|id_(?:rsa|dsa|ecdsa|ed25519)(?:\.pub)?|authorized_keys)$|\.(?:pfx|p12|ppk|key|pem|crt|cer)$/i.test(entry.name)) continue
       const file = path.join(directory, entry.name), relative = prefix + entry.name
       if (entry.isDirectory()) await add(file, relative + '/')
-      else entries[relative] = await fs.readFile(file)
+      else {
+        const content = await fs.readFile(file)
+        if (!portable || !/-----BEGIN [A-Z ]*(?:PRIVATE KEY|CERTIFICATE)-----/.test(content.subarray(0, 8192).toString('utf8'))) entries[relative] = content
+      }
     }
   }
   await add(folder)

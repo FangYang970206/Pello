@@ -67,7 +67,7 @@ function TemplateEditor({ state, initial, onClose, onSave }: {
           </select></label>
         </section>
         <section>
-          <h3>{t("环境变量")}<button className="btn sm" type="button" onClick={() => patch({ env: [...draft.env, { k: '', v: '', secret: false }] })}><Icon name="plus" />{t("添加变量")}</button></h3>
+          <h3>{t("环境变量")}<button className="btn sm form-add" type="button" onClick={() => patch({ env: [...draft.env, { k: '', v: '', secret: false }] })}>{t("添加变量")}</button></h3>
           {draft.env.map((entry, index) => <div className="template-env" key={index}>
             <input className="tx mono" aria-label={t("变量名")} placeholder={t("变量名")} value={entry.k} onChange={(event) => env(index, { k: event.target.value })} />
             <input className="tx mono" aria-label={t("变量值")} placeholder={t("变量值")} type={entry.secret ? 'password' : 'text'} value={entry.v} onChange={(event) => env(index, { v: event.target.value })} />
@@ -125,7 +125,7 @@ export function ExecutorSettings({ state, hostId, onHost, onDatabase, installed,
     </Tabs.List>
     <div className="settings-toolbar">
       <ResourceMachineSelect showIcon hosts={state.hosts} value={hostId} onChange={(id) => { onHost(id); setError('') }} disabled={pending} />
-      {manage ? <button className="btn pri" onClick={() => setEditing({ id: '', hostId, name: '', skillPath: '', mcpPath: '', format: 'standard', skillAdapter: 'portable', env: [] })}><Icon name="plus" />{t("新建模板")}</button> : null}
+      {manage ? <button type="button" className="btn pri" onClick={() => setEditing({ id: '', hostId, name: '', skillPath: '', mcpPath: '', format: 'standard', skillAdapter: 'portable', env: [] })}>{t("新建模板")}</button> : null}
     </div>
     {error && !deleting ? <p className="file-error" role="alert">{error}</p> : null}
     <Tabs.Content value="templates">
@@ -152,7 +152,7 @@ export function ExecutorSettings({ state, hostId, onHost, onDatabase, installed,
         </div>)}
       </div></section>
       <section className="group"><div className="settings-section-heading"><h2>{t("自定义")}</h2>
-        <button className="btn" data-a="custom" onClick={() => onNewExec(hostId)}><Icon name="plus" />{t("添加")}</button>
+        <button type="button" className="btn pri" data-a="custom" onClick={() => onNewExec(hostId)}>{t("添加")}</button>
       </div><div className="card">
         {state.custom.length ? state.custom.map((item) => {
           const launch = executorForHost(item, hostId)

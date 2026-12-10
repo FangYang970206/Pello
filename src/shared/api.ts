@@ -35,6 +35,8 @@ import type {
   WorkSession
 } from './types'
 
+import type { PackageCatalog, PackageDatabase, PackageImportSelection, PackagePlan, PackageResourceBranch, PackageResourceKind, PackageResult, PackageScope, PackageSelection } from './config-package'
+
 export type PaneLayoutOptions = { horizontal: boolean; vertical: boolean; merge: boolean }
 export type PaneMenuOptions = PaneLayoutOptions & { terminal: boolean; reconnect?: boolean; closeFiles?: boolean; closeTerminals?: boolean }
 export type MenuPoint = { x: number; y: number }
@@ -58,6 +60,14 @@ export interface WorkbenchApi {
   saveTemplate(template: ExecutorTemplate): Promise<Database>
   bindTemplate(scope: ResourceScope, templateId: string): Promise<Database>
   deleteTemplate(id: string): Promise<Database>
+  beginConfigExport(scope?: PackageScope): Promise<PackageCatalog>
+  scanConfigResourceTree(id: string, kind: PackageResourceKind, hostId: string): Promise<PackageResourceBranch[]>
+  exportConfigPackage(id: string, selection: PackageSelection): Promise<string | null>
+  openConfigPackage(scope?: PackageScope): Promise<PackageCatalog | null>
+  previewConfigPackage(id: string, options: PackageImportSelection): Promise<PackagePlan>
+  importConfigPackage(id: string, planId: string): Promise<PackageResult>
+  undoConfigImport(id: string): Promise<PackageDatabase>
+  closeConfigPackage(id: string): Promise<void>
   resourceTargets(hostId?: string): Promise<ResourceTarget[]>
   resourceList(kind: 'mcp' | 'skills', agent: ResourceScope | string, page: number, query: string): Promise<ResourcePage>
   resourceToggle(kind: 'mcp' | 'skills', agent: ResourceScope | string, item: ResourceItem, enabled: boolean): Promise<void>
@@ -79,7 +89,7 @@ export interface WorkbenchApi {
   pickDirectory(): Promise<string | null>
   temporaryDirectory(hostId?: string): Promise<string | null>
   configureTemporaryDirectory(root: string, hostId?: string): Promise<string>
-  createTemporarySession(root?: string, hostId?: string): Promise<{ database: Database; projectId: string }>
+  createTemporarySession(root?: string, hostId?: string, directoryName?: string): Promise<{ database: Database; projectId: string }>
   checkPath(hostId: string, input: string): Promise<PathCheck>
   listDir(hostId: string, input: string): Promise<DirListing>
   gitStatus(projectId: string, rescan?: boolean): Promise<GitPanel & { untracked: Record<string, boolean> }>

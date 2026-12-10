@@ -3,9 +3,8 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { TransferSnapshot, TreeEntry } from '../shared/types'
-import { targetFor, validateEntryName, type Target } from './project-paths'
+import { validateEntryName, type Target } from './project-paths'
 import { downloadRemoteDirectory, downloadRemoteFile } from './remote-file'
-import { copyLocalTreeEntry } from './file-copy'
 
 type Entry = { source: string; destination: string; kind: 'file' | 'directory' | 'tree'; replace?: boolean }
 type Context = { target: Target; identity: string }
@@ -83,10 +82,7 @@ export class DownloadManager {
           snapshot.current = entry.source; snapshot.destination = entry.destination; snapshot.bytes = 0; emit()
           try {
             await check(entry)
-            if (!target.host || target.host.id === 'local') {
-              await copyLocalTreeEntry(target, { path: entry.source, dir: entry.kind === 'tree' }, targetFor(anchor, null), '', validate)
-              result(entry)
-            } else if (entry.kind === 'tree') {
+            if (entry.kind === 'tree') {
               await downloadRemoteDirectory(target, entry.source, entry.destination, controller.signal, progress, (source, destination, error, directory) => result({ source, destination, kind: directory ? 'directory' : 'file', replace: false }, error), validate)
             } else {
               if (entry.kind === 'directory') { validate(); await fs.mkdir(entry.destination) }

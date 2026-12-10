@@ -396,8 +396,7 @@ export function NewProjectDialog({
             </div>
           </div>
         ) : (
-          <button className="disc" data-a="np-addhost" style={{ margin: '4px 0 0' }} onClick={() => { setHostTint(nextHostColor(hosts)); setAdding(true) }}>
-            <Icon name="plus" className="s" />
+          <button type="button" className="btn sm form-add" data-a="np-addhost" onClick={() => { setHostTint(nextHostColor(hosts)); setAdding(true) }}>
             {t("添加 SSH 机器")}</button>
         )}
       </div>
@@ -500,22 +499,26 @@ function commandPreview(host: Host, shell: string, cwd: string, command: string)
 
 export function NewTermDialog({
   newSession = false,
+  temporary = false,
   host,
   cwd,
   initialKind,
   initialShell,
   agents,
   onClose,
+  onBack,
   onOpen,
   onManage
 }: {
   newSession?: boolean
+  temporary?: boolean
   host: Host
   cwd: string
   initialKind: string
   initialShell: ShellKind
   agents: AgentInfo[]
   onClose: () => void
+  onBack?: () => void
   onOpen: (kind: string, shell: ShellKind) => void | Promise<void>
   onManage: () => void
 }) {
@@ -557,7 +560,7 @@ export function NewTermDialog({
   }
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Enter' && (event.target as HTMLElement).tagName !== 'BUTTON') {
+      if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229 && (event.target as HTMLElement).tagName !== 'BUTTON') {
         event.preventDefault()
         void open()
       }
@@ -568,6 +571,7 @@ export function NewTermDialog({
   return (
     <Frame
       title={newSession ? t("新建会话") : t("新建终端")}
+      className={temporary ? 'temporary-term-dialog' : undefined}
       busy={busy}
       wide
       onClose={() => { if (!submitting.current) onClose() }}
@@ -585,6 +589,7 @@ export function NewTermDialog({
           <button className="btn ghost" data-a="settings-agents" onClick={onManage}>
             {t("管理执行器")}</button>
           <span className="grow" />
+          {onBack ? <button className="btn ghost" onClick={onBack}>{t("上一步")}</button> : null}
           <button className="btn ghost" data-a="mclose" onClick={onClose}>
             {t("取消")}</button>
           <button className="btn pri" data-a="nt-ok" disabled={busy || detecting || !options.some((item) => item.id === shell)} onClick={() => void open()}>

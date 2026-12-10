@@ -84,6 +84,7 @@
     "resource-import-check",
     "@skillDiscovery",
     "resource-import-ui-check",
+    "config-package-check",
     "opencode-mcp-check",
     "host-management-check",
     "directory-browser-check",

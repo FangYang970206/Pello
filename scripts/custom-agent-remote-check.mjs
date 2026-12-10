@@ -6,7 +6,7 @@ import { execFileSync, spawn } from 'node:child_process'
 import { generateKeyPairSync } from 'node:crypto'
 import ssh2 from 'ssh2'
 import { _electron as electron } from 'playwright'
-import { zipSync, strToU8 } from 'fflate'
+import { zipSync, strToU8, unzipSync, strFromU8 } from 'fflate'
 import { parse as parseJson } from 'jsonc-parser'
 
 assert.equal(process.platform,'win32','This check uses the local Ubuntu WSL fixture')
@@ -207,6 +207,38 @@ try{
   const importedAgentMcp = parseJson(wsl('cat', configs[1].mcpPath))
   assert.equal(importedAgentMcp.awbDisabledMcp['agent-to-ssh'].command, 'node')
   console.log('PASS selected local Code Agent Skill and disabled MCP distribute to an SSH target')
+
+  const packagePath = path.join(data, 'remote-tree.pello.zip')
+  await app.evaluate(({ dialog }, filePath) => {
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath })
+  }, packagePath)
+  const beforeTreeScan = skillArchiveTraffic.length
+  const exportId = await page.evaluate(async () => (await window.awb.beginConfigExport()).id)
+  const branches = await page.evaluate((id) => window.awb.scanConfigResourceTree(id, 'skills', 'owner'), exportId)
+  const ownerBranch = branches.find(({ executorId }) => executorId === 'machine-custom')
+  assert.ok(ownerBranch && !ownerBranch.error, ownerBranch?.error)
+  const chosenSkill = ownerBranch.items.find(({ name }) => name === 'agent-to-ssh')
+  assert.ok(chosenSkill)
+  const mcpBranches = await page.evaluate((id) => window.awb.scanConfigResourceTree(id, 'mcp', 'owner'), exportId)
+  const mcpBranch = mcpBranches.find(({ executorId }) => executorId === 'machine-custom')
+  assert.ok(mcpBranch && !mcpBranch.error, mcpBranch?.error)
+  const chosenMcp = mcpBranch.items.find(({ name }) => name === 'agent-to-ssh')
+  assert.ok(chosenMcp && !Object.hasOwn(chosenMcp, 'config'))
+  assert.equal(skillArchiveTraffic.length, beforeTreeScan, 'Expanding a host reads Skill names without downloading the Skill archive')
+  await page.evaluate(async ({ id, ids }) => {
+    await window.awb.exportConfigPackage(id, { ids, passwords: [] })
+    await window.awb.closeConfigPackage(id)
+  }, { id: exportId, ids: [chosenSkill.id, chosenMcp.id] })
+  const packaged = unzipSync(fs.readFileSync(packagePath))
+  const portable = JSON.parse(strFromU8(packaged['pello.json']))
+  assert.deepEqual(portable.resources.map(({ name, kind }) => [kind, name]).sort(), [['mcp', 'agent-to-ssh'], ['skills', 'agent-to-ssh']])
+  const skillEntry = portable.resources.find(({ kind }) => kind === 'skills')
+  const mcpEntry = portable.resources.find(({ kind }) => kind === 'mcp')
+  assert.equal(strFromU8(unzipSync(packaged[skillEntry.file])['references/guide.md']), 'Agent source reference')
+  assert.equal(mcpEntry.config.command, 'node')
+  assert.equal(mcpEntry.enabled, false)
+  assert.deepEqual(skillArchiveTraffic.slice(beforeTreeScan).map(({ direction }) => direction), ['download'])
+  console.log('PASS SSH host Skill and MCP trees preserve selection and native configuration')
 
   const remoteSkills = configs[1].skillPath
   const largeRemote = `${remoteSkills}/agent-to-ssh/references/large.bin`

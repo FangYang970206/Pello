@@ -157,12 +157,105 @@ export class ScopedResources {
     const { manager } = await this.manager(source, 'mcp')
     return manager.agentMcp(source.target)
   }
-  async scanAgent(kind: ResourceKind, sourceScope: ResourceScope) {
-    const source = await this.agentSource(kind, sourceScope)
+  private async sourceItems(kind: ResourceKind, source: ResolvedScope) {
     const entries = kind === 'skills' ? await this.agentSkills(source) :
       (await this.agentMcp(source)).map(({ config: _config, ...item }) => item)
     source.guard()
     return entries
+  }
+  async scanAgent(kind: ResourceKind, sourceScope: ResourceScope) {
+    return this.sourceItems(kind, await this.agentSource(kind, sourceScope))
+  }
+  async scanPackageResourceTree(kind: ResourceKind, hostId: string, executorId?: string) {
+    const database = this.database(), profiles = new Map<string, ReturnType<ScopedResources['native']>>()
+    const pathKey = kind === 'skills' ? 'skillPath' : 'mcpPath'
+    const choices = rows(database).filter((agent) => {
+      if (executorId && agent.id !== executorId) return false
+      const template = executorTemplate(database, hostId, agent.id)
+      return template ? !!template[pathKey] : PRESETS.some(({ id }) => id === agent.id)
+    })
+    const branches: { executorId: string; entries: ResourceSourceItem[]; error?: string }[] = []
+    for (const { id } of choices) {
+      try {
+        const source = await this.resolve({ hostId, executorId: id }, profiles)
+        const entries = source.target[pathKey] ? await this.sourceItems(kind, source) : []
+        branches.push({ executorId: id, entries })
+      } catch (error) {
+        branches.push({ executorId: id, entries: [], error: error instanceof Error ? error.message : String(error) })
+      }
+    }
+    return branches
+  }
+  async packageMcp(sourceScope: ResourceScope) {
+    return this.agentMcp(await this.agentSource('mcp', sourceScope))
+  }
+  async packageSkills(sourceScope: ResourceScope, ids: string[], directory: string) {
+    const source = await this.agentSource('skills', sourceScope)
+    const skills = (await this.agentSkills(source)).filter((item) => !item.error && ids.includes(item.id))
+    if (skills.length !== ids.length) throw new Error(t("请选择扫描结果中的 Skill"))
+    const { target, guard } = source, { manager } = await this.manager(source, 'skills')
+    const listing = await manager.listAsync([target], 'skills', target.id, 1, '', true)
+    const files = []
+    for (const item of skills) {
+      const file = path.join(directory, randomUUID() + '.zip')
+      const skill = await this.withAgentSkill(source, item.id, directory, async (folder, name) => {
+        await packStagedSkill(folder, file, true)
+        return name
+      })
+      const [manifest] = JSON.parse(item.id) as [string, string]
+      const installed = listing.items.find((entry) => entry.path === manifest.replace(/\.awb-disabled$/i, ''))
+      files.push({ id: item.id, name: skill, file, enabled: installed?.enabled ?? !/\.awb-disabled$/i.test(manifest) })
+      guard()
+    }
+    return files
+  }
+  async checkPackagedSkill(file: string, name: string) {
+    this.local.withSkills(file, (skills) => {
+      if (!skills.some((skill) => skill.path === '.' && skill.name === name)) throw new Error(t("未找到包含有效 SKILL.md 的目录"))
+    }, { transferred: true })
+  }
+  async installPackagedSkill(file: string, name: string, enabled: boolean, target: ResourceScope, replace: boolean) {
+    return this.local.withSkills(file, (skills) => {
+      const skill = skills.find((entry) => entry.path === '.' && entry.name === name)
+      if (!skill) throw new Error(t("未找到包含有效 SKILL.md 的目录"))
+      return this.distribute('skills', [skill], [target], async ({ folder }, scope, canonical) => {
+        await this.installSkill(scope, canonical, folder, name, replace)
+        if (!enabled || replace) {
+          const { manager, publish } = await this.manager(scope, 'skills')
+          const listing = await manager.listAsync([scope.target], 'skills', scope.target.id, 1, '', true)
+          const paths = scope.host.platform === 'windows' ? path.win32 : path.posix
+          const installed = listing.items.find((item) => item.path === paths.join(canonical, name, 'SKILL.md') ||
+            item.path === paths.join(scope.target.skillPath, name, 'SKILL.md'))
+          if (!installed) throw new Error(t("资源已改变或不属于当前 Agent，请刷新后重试"))
+          if ((installed.enabled !== false) !== enabled) {
+            scope.guard()
+            manager.toggle([scope.target], 'skills', scope.target.id, installed, enabled)
+            await publish()
+          }
+        }
+      })
+    }, { transferred: true })
+  }
+  installPackagedMcp(name: string, config: Record<string, unknown>, enabled: boolean, target: ResourceScope, replace: boolean) {
+    return this.writeMcp([{ name, config, enabled }], [target], replace)
+  }
+  private async withAgentSkill<T>(source: ResolvedScope, id: string, directory: string, operation: (folder: string, name: string) => Promise<T>) {
+    const { host, guard } = source
+    const [manifest, real] = JSON.parse(id) as [string, string]
+    const transferred = host.id !== 'local'
+    let bundle = path.dirname(real)
+    if (transferred) {
+      bundle = path.join(directory, randomUUID() + '.zip')
+      await downloadSkillPackage(host, manifest, real, bundle)
+    } else if (fs.realpathSync.native(manifest) !== real || !fs.lstatSync(manifest).isFile()) {
+      throw new Error(t("资源已改变或不属于当前 Agent，请刷新后重试"))
+    }
+    guard()
+    return this.local.withSkills(bundle, async (staged, rejected) => {
+      const skill = staged.find(({ path }) => path === '.')
+      if (!skill) throw new Error(rejected.find((entry) => entry.path === 'SKILL.md')?.error || t("资源已改变或不属于当前 Agent，请刷新后重试"))
+      return operation(skill.folder, skill.name)
+    }, { transferred, restoreDisabledManifest: !transferred && path.basename(manifest).toLowerCase() === 'skill.md.awb-disabled' })
   }
   async importAgent(kind: ResourceKind, sourceScope: ResourceScope, scopes: ResourceScope[], ids: string[]) {
     if (scopes.some((scope) => scope.hostId === sourceScope.hostId && scope.executorId === sourceScope.executorId)) throw new Error(t("请选择与来源不同的目标执行器"))
@@ -253,11 +346,12 @@ export class ScopedResources {
   addMcp(name: string, config: Record<string, unknown>, scopes: ResourceScope[]) {
     return this.writeMcp([{ name, config, enabled: true }], scopes)
   }
-  private writeMcp(entries: { id?: string; name: string; config?: Record<string, unknown>; enabled: boolean; error?: string }[], scopes: ResourceScope[]) {
+  private writeMcp(entries: { id?: string; name: string; config?: Record<string, unknown>; enabled: boolean; error?: string }[], scopes: ResourceScope[], replace = true) {
     return this.distribute('mcp', entries, scopes, async (entry, scope) => {
       if (!entry.config || entry.error) throw new Error(entry.error || t("无效配置"))
       const { manager, publish } = await this.manager(scope, 'mcp')
       scope.guard()
+      if (!replace && manager.agentMcp(scope.target).some(({ name }) => name === entry.name)) throw new Error(t("目标文件已存在，未覆盖"))
       const result = manager.addMcp([scope.target], entry.name, entry.config, [scope.target.id], entry.enabled)[0]
       if (!result.ok) throw new Error(result.error)
       await publish()
@@ -276,13 +370,14 @@ export class ScopedResources {
       return this.distribute('skills', skills, scopes, ({ folder, name }, scope, canonical) => this.installSkill(scope, canonical, folder, name))
     })
   }
-  private async installSkill({ host, guard }: ResolvedScope, root: string, folder: string, name: string) {
+  private async installSkill({ host, guard }: ResolvedScope, root: string, folder: string, name: string, replace = true) {
     validateEntryName(name, host.platform)
     if (host.id === 'local') await fs.promises.mkdir(root, { recursive: true })
     else await remoteResource(host, { op: 'mkdir', path: root }, guard)
     const target = targetFor(root, host), stage = '.awb-upload-tree-' + randomUUID()
     const expected = await treeEntryVersion(target, name, AbortSignal.timeout(20000))
     if (expected.startsWith('f:')) throw new Error(t("目标不是目录"))
+    if (!replace && expected !== 'absent') throw new Error(t("目标文件已存在，未覆盖"))
     guard()
     await createTreeEntry(target, '', stage, true)
     try {

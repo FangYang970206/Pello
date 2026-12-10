@@ -2,6 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { app, safeStorage } from 'electron'
 import type { Host } from '../shared/types'
+import { t } from '../shared/i18n'
 
 const memory = new Map<string, string>()
 const identity = (host: Host) => JSON.stringify([host.addr, host.port || 22, host.user])
@@ -40,4 +41,41 @@ export function publicHost(host: Host): Host {
   const { password: _password, hasPassword: _hasPassword, terminalRoute: _terminalRoute, ...clean } = host
   Reflect.deleteProperty(clean, 'jumpHostId')
   return { ...clean, hasPassword: !!hostPassword(clean) }
+}
+
+/** Save a batch alongside the database update, keeping plaintext out of the database. */
+export function applyPackagePasswords<T>(hosts: Host[], commit: () => T): T {
+  if (!hosts.length) return commit()
+  if (!safeStorage.isEncryptionAvailable() || safeStorage.getSelectedStorageBackend?.() === 'basic_text') {
+    throw new Error(t("系统凭证加密不可用，无法导入 SSH 登录密码"))
+  }
+  const before = fs.existsSync(file()) ? fs.readFileSync(file(), 'utf8') : null
+  const records: Record<string, string> = before === null ? {} : JSON.parse(before)
+  const oldMemory = hosts.map((host) => [identity(host), memory.get(identity(host))] as const)
+  const write = (content: string) => {
+    fs.mkdirSync(path.dirname(file()), { recursive: true })
+    const temporary = file() + '.tmp'
+    fs.writeFileSync(temporary, content, { mode: 0o600 })
+    fs.renameSync(temporary, file())
+  }
+  for (const host of hosts) {
+    const key = identity(host)
+    if (host.password) records[key] = safeStorage.encryptString(host.password).toString('base64')
+    else delete records[key]
+  }
+  write(JSON.stringify(records))
+  for (const host of hosts) {
+    if (host.password) memory.set(identity(host), host.password)
+    else memory.delete(identity(host))
+  }
+  try { return commit() }
+  catch (error) {
+    for (const [key, value] of oldMemory) {
+      if (value === undefined) memory.delete(key)
+      else memory.set(key, value)
+    }
+    if (before === null) fs.unlinkSync(file())
+    else write(before)
+    throw error
+  }
 }

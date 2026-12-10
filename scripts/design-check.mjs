@@ -73,6 +73,19 @@ try {
     if (!baseline) assert.deepEqual(issues, [], `${theme}/${size}/${name}`)
   }
   const closeDialog = () => page.locator('.dlg header [data-a=mclose]').click()
+  const addStyle = (button) => button.evaluate((node) => {
+    const style = getComputedStyle(node)
+    return {
+      iconCount: node.querySelectorAll('svg').length,
+      height: node.offsetHeight,
+      background: style.backgroundColor,
+      color: style.color,
+      border: style.borderColor,
+      radius: style.borderRadius,
+      font: style.font,
+      padding: style.paddingInline
+    }
+  })
   for (const theme of ['dark', 'light']) {
     for (const [width, height] of [[1440, 900], [1024, 680]]) {
       const size = String(width)
@@ -97,9 +110,12 @@ try {
         assert.ok(contrast(palette['accent-ink'], palette.accent) >= 4.5)
         assert.ok(contrast('#ffffff', palette['danger-fill']) >= 4.5)
       }
+      const addNames = { agents: '添加', hosts: '添加机器', mcp: '添加 MCP', skills: '添加' }
+      const addStyles = {}
       for (const section of ['general', 'look', 'agents', 'hosts', 'mcp', 'skills', 'keys', 'about']) {
         await page.click(`[data-a=sec][data-id=${section}]`)
         await shot(`settings-${section}`, theme, size)
+        if (addNames[section]) addStyles[section] = await addStyle(page.getByRole('button', { name: addNames[section], exact: true }))
         if (!baseline && section === 'general') {
           const summary = page.locator('.file-search-settings > summary')
           await page.getByRole('switch', { name: '启动时恢复终端', exact: true }).press('Tab')
@@ -148,19 +164,31 @@ try {
           await page.getByRole('dialog').waitFor({ state: 'detached' })
         }
       }
+      const primaryAddStyle = addStyles.skills
+      if (!baseline) {
+        assert.equal(primaryAddStyle.iconCount, 0, 'Primary add buttons use text only')
+        for (const section of ['agents', 'hosts', 'mcp']) {
+          assert.deepEqual(addStyles[section], primaryAddStyle, `${section} and Skill primary add buttons match`)
+        }
+      }
       await page.click('[data-a=sec][data-id=hosts]')
-      await page.click('[data-a=host]:not([data-id])')
+      await page.getByRole('button', { name: addNames.hosts, exact: true }).press('Enter')
       await page.getByRole('combobox', { name: '认证方式', exact: true }).selectOption('password')
       await shot('host-password', theme, size)
       await closeDialog()
       await page.click('[data-a=sec][data-id=agents]')
-      await page.click('[data-a=custom]:not([data-id])')
+      await page.getByRole('button', { name: addNames.agents, exact: true }).press('Enter')
       await page.click('[data-a=ce-more]')
       await shot('executor', theme, size)
       await closeDialog()
       await page.getByRole('tab', { name: '模板管理', exact: true }).click()
-      await page.getByRole('button', { name: '新建模板', exact: true }).click()
-      await page.getByRole('button', { name: '添加变量', exact: true }).click()
+      await shot('settings-templates', theme, size)
+      const templateAdd = page.getByRole('button', { name: '新建模板', exact: true })
+      if (!baseline) assert.deepEqual(await addStyle(templateAdd), primaryAddStyle, 'Template and Skill primary add buttons match')
+      await templateAdd.press('Enter')
+      const variableAdd = page.getByRole('button', { name: '添加变量', exact: true })
+      const fieldAddStyle = await addStyle(variableAdd)
+      await variableAdd.press('Enter')
       await shot('executor-template', theme, size)
       await closeDialog()
       await page.click('[data-a=back]')
@@ -178,7 +206,13 @@ try {
         assert.equal(await page.locator('.dlg').count(), 1, 'Esc closes the menu before the dialog')
         assert.equal(await page.locator('.selmenu').count(), 0)
       } else await page.click('[data-np=agent]')
-      await page.click('[data-a=np-addhost]')
+      const projectHostAdd = page.getByRole('button', { name: '添加 SSH 机器', exact: true })
+      if (!baseline) {
+        assert.equal(fieldAddStyle.iconCount, 0)
+        assert.ok(fieldAddStyle.height < primaryAddStyle.height)
+        assert.deepEqual(await addStyle(projectHostAdd), fieldAddStyle, 'Inline machine and variable add buttons match')
+      }
+      await projectHostAdd.press('Enter')
       await page.getByRole('combobox', { name: '认证方式', exact: true }).selectOption('password')
       await shot('inline-host-password', theme, size)
       await closeDialog()

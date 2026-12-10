@@ -13,7 +13,7 @@ import { ConfirmDialog, ExecDialog, Frame, HostDialog, NewProjectDialog, NewTerm
 import { RightPanel, type RightPanelMode } from './RightPanel'
 import { ProjectSidebar } from './ProjectSidebar'
 import { SidebarResize } from './SidebarResize'
-import { TemporarySessionDialog } from './TemporarySessionDialog'
+import { TemporarySessionDialog, type TemporarySessionDraft } from './TemporarySessionDialog'
 import { Workspace, fileTarget, tabWorkspace, type DiffTab, type FileTab, type Tab, type TermTab } from './Workspace'
 import { codeFont, uiFont } from '../shared/fonts'
 import { themeVariables, workbenchTheme } from '../shared/themes'
@@ -27,8 +27,8 @@ import { savedTerminal } from './terminal-state'
 
 type Modal =
   | { type: 'project' }
-  | { type: 'temporary' }
-  | { type: 'temporary-term'; root: string; hostId: string }
+  | { type: 'temporary'; draft?: TemporarySessionDraft }
+  | { type: 'temporary-term'; draft: TemporarySessionDraft; project?: Database['projects'][number] }
   | { type: 'term'; newSession?: boolean }
   | { type: 'exec'; id?: string; hostId?: string }
   | { type: 'host'; id?: string }
@@ -83,7 +83,6 @@ export function App() {
   const [rightWidth, setRightWidth] = useState(() => Number(localStorage.getItem('awb:rightWidth')) || 296)
   const [sidebarWidth, setSidebarWidth] = useState(() => Math.max(180, Math.min(480, Number(localStorage.getItem('awb:sidebarWidth')) || (innerWidth <= 1180 ? 216 : 240))))
   const [temporaryBusy, setTemporaryBusy] = useState(false)
-  const temporaryPending = useRef<Database['projects'][number] | null>(null)
   const temporaryStarting = useRef(false)
   const [rmode, setRmode] = useState<RightPanelMode>('changes')
   const [diffModes, setDiffModes] = useState<Record<string, 'unified' | 'split'>>({})
@@ -246,23 +245,23 @@ export function App() {
     ? [...PRESETS.map((item) => resolveAgent(item.id, db.custom, installed)), ...db.custom.map((item) => resolveAgent(item.id, db.custom, installed)), SHELL_AGENT]
     : []
 
-  const persist = useCallback((next: Tab[], activeIds?: Record<string, string | undefined>) => {
+  const persist = useCallback((next: Tab[], activeIds?: Record<string, string | undefined>, projectId?: string) => {
     if (!db) return
     const map = activeIds ?? activeMapRef.current
-    for (const item of db.projects) {
+    for (const id of projectId ? [projectId] : db.projects.map((item) => item.id)) {
       const terms = next
-        .filter((tab): tab is TermTab => tab.type === 'term' && tab.projectId === item.id)
+        .filter((tab): tab is TermTab => tab.type === 'term' && tab.projectId === id)
         .map(savedTerminal)
-      const groups = (sessionsRef.current[item.id] || []).map((session) => {
-        const key = workspaceKey(item.id, session.id)
+      const groups = (sessionsRef.current[id] || []).map((session) => {
+        const key = workspaceKey(id, session.id)
         const mine = terms.filter((term) => term.sessionId === session.id)
         const activeTab = [map[key], lastTerminal.current[key], session.activeTab].find((id) => mine.some((term) => term.id === id))
         return { ...session, activeTab: activeTab || mine[0]?.id }
       })
-      const key = currentWorkspace(item.id)
-      const activeId = groups.find((session) => workspaceKey(item.id, session.id) === key)?.activeTab ?? null
-      sessionsRef.current = { ...sessionsRef.current, [item.id]: groups }
-      void window.awb.saveSessions(item.id, terms, activeId, groups, selectedSessionsRef.current[item.id]).catch((error) => toast(String(error), true))
+      const key = currentWorkspace(id)
+      const activeId = groups.find((session) => workspaceKey(id, session.id) === key)?.activeTab ?? null
+      sessionsRef.current = { ...sessionsRef.current, [id]: groups }
+      void window.awb.saveSessions(id, terms, activeId, groups, selectedSessionsRef.current[id]).catch((error) => toast(String(error), true))
     }
   }, [currentWorkspace, db, toast])
 
@@ -319,7 +318,7 @@ export function App() {
             ? { ...item, shell: info.shell, state: info.state as TermTab['state'], startedAt: info.startedAt, exitCode: info.exitCode, inputReady: info.inputReady, disconnected: info.disconnected, context: info.context, agentKind: info.agentKind, agentSessionId: info.agentSessionId ?? item.agentSessionId }
             : item
         )
-        persist(next)
+        persist(next, undefined, target.id)
         return next
       })
       return id
@@ -341,7 +340,7 @@ export function App() {
         const keep = current !== id && mine.some((item) => item.id === current) ? current : mine[0]?.id
         const activeIds = { ...activeMapRef.current, [key]: keep }
         setActiveMap(activeIds)
-        persist(next, activeIds)
+        persist(next, activeIds, target.id)
         return next
       })
       toast(err instanceof Error ? err.message : t("无法启动终端"), true)
@@ -805,22 +804,22 @@ export function App() {
 
   async function createTemporary(kind: string, shell: ShellKind) {
     if (modal?.type !== 'temporary-term') return
-    let target = temporaryPending.current
+    let target = modal.project
     if (!target) {
-      const result = await window.awb.createTemporarySession(modal.root, modal.hostId)
+      const { root, hostId, directoryName } = modal.draft
+      const result = await window.awb.createTemporarySession(root, hostId, directoryName)
       setDb(result.database)
       target = result.database.projects.find((item) => item.id === result.projectId)!
-      temporaryPending.current = target
+      setModal({ ...modal, project: target })
     }
     setProjectId(target.id); setRoute('work')
     if (!await openTerm(target, kind, shell, true)) throw new Error(t("临时终端启动失败，请重试"))
-    temporaryPending.current = null; setModal(null)
+    setModal(null)
   }
 
   async function newTemporary() {
     if (temporaryStarting.current) return
     temporaryStarting.current = true; setTemporaryBusy(true)
-    temporaryPending.current = null
     try {
       setModal({ type: 'temporary' })
     } catch (error) { toast(String(error), true) }
@@ -1258,7 +1257,13 @@ export function App() {
   const withRight = route === 'work' && !!project && right
   const editing = modal?.type === 'exec' ? db?.custom.find((item) => item.id === modal.id) || null : null
   const editingHost = modal?.type === 'host' && modal.id ? db?.hosts.find((item) => item.id === modal.id) || null : null
-  const temporaryHost = modal?.type === 'temporary-term' ? db?.hosts.find((item) => item.id === modal.hostId) : undefined
+  const temporaryHost = modal?.type === 'temporary-term' ? db?.hosts.find((item) => item.id === modal.draft.hostId) : undefined
+  let temporaryCwd = ''
+  if (modal?.type === 'temporary-term' && temporaryHost) {
+    const { root, directoryName } = modal.draft
+    const separator = temporaryHost.platform === 'windows' ? '\\' : '/'
+    temporaryCwd = modal.project?.path ?? (directoryName ? `${root}${root.endsWith(separator) ? '' : separator}${directoryName}` : root)
+  }
   const savePreferences = (settings: Settings, options?: { inlineError: boolean }) =>
     window.awb.saveSettings(settings).then((saved) => {
       setLanguage(saved.settings.language)
@@ -1500,6 +1505,7 @@ export function App() {
               templates={db.templates}
               templateBindings={db.templateBindings}
               onDatabase={(saved) => setDb((current) => current ? { ...current, templates: saved.templates, templateBindings: saved.templateBindings } : current)}
+              onPackageData={(saved) => setDb((current) => current ? { ...current, ...saved } : current)}
               projects={db.projects}
               installed={installed}
               onSection={(id) => {
@@ -1522,8 +1528,12 @@ export function App() {
       <div id="modal">
         {modal?.type === 'confirm' ? <ConfirmDialog title={modal.title} body={modal.body} ok={modal.ok} onOk={modal.run} onSave={modal.save} className={modal.className} onClose={() => setModal(null)} /> : null}
         {modal?.type === 'git-result' ? <Frame title={modal.title} small onClose={() => setModal(null)} footer={<><span className="grow" /><button className="btn ghost" data-autofocus onClick={() => setModal(null)}>{t("关闭")}</button></>}>{modal.body}</Frame> : null}
-        {modal?.type === 'temporary' && db ? <TemporarySessionDialog hosts={db.hosts} onCreate={async (root, hostId) => { const directory = await window.awb.configureTemporaryDirectory(root, hostId); setModal({ type: 'temporary-term', root: directory, hostId }) }} onClose={() => setModal(null)} /> : null}
-        {modal?.type === 'temporary-term' && db && temporaryHost ? <NewTermDialog newSession host={temporaryHost} cwd={modal.root} initialKind={db.settings.defAgent} initialShell={shellFor(temporaryHost, db.settings.defShell)} agents={modal.hostId === 'local' ? agents : agents.map((agent) => ({ ...agent, installed: true }))} onClose={() => setModal(null)} onManage={() => { setModal(null); openSettings('agents') }} onOpen={createTemporary} /> : null}
+        {modal?.type === 'temporary' && db ? <TemporarySessionDialog hosts={db.hosts} initial={modal.draft} onCreate={async (draft) => {
+          const root = await window.awb.configureTemporaryDirectory(draft.root, draft.hostId)
+          setModal({ type: 'temporary-term', draft: { ...draft, root } })
+        }} onClose={() => setModal(null)} /> : null}
+        {modal?.type === 'temporary-term' && db && temporaryHost ? <NewTermDialog newSession temporary host={temporaryHost} cwd={temporaryCwd} initialKind={db.settings.defAgent} initialShell={shellFor(temporaryHost, db.settings.defShell)} agents={temporaryHost.id === 'local' ? agents : agents.map((agent) => ({ ...agent, installed: true }))}
+          onBack={modal.project ? undefined : () => setModal({ type: 'temporary', draft: modal.draft })} onClose={() => setModal(null)} onManage={() => { setModal(null); openSettings('agents') }} onOpen={createTemporary} /> : null}
         {modal?.type === 'project' && db ? (
           <NewProjectDialog
             hosts={db.hosts}

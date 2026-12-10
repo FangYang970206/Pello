@@ -6,6 +6,7 @@ import { execFileSync, spawn } from 'node:child_process'
 import { createHash, generateKeyPairSync } from 'node:crypto'
 import ssh2 from 'ssh2'
 import { _electron as electron } from 'playwright'
+import { installDocumentHarness, openNativeMenu } from './fixtures/document-harness.mjs'
 
 if (process.platform !== 'win32') throw new Error('This fixture requires the Ubuntu WSL distribution')
 const wsl = (...args) => execFileSync('wsl.exe', ['-d', 'Ubuntu', '--', ...args], { encoding: 'utf8', timeout: 30000 }).trim()
@@ -106,16 +107,43 @@ try {
   assert.equal((await page.evaluate(() => window.awb.gitRead('linux-project', 'copy-test/child'))).missing, true)
   const downloads = path.join(data, 'batch-download')
   fs.mkdirSync(downloads)
-  await app.evaluate(({ dialog }, folder) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [folder] }) }, downloads)
-  const batchDownload = await page.evaluate(async () => {
-    const id = 'linux-project'
+  await app.evaluate(({ dialog }, folder) => {
+    const showOpen = dialog.showOpenDialog
+    globalThis.batchDownloadPicks = 0
+    dialog.showOpenDialog = (window, options) => {
+      if (options.title !== '选择下载位置') return showOpen.call(dialog, window, options)
+      globalThis.batchDownloadPicks++
+      return Promise.resolve({ canceled: false, filePaths: [folder] })
+    }
+  }, downloads)
+  await page.reload()
+  await installDocumentHarness(app, page, false)
+  await page.getByRole('button', { name: '打开项目 Linux', exact: true }).click()
+  const panel = page.getByRole('complementary', { name: '文件面板' })
+  if (!await panel.isVisible()) await page.getByRole('button', { name: '显示文件面板' }).click()
+  await panel.getByRole('radio', { name: '文件', exact: true }).click()
+  const tree = panel.getByRole('group', { name: '文件树' })
+  const directory = tree.locator('[data-a=tog][data-id="destination/renamed-folder"]')
+  const file = tree.locator(`[data-a=preview][data-id="new 中文's.txt"]`)
+  await tree.locator('[data-a=tog][data-id="destination"]').dblclick()
+  assert.equal((await openNativeMenu(app, tree, undefined, 'Shift+F10')).labels.includes('下载…'), false, 'Remote project root omits Download')
+  assert.ok((await openNativeMenu(app, directory, undefined, 'Shift+F10')).labels.includes('下载…'))
+  assert.ok((await openNativeMenu(app, file)).labels.includes('下载…'))
+  await directory.dblclick()
+  await file.click()
+  await directory.click({ modifiers: ['Control'] })
+  await tree.locator('[data-a=preview][data-id="destination/renamed-folder/child"]').click({ modifiers: ['Control'] })
+  await page.evaluate(() => {
     window.__multiDownload = []
     window.awb.onTransfer((state) => window.__multiDownload.push(state))
-    return window.awb.transferDownloadMany(id, [{ path: "new 中文's.txt", dir: false }, { path: 'destination/renamed-folder', dir: true }])
   })
-  await page.waitForFunction((id) => window.__multiDownload.some((state) => state.id === id && state.state === 'completed'), batchDownload)
+  const downloadMenu = await openNativeMenu(app, file, 'download')
+  assert.deepEqual(downloadMenu.labels, ['复制', '移动到…', '下载…', '删除'])
+  await page.waitForFunction(() => window.__multiDownload.some((state) => state.direction === 'download' && state.state === 'completed'))
+  assert.equal(await app.evaluate(() => globalThis.batchDownloadPicks), 1)
   assert.equal(fs.readFileSync(path.join(downloads, "new 中文's.txt"), 'utf8'), 'original')
   assert.equal(fs.readFileSync(path.join(downloads, 'renamed-folder/child'), 'utf8'), 'child')
+  assert.equal(fs.existsSync(path.join(downloads, 'child')), false)
   const trashed = await page.evaluate(() => window.awb.treeTrashMany('linux-project', [{ path: "copy-test/new 中文's.txt", dir: false }, { path: 'copy-test/renamed-folder', dir: true }]))
   assert.equal(trashed.length, 2)
   assert.ok(trashed.every((result) => !result.error))

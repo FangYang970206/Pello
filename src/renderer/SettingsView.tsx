@@ -11,6 +11,8 @@ import { useLocalShells } from './useLocalShells'
 import { ResourceSettings } from './ResourceSettings'
 import { ExecutorSettings } from './ExecutorSettings'
 import { AppUpdate } from './AppUpdate'
+import { ConfigPackageDialog } from './ConfigPackageDialog'
+import type { PackageDatabase } from '../shared/config-package'
 import { AboutView } from './AboutView'
 import { CODE_FONTS, UI_FONTS } from '../shared/fonts'
 import { THEMES } from '../shared/themes'
@@ -109,6 +111,7 @@ export function SettingsView({
   templates,
   templateBindings,
   onDatabase,
+  onPackageData,
   projects,
   installed,
   onSection,
@@ -129,6 +132,7 @@ export function SettingsView({
   templates: Database['templates']
   templateBindings: Database['templateBindings']
   onDatabase: (next: Database) => void
+  onPackageData: (next: PackageDatabase) => void
   projects: Project[]
   installed: Record<string, boolean>
   onSection: (id: SettingsSection) => void
@@ -157,6 +161,7 @@ export function SettingsView({
   const [selectedHost, setSelectedHost] = useState('local')
   const [templateId, setTemplateId] = useState<string>()
   const [bindingFocus, setBindingFocus] = useState<string>()
+  const [packageMode, setPackageMode] = useState<'import' | 'export'>()
   const hostId = hosts.some((host) => host.id === selectedHost) ? selectedHost : 'local'
   const resourceState = { hosts, custom, templates, templateBindings }
   const agentMenu = useAnchoredMenu(agentOpen, () => setAgentOpen(false))
@@ -253,6 +258,15 @@ export function SettingsView({
             />
           </div>
         </div>
+        <div className="group">
+          <h2>{t("导入与导出")}</h2>
+          <div className="card"><Row title={t("Pello 配置包")} desc={t("选择要备份或迁移的配置、Skill 和 MCP。")}
+            control={<div className="settings-actions config-package-actions">
+              <button className="btn" onClick={() => setPackageMode('import')}>{t("导入配置")}</button>
+              <button className="btn" onClick={() => setPackageMode('export')}>{t("导出配置")}</button>
+            </div>} /></div>
+        </div>
+        {packageMode ? <ConfigPackageDialog mode={packageMode} data={resourceState} onApply={onPackageData} onClose={() => setPackageMode(undefined)} /> : null}
       </>
     )
   }
@@ -334,7 +348,7 @@ export function SettingsView({
     )
   }
   if (section === 'mcp' || section === 'skills') body = <ResourceSettings key={section} kind={section} state={resourceState} hostId={hostId}
-    onHost={setSelectedHost} onManageTemplate={(agent, id) => { setTemplateId(id); setBindingFocus(id ? undefined : agent); onSection('agents') }} />
+    onHost={setSelectedHost} onPackageData={onPackageData} onManageTemplate={(agent, id) => { setTemplateId(id); setBindingFocus(id ? undefined : agent); onSection('agents') }} />
   if (section === 'keys') body = <ShortcutSettings />
   if (section === 'about') body = <AboutView />
   return (
@@ -357,7 +371,7 @@ export function SettingsView({
         <div className="scol">
           {section !== 'about' ? <header className="settings-page-heading">
             <h1>{title}</h1>
-            {section === 'hosts' ? <button className="btn" data-a="host" onClick={onNewHost}><Icon name="plus" />{t("添加机器")}</button> : null}
+            {section === 'hosts' ? <button type="button" className="btn pri" data-a="host" onClick={onNewHost}>{t("添加机器")}</button> : null}
           </header> : null}
           {body}
         </div>

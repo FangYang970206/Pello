@@ -38,15 +38,17 @@
 .settings-resource-page .srow .lt b { font-weight: 600; overflow-wrap: anywhere; }
 .settings-resource-page .srow .lt small { line-height: 1.5; }
 .settings-resource-page .ib { width: 31px; }
-.settings-resource-page .btn, .settings-dialog .btn {
+.settings-resource-page .btn, .settings-dialog .btn, .btn.form-add {
   height: auto;
   min-height: 32px;
   padding: 0 11px;
   font-weight: 400;
   border-color: var(--settings-border);
 }
-.settings-resource-page .btn:not(.ghost, .pri), .settings-dialog .btn:not(.ghost, .pri, .dangerf) { background: var(--elev); }
-.settings-resource-page .btn:not(.pri):not(:disabled):hover, .settings-dialog .btn:not(.pri):not(.dangerf):not(:disabled):hover { background: var(--hover); }
+.settings-resource-page .btn:not(.ghost, .pri), .settings-dialog .btn:not(.ghost, .pri, .dangerf), .btn.form-add { background: var(--elev); }
+.settings-resource-page .btn:not(.pri):not(:disabled):hover, .settings-dialog .btn:not(.pri):not(.dangerf):not(:disabled):hover, .btn.form-add:hover:not(:disabled) { background: var(--hover); }
+.btn.form-add { min-height: var(--control-small); line-height: 1.5; }
+.fld > .btn.form-add { align-self: flex-start; margin-top: 4px; }
 .settings-resource-page .btn.ghost, .settings-dialog .btn.ghost { color: var(--text); border-color: transparent; }
 .settings-resource-page .btn.pri, .settings-dialog .btn.pri { border-color: transparent; background: var(--settings-accent); font-weight: 620; }
 .settings-resource-page .btn.pri:hover:not(:disabled), .settings-dialog .btn.pri:hover:not(:disabled) { filter: brightness(.93); }
@@ -137,6 +139,50 @@
 .settings-warning ul { list-style: disc; margin-top: 6px; padding-left: 20px; }
 .settings-warning p + p { margin-top: 6px; }
 .settings-warning:last-child { margin-bottom: 0; }
+.config-package-actions { flex-wrap: wrap; }
+.config-package-dialog { min-height: 0; }
+.config-package-dialog .bdy { overflow-y: auto; overflow-x: hidden; min-height: 0; scrollbar-gutter: stable; }
+.config-package-dialog .config-package-summary { margin-right: auto; }
+.config-package-dialog :is(.config-package-file, .config-package-toolbar, .config-package-group-bar, .config-package-mapping,
+  .config-package-item) { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.config-package-dialog :is(.config-package-toolbar, .config-package-group-bar, .config-package-item) { justify-content: space-between; }
+.config-package-dialog :is(.config-package-file, .config-package-toolbar, .config-package-mapping) { flex-wrap: wrap; }
+.config-package-dialog :is(.config-package-file, .config-package-mapping) { margin-bottom: 8px; }
+.config-package-dialog :is(.config-package-file, .config-package-mapping) { padding: 6px 10px; border: 1px solid var(--settings-line); border-radius: 8px; }
+.config-package-dialog .config-package-file strong { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.config-package-dialog .config-package-list { border: 1px solid var(--settings-border); border-radius: 8px; }
+.config-package-dialog .config-package-group + .config-package-group { border-top: 1px solid var(--settings-line); }
+.config-package-dialog .config-package-group-bar { min-height: 42px; padding: 3px 9px; background: var(--panel); }
+.config-package-dialog .config-package-group:first-child .config-package-group-bar { border-radius: 8px 8px 0 0; }
+.config-package-dialog .config-package-group-bar [aria-expanded=true] .i { transform: rotate(90deg); }
+.config-package-dialog .config-package-group-bar label { flex: 1; }
+.config-package-dialog :is(.config-package-group-bar label, .config-package-choice, .config-package-password, .config-package-scope) {
+  display: flex; align-items: center; gap: 8px; min-width: 0; overflow-wrap: anywhere;
+}
+.config-package-dialog input[type=checkbox] { width: 15px; height: 15px; flex: none; margin: 0; accent-color: var(--settings-accent); }
+.config-package-dialog .config-package-children { padding: 4px 12px 7px 40px; }
+.config-package-dialog .config-package-partition + .config-package-partition { border-top: 1px solid var(--settings-line); margin-top: 5px; padding-top: 5px; }
+.config-package-dialog :is(small, .config-package-scope) { color: var(--muted); }
+.config-package-dialog .config-package-scope { margin: 4px 0; }
+.config-package-dialog .config-package-scope ~ .config-package-item { padding-left: 22px; }
+.config-package-dialog .config-package-item { flex-wrap: wrap; min-height: 32px; padding-block: 3px; }
+.config-package-dialog .config-package-item .config-package-choice { justify-content: start; align-items: baseline; }
+.config-package-dialog .config-package-choice span, .config-package-dialog .config-package-choice small { display: block; overflow-wrap: anywhere; }
+.config-package-dialog .config-package-password { flex-basis: 100%; padding-left: 23px; }
+.config-package-dialog .config-package-resource-tree, .config-package-dialog .config-package-tree-branch ul { list-style: none; margin: 0; }
+.config-package-dialog .config-package-resource-tree { padding: 0; margin-left: -8px; }
+.config-package-dialog .config-package-tree-branch ul { padding-left: 25px; }
+.config-package-dialog .config-package-tree-node { display: flex; gap: 6px; align-items: center; min-height: 32px; }
+.config-package-dialog .config-package-tree-node label { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.config-package-dialog .config-package-tree-node .ib { width: 24px; height: 28px; flex: none; }
+.config-package-dialog .config-package-tree-node [aria-expanded=true] .i { transform: rotate(90deg); }
+.config-package-dialog .config-package-tree-leaf { padding: 4px 0 4px 6px; }
+.config-package-dialog :is(select, input) { max-width: 100%; }
+@container settings-dialog (max-width: 450px) {
+  .config-package-dialog .config-package-children { padding-left: 17px; }
+  .config-package-dialog .config-package-item .sel { flex-basis: 100%; }
+  .config-package-dialog .config-package-tree-branch ul { padding-left: 17px; }
+}
 .settings-dialog .fld { gap: 5px; margin: 0; min-width: 0; }
 .settings-dialog .fld > span { font-weight: 560; }
 .settings-dialog :is(input.tx, textarea.tx):focus { outline: 2px solid var(--settings-accent); outline-offset: 2px; border-color: var(--ctl); }
@@ -167,7 +213,6 @@
 .resource-result-row:has(.file-error) > .i { color: var(--red); }
 .settings-dialog .template-form section { display: grid; gap: 9px; margin: 0; border-color: var(--settings-line); }
 .settings-dialog .template-form h3 { margin: 0; font-weight: 650; }
-.settings-dialog .template-form h3 .btn { min-height: 27px; }
 .settings-dialog .template-path-field, .settings-dialog .template-env { margin: 0; }
 .settings-dialog .template-path-field .btn { min-height: 36px; }
 .template-skill-adapter { max-width: min(334px, 100%); }

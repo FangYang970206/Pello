@@ -12,9 +12,9 @@ export function registerWorkspaceIpc(getWindow: () => BrowserWindow | null): voi
     if (typeof root !== 'string') throw new Error(t("临时目录无效"))
     return configureTemporaryDirectory(root, hostId)
   })
-  ipcMain.handle('temporary:create', (_event, root?: string, hostId?: string) => {
+  ipcMain.handle('temporary:create', (_event, root?: string, hostId?: string, directoryName?: string) => {
     if (root !== undefined && typeof root !== 'string') throw new Error(t("临时目录无效"))
-    return createTemporarySession(root, hostId)
+    return createTemporarySession(root, hostId, directoryName)
   })
   ipcMain.handle('db:get', async () => ({ db: db(), installed: await installedExecutors() }))
   ipcMain.handle('db:terminal-library', (_e, change: unknown) => mutate((draft) => {
@@ -25,13 +25,14 @@ export function registerWorkspaceIpc(getWindow: () => BrowserWindow | null): voi
     if (draft.treeIgnores) for (const id of Object.keys(draft.treeIgnores)) if (!projects.some((project) => project.id === id)) delete draft.treeIgnores[id]
   }))
   ipcMain.handle('db:sessions', (_e, projectId: string, terms: SavedTerm[], activeId?: string | null, groups?: WorkSession[], selected?: string) => mutate((draft) => {
-    if (!draft.projects.some((project) => project.id === projectId)) {
+    const project = draft.projects.find((item) => item.id === projectId)
+    if (!project) {
       delete draft.sessions[projectId]; delete draft.activeTab[projectId]
       if (draft.workSessions) delete draft.workSessions[projectId]
       if (draft.activeSession) delete draft.activeSession[projectId]
       return
     }
-    writeSessions(draft, projectId, terms, activeId, groups, selected)
+    writeSessions(draft, project, terms, activeId, groups, selected)
   }))
   ipcMain.handle('db:branch', (_e, projectId: string, branch: string) => mutate((draft) => {
     const project = draft.projects.find((p) => p.id === projectId)

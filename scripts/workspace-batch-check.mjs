@@ -7,10 +7,9 @@ import { installDocumentHarness, openNativeMenu } from './fixtures/document-harn
 
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pello-workspace-batch-'))
 const root = path.join(data, 'project')
-const output = path.join(data, 'downloads')
 const shots = path.resolve('output/playwright/workspace-batch')
 fs.mkdirSync(shots, { recursive: true })
-for (const dir of [output, ...['bundle', 'copies', 'moved', 'retry-target'].map((name) => path.join(root, name))]) fs.mkdirSync(dir, { recursive: true })
+for (const name of ['bundle', 'copies', 'moved', 'retry-target']) fs.mkdirSync(path.join(root, name), { recursive: true })
 for (const name of ['alpha.txt', 'beta.txt', 'retry-a.txt', 'retry-b.txt']) fs.writeFileSync(path.join(root, name), name)
 fs.writeFileSync(path.join(root, 'bundle', 'child.txt'), 'nested')
 fs.writeFileSync(path.join(root, 'bundle', '中文 文件.txt'), 'Unicode filename')
@@ -40,16 +39,16 @@ try {
   const page = await app.firstWindow()
   page.setDefaultTimeout(10000)
   await installDocumentHarness(app, page, false)
-  await app.evaluate(({ dialog }, destination) => {
+  await app.evaluate(({ dialog }) => {
     const showOpen = dialog.showOpenDialog
     globalThis.batchDownloadPicks = 0
     dialog.showOpenDialog = (window, options) => {
       if (options.title !== '选择下载位置') return showOpen.call(dialog, window, options)
       globalThis.batchDownloadPicks++
-      return Promise.resolve({ canceled: false, filePaths: [destination] })
+      return Promise.resolve({ canceled: true, filePaths: [] })
     }
     dialog.showMessageBoxSync = () => 1
-  }, output)
+  })
   const panel = page.getByRole('complementary', { name: '文件面板' })
   const file = (name) => page.locator(`[data-a=preview][data-id="${name}"]`)
   const dir = (name) => page.locator(`[data-a=tog][data-id="${name}"]`)
@@ -61,6 +60,7 @@ try {
   await panel.getByRole('radio', { name: '文件', exact: true }).click()
   await file('alpha.txt').click()
   await selectMore(file('beta.txt'))
+  assert.deepEqual((await openNativeMenu(app, file('alpha.txt'))).labels, ['复制', '移动到…', '删除'], 'Local multiselection omits Download')
   const pressed = await page.locator('[data-a=preview][aria-pressed=true]').count()
   const menu = await openNativeMenu(app, tab('one'))
   await page.getByRole('radio', { name: '常用文本' }).click()
@@ -100,6 +100,9 @@ try {
   const copyLabels = ['复制名称', '复制引用', '复制文件或文件夹']
   const child = file('bundle/child.txt')
   const singleMenu = await openNativeMenu(app, child)
+  assert.equal(singleMenu.labels.includes('下载…'), false, 'Local file menu omits Download')
+  assert.ok(singleMenu.labels.includes('另存为…'))
+  assert.equal((await openNativeMenu(app, dir('bundle'), undefined, 'Shift+F10')).labels.includes('下载…'), false, 'Local folder keyboard menu omits Download')
   assert.deepEqual(singleMenu.submenus['复制'], copyLabels)
   assert.deepEqual(singleMenu.submenus['复制路径'], ['复制完整路径', '复制项目相对路径'])
   const readClipboard = () => app.evaluate(({ clipboard }) => clipboard.readText())
@@ -115,6 +118,7 @@ try {
   const filenameSearch = panel.getByRole('textbox', { name: '搜索文件' })
   await filenameSearch.fill('中文 文件')
   const result = panel.locator('[data-a=search-file][data-id="bundle/中文 文件.txt"]')
+  assert.equal((await openNativeMenu(app, result)).labels.includes('下载…'), false, 'Local search result menu omits Download')
   await copyText(result, 'copy-name', '中文 文件.txt')
   await copyText(result, 'copy-reference', '@bundle/中文 文件.txt')
   await filenameSearch.clear()
@@ -148,16 +152,8 @@ try {
   await page.getByRole('alert').filter({ hasText: 'alpha.txt' }).waitFor()
   assert.equal(fs.readFileSync(path.join(root, 'copies/alpha.txt'), 'utf8'), 'keep destination')
 
-  await file('alpha.txt').click()
-  await selectMore(dir('bundle'))
-  await selectMore(file('bundle/child.txt'))
-  await selectMore(file('beta.txt'))
-  const batchMenu = await openNativeMenu(app, file('alpha.txt'), 'download')
-  assert.deepEqual(batchMenu.labels, ['复制', '移动到…', '下载…', '删除'])
-  await waitFor(() => fs.existsSync(path.join(output, 'beta.txt')))
-  assert.equal(await app.evaluate(() => globalThis.batchDownloadPicks), 1)
-  assert.equal(fs.readFileSync(path.join(output, 'bundle', 'child.txt'), 'utf8'), 'nested')
-  assert.equal(fs.existsSync(path.join(output, 'child.txt')), false)
+  await assert.rejects(page.evaluate(() => window.awb.transferDownloadMany('p', [{ path: 'alpha.txt', dir: false }])), /请选择远程对象/)
+  assert.equal(await app.evaluate(() => globalThis.batchDownloadPicks), 0)
 
   const dialog = page.getByRole('dialog')
   await file('retry-a.txt').click()
@@ -183,7 +179,7 @@ try {
   assert.equal(await editor.inputValue(), 'unsaved move draft')
   await editor.press('Control+s')
   await waitFor(() => fs.readFileSync(path.join(root, 'moved', 'alpha.txt'), 'utf8') === 'unsaved move draft')
-  console.log('PASS mixed selection and ancestor deduplication, copy/paste, collision protection, one-picker download and draft-safe drag move')
+  console.log('PASS remote-only download visibility, mixed selection and ancestor deduplication, copy/paste, collision protection and draft-safe drag move')
 
   await file('moved/alpha.txt').click()
   await selectMore(file('moved/beta.txt'))

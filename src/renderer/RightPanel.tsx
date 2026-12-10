@@ -463,7 +463,7 @@ export function RightPanel({
       else if (action === 'copy-name' || action === 'copy-reference') await window.awb.treeCopyText(project.id, menuSelection.map((entry) => entry.path), action === 'copy-name' ? 'name' : 'reference')
       else if (action === 'paste') await pasteEntries(path)
       else if (action === 'download') {
-        if (host.id === 'local' || entries.length > 1) await window.awb.transferDownloadMany(project.id, entries)
+        if (entries.length > 1) await window.awb.transferDownloadMany(project.id, entries)
         else await window.awb.transferDownload(project.id, entries[0].path, entries[0].dir)
       }
       else if (action === 'create-file' || action === 'create-directory') {

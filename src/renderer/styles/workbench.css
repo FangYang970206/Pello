@@ -332,6 +332,8 @@ kbd.enter{margin-left:6px;opacity:.7;font:11px var(--mono);border:1px solid curr
 .dlg .bdy{padding:20px 24px;overflow:auto;min-height:0;line-height:1.7}
 .dlg .bdy code{white-space:pre-wrap;overflow-wrap:anywhere}
 .dlg footer{display:flex;align-items:center;gap:8px;padding:14px 24px;border-top:1px solid var(--line);flex:none}
+.temporary-term-dialog footer{flex-wrap:wrap}
+.temporary-term-dialog footer .pri{margin-inline-start:auto}
 @keyframes fade{from{opacity:0}}@keyframes pop{from{opacity:0;transform:translateY(4px) scale(.985)}}
 .fld{display:flex;flex-direction:column;gap:6px;margin-bottom:16px}
 .fld>span{font-size:var(--ui-size,13px);font-weight:550;color:var(--text)}
@@ -340,6 +342,7 @@ kbd.enter{margin-left:6px;opacity:.7;font:11px var(--mono);border:1px solid curr
 .two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
 .inrow{display:flex;gap:8px}.inrow .tx{flex:1}
 .picks{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.temporary-term-dialog .picks{grid-template-columns:repeat(auto-fit,minmax(min(100%,152px),1fr))}
 .pick{display:flex;align-items:center;gap:10px;padding:10px;border-radius:var(--r2);border:1px solid var(--line2);text-align:left;transition:border-color var(--t),background var(--t)}
 .pick:hover{background:var(--hover)}
 .pick.on{border-color:var(--accent);background:var(--accent-soft)}

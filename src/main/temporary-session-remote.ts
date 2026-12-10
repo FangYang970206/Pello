@@ -8,11 +8,14 @@ os.makedirs(p['root'], exist_ok=True)
 base = os.path.realpath(p['root'])
 if not os.path.isdir(base): raise ValueError(p['folderError'])
 directory = base
-if p.get('id'):
- directory = os.path.join(base, p['id'])
- os.mkdir(directory)
+if session := p.get('session'):
+ directory = os.path.join(base, session['directoryName'])
  try:
-  with open(os.path.join(directory, 'AGENTS.md'), 'x', encoding='utf-8') as f: f.write(p['instructions'].replace('{{DIRECTORY}}', directory))
+  os.mkdir(directory)
+ except FileExistsError:
+  sys.exit(session['conflictError'])
+ try:
+  with open(os.path.join(directory, 'AGENTS.md'), 'x', encoding='utf-8') as f: f.write(session['instructions'].replace('{{DIRECTORY}}', directory))
   with open(os.path.join(directory, 'CLAUDE.md'), 'x', encoding='utf-8') as f: f.write('@AGENTS.md\\n')
  except BaseException:
   shutil.rmtree(directory)
@@ -27,23 +30,26 @@ $p=[Console]::In.ReadToEnd() | ConvertFrom-Json
 $base=[IO.Directory]::CreateDirectory($p.root).FullName
 if (-not [IO.Directory]::Exists($base)) { throw $p.folderError }
 $directory=$base
-if ($p.id) {
- $directory=[IO.Path]::Combine($base,$p.id)
- # New-Item without Force refuses an existing UUID directory.
- $null=New-Item -ItemType Directory -Path $directory
+if ($p.session) {
+ $directory=[IO.Path]::Combine($base,$p.session.directoryName)
+ $stage=[IO.Path]::Combine($base, '.pello-temp-' + [Guid]::NewGuid().ToString('N'))
+ $null=New-Item -ItemType Directory -Path $stage
  try {
   $utf8=[Text.UTF8Encoding]::new($false)
-  [IO.File]::WriteAllText([IO.Path]::Combine($directory,'AGENTS.md'),$p.instructions.Replace('{{DIRECTORY}}',$directory),$utf8)
-  [IO.File]::WriteAllText([IO.Path]::Combine($directory,'CLAUDE.md'),"@AGENTS.md\n",$utf8)
+  [IO.File]::WriteAllText([IO.Path]::Combine($stage,'AGENTS.md'),$p.session.instructions.Replace('{{DIRECTORY}}',$directory),$utf8)
+  [IO.File]::WriteAllText([IO.Path]::Combine($stage,'CLAUDE.md'),"@AGENTS.md\n",$utf8)
+  [IO.Directory]::Move($stage,$directory)
  } catch {
-  [IO.Directory]::Delete($directory,$true)
+  if ([IO.File]::Exists($directory) -or [IO.Directory]::Exists($directory)) { throw $p.session.conflictError }
   throw
+ } finally {
+  if ([IO.Directory]::Exists($stage)) { [IO.Directory]::Delete($stage,$true) }
  }
 }
 ConvertTo-Json -InputObject $directory -Compress
 `
 
-export async function prepareRemoteTemporaryDirectory(host: Host, root: string, folderError: string, id?: string, instructions?: string): Promise<string> {
+export async function prepareRemoteTemporaryDirectory(host: Host, root: string, folderError: string, session?: { directoryName: string; instructions: string; conflictError: string }): Promise<string> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 20000)
   try {
@@ -53,7 +59,7 @@ export async function prepareRemoteTemporaryDirectory(host: Host, root: string, 
     stream.stdout.setEncoding('utf8')
     stream.stdout.on('data', (chunk: string) => { output += chunk; if (output.length > 65536) controller.abort() })
     stream.stdin.on('error', () => controller.abort())
-    stream.stdin.end(JSON.stringify({ root, id, instructions, folderError }))
+    stream.stdin.end(JSON.stringify({ root, session, folderError }))
     await stream.completion
     const directory: unknown = JSON.parse(output.trim())
     if (typeof directory !== 'string' || !directory || directory.includes('\0')) throw new Error(folderError)

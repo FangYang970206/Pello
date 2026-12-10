@@ -1,7 +1,7 @@
 import * as Tabs from '@radix-ui/react-tabs'
 import { SettingsSwitch } from './SettingsSwitch'
 import { t } from '../shared/i18n'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { PRESETS, hostDisplayName, type ResourcePage, type ResourceTarget, type ResourceItem, type ResourceDetail } from '../shared/types'
 import { executorTemplate } from '../shared/executor'
 import { ResourceMachineSelect } from './ResourceMachineSelect'
@@ -11,9 +11,12 @@ import { ResourceItemMenu } from './ResourceItemMenu'
 import { Icon } from './icons'
 import { SkillRecommendations } from './SkillRecommendations'
 import { SkillReadme } from './SkillReadme'
+import { ConfigPackageDialog } from './ConfigPackageDialog'
+import type { PackageDatabase } from '../shared/config-package'
 
-export function ResourceSettings({ kind, state, hostId, onHost, onManageTemplate }: {
+export function ResourceSettings({ kind, state, hostId, onHost, onManageTemplate, onPackageData }: {
   kind: ResourceKind; state: ResourceSettingsState; hostId: string; onHost: (id: string) => void; onManageTemplate: (agent: string, id?: string) => void
+  onPackageData: (data: PackageDatabase) => void
 }) {
   const [agent, setAgent] = useState('claude')
   const restoreFocus = useRef<'agent' | 'machine' | null>(null)
@@ -33,16 +36,18 @@ export function ResourceSettings({ kind, state, hostId, onHost, onManageTemplate
     restoreFocus.current = 'agent'
     setAgent(next)
   }}>
-    <ResourceScopeList key={key} kind={kind} state={state} hostId={hostId} agent={currentAgent} onManageTemplate={onManageTemplate}
+    <ResourceScopeList key={key} kind={kind} state={state} hostId={hostId} agent={currentAgent} onManageTemplate={onManageTemplate} onPackageData={onPackageData}
       onHost={(next) => { restoreFocus.current = 'machine'; onHost(next) }} />
   </Tabs.Root>
 }
 
-function ResourceScopeList({ kind, state, hostId, agent, onHost, onManageTemplate }: {
+function ResourceScopeList({ kind, state, hostId, agent, onHost, onManageTemplate, onPackageData }: {
   kind: ResourceKind; state: ResourceSettingsState; hostId: string; agent: string;
   onHost: (id: string) => void; onManageTemplate: (agent: string, id?: string) => void
+  onPackageData: (data: PackageDatabase) => void
 }) {
   const scope = { hostId, executorId: agent }
+  const packageScope = useMemo(() => ({ hostId, executorId: agent, kind }), [hostId, agent, kind])
   const template = executorTemplate(state, hostId, agent)
   const choices = [...PRESETS, ...state.custom]
   const builtin = PRESETS.some((item) => item.id === agent)
@@ -54,6 +59,8 @@ function ResourceScopeList({ kind, state, hostId, agent, onHost, onManageTemplat
   const [error, setError] = useState('')
   const [locationError, setLocationError] = useState('')
   const [adding, setAdding] = useState(false)
+  const [packageMode, setPackageMode] = useState<'import' | 'export'>()
+  const addButton = useRef<HTMLButtonElement>(null)
   const [recommending, setRecommending] = useState(false)
   const [busy, setBusy] = useState(false)
   const [tick, setTick] = useState(0)
@@ -110,6 +117,9 @@ function ResourceScopeList({ kind, state, hostId, agent, onHost, onManageTemplat
     catch (reason) { setDeleteError(String(reason)) } finally { setBusy(false) }
   }
   return <div className="group resources">
+    {packageMode ? <ConfigPackageDialog mode={packageMode} scope={packageScope} data={state}
+      returnFocus={packageMode === 'import' ? addButton.current : undefined} onClose={() => setPackageMode(undefined)}
+      onApply={(database) => { onPackageData(database); setTick((value) => value + 1) }} /> : null}
     {recommending ? <SkillRecommendations onClose={() => setRecommending(false)} /> : null}
     {details ? <ResourceDialog className="settings-dialog settings-dialog-narrow" title={details.name} compact={kind === 'skills'} dismissOnBackdrop returnFocus={detailOpener.current} onClose={() => setDetails(null)} footer={<button className="btn pri" onClick={() => setDetails(null)}>{t("关闭")}</button>}>
       <div className="resource-details">
@@ -127,8 +137,9 @@ function ResourceScopeList({ kind, state, hostId, agent, onHost, onManageTemplat
     </ResourceDialog> : null}
     <div className="settings-toolbar">
       <ResourceMachineSelect showIcon hosts={state.hosts} value={hostId} onChange={onHost} />
-      <span className="resource-header-actions">{kind === 'skills' ? <button className="btn" onClick={() => setRecommending(true)}>{t("推荐")}</button> : null}
-        <button className="btn pri" aria-label={kind === 'mcp' ? t("添加 MCP") : undefined} onClick={() => setAdding(true)}>{t("添加")}</button></span>
+      <span className="resource-header-actions"><button className="btn" disabled={missing || !host?.on} onClick={() => setPackageMode('export')}>{t("导出")}</button>
+        {kind === 'skills' ? <button className="btn" onClick={() => setRecommending(true)}>{t("推荐")}</button> : null}
+        <button ref={addButton} className="btn pri" aria-label={kind === 'mcp' ? t("添加 MCP") : undefined} onClick={() => setAdding(true)}>{t("添加")}</button></span>
     </div>
     <Tabs.List className="resource-agents" aria-label="Code Agent">
       {choices.map((item) => <Tabs.Trigger key={item.id} className="btn" value={item.id}>{item.name}</Tabs.Trigger>)}
@@ -141,7 +152,8 @@ function ResourceScopeList({ kind, state, hostId, agent, onHost, onManageTemplat
           {resourcePath ? <div className="mono resource-help">{resourcePath}</div> : null}
         </>}
       </div><button className="btn ghost settings-link" onClick={() => onManageTemplate(agent, missing ? template?.id : undefined)}>{template && missing ? t("编辑模板") : missing ? t("选择模板") : t("管理模板")}</button></div>
-      {adding ? <ResourceDistribution kind={kind} state={state} current={scope} currentValid={!missing && !!state.hosts.find((host) => host.id === hostId)?.on} onRefresh={() => setTick((value) => value + 1)} onClose={() => setAdding(false)} /> : null}
+      {adding ? <ResourceDistribution kind={kind} state={state} current={scope} currentValid={!missing && !!host?.on} onRefresh={() => setTick((value) => value + 1)}
+        onPackage={() => { setAdding(false); setPackageMode('import') }} onClose={() => setAdding(false)} /> : null}
       {error ? <p role="alert" className="file-error">{error}</p> : null}
       {!error && !resourcePath && locationError ? <p role="alert" className="file-error">{locationError}</p> : null}
       <div className="resource-controls">

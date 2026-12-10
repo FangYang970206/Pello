@@ -15,6 +15,7 @@ import { registerGitIpc } from './git-ipc'
 import { registerFileIpc, treeIgnored } from './file-ipc'
 import { registerExecutorIpc } from './executor-ipc'
 import { registerMachineIpc } from './machine-ipc'
+import { registerConfigPackageIpc } from './config-package'
 import { ResourceIpc } from './resource-ipc'
 import { closeAllSessions } from './pty'
 import { closeRemoteReaders } from './remote-read'
@@ -165,6 +166,7 @@ function registerIpc(): void {
   })
   registerWorkspaceIpc(() => win)
   registerMachineIpc()
+  registerConfigPackageIpc(() => win, () => shutdown.closing)
   registerExecutorIpc(() => shutdown.closing)
   resources.registerIpc()
   registerGitIpc(projectTargets, filePublication)

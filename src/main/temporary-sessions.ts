@@ -6,6 +6,7 @@ import { installationDirectory } from './app-paths'
 import { db, mutate } from './store'
 import type { Database, Host, Project } from '../shared/types'
 import { isAbsPath } from './platform'
+import { validateEntryName } from './project-paths'
 import { prepareRemoteTemporaryDirectory } from './temporary-session-remote'
 
 function configFile() { return path.join(process.env.AWB_USER_DATA || installationDirectory, 'pello.config.json') }
@@ -62,22 +63,30 @@ export async function configureTemporaryDirectory(root: string, hostId = 'local'
   return base
 }
 
-export async function createTemporarySession(root?: string, hostId = 'local'): Promise<{ database: Database; projectId: string }> {
+export async function createTemporarySession(root?: string, hostId = 'local', name?: string): Promise<{ database: Database; projectId: string }> {
   const host = temporaryHost(hostId)
+  if (name !== undefined && name !== '') validateEntryName(name, host.platform)
   const base = root === undefined ? await resolveHostDirectory(temporaryDirectory(hostId), host) : await configureTemporaryDirectory(root, hostId)
   const id = randomUUID()
-  const instructions = `# 临时会话工作范围\n\n本次临时会话的工作目录为\n\n\`{{DIRECTORY}}\`\n\n所有临时文件、下载内容、中间产物、脚本、日志和生成的输出必须保存在此 UUID 目录内部，按用途分门别类存放，例如 tmp/、scripts/、logs/、outputs/。不得将文件或输出写到此目录之外，也不得使用其他项目或系统临时目录存放本会话产物。引用外部资料时保持只读；需要修改时先复制到此目录。清理操作也仅限本目录内部。\n`
+  const directoryName = name || id
+  const conflictError = t("已存在同名文件或文件夹")
+  const instructions = `# 临时会话工作范围\n\n本次临时会话的工作目录为\n\n\`{{DIRECTORY}}\`\n\n所有临时文件、下载内容、中间产物、脚本、日志和生成的输出必须保存在此目录内部，按用途分门别类存放，例如 tmp/、scripts/、logs/、outputs/。不得将文件或输出写到此目录之外，也不得使用其他项目或系统临时目录存放本会话产物。引用外部资料时保持只读；需要修改时先复制到此目录。清理操作也仅限本目录内部。\n`
   let directory: string
   if (hostId === 'local') {
-    directory = path.join(base, id)
-    fs.mkdirSync(directory)
+    directory = path.join(base, directoryName)
     try {
-      fs.writeFileSync(path.join(directory, 'AGENTS.md'), instructions.replace('{{DIRECTORY}}', directory), { flag: 'wx' })
+      fs.mkdirSync(directory)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error(conflictError, { cause: error })
+      throw error
+    }
+    try {
+      fs.writeFileSync(path.join(directory, 'AGENTS.md'), instructions.replace('{{DIRECTORY}}', () => directory), { flag: 'wx' })
       fs.writeFileSync(path.join(directory, 'CLAUDE.md'), '@AGENTS.md\n', { flag: 'wx' })
     } catch (error) { fs.rmSync(directory, { recursive: true, force: true }); throw error }
-  } else directory = await prepareRemoteTemporaryDirectory(host, base, t("临时会话路径必须是文件夹"), id, instructions)
-  const name = t("临时会话 {{0}}", db().projects.filter((project) => project.temporary).length + 1)
-  const project: Project = { id, name, host: hostId, path: directory, branch: '', agent: db().settings.defAgent, temporary: true }
+  } else directory = await prepareRemoteTemporaryDirectory(host, base, t("临时会话路径必须是文件夹"), { directoryName, instructions, conflictError })
+  const sessionName = name || t("临时会话 {{0}}", db().projects.filter((project) => project.temporary).length + 1)
+  const project: Project = { id, name: sessionName, host: hostId, path: directory, branch: '', agent: db().settings.defAgent, temporary: true }
   const database = mutate((draft) => { draft.projects.push(project) })
   return { database, projectId: id }
 }

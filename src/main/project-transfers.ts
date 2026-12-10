@@ -181,6 +181,7 @@ export class ProjectTransfers {
       const win = this.getWindow()
       if (!win) throw new Error(t("窗口不可用"))
       const captured = this.targets.resolve(projectId)
+      if (captured.host.id === 'local') throw new Error(t("请选择远程对象"))
       const sources = checkedTreeEntries(captured.target, entries)
       const choice = await dialog.showOpenDialog(win, { title: t("选择下载位置"), properties: ['openDirectory', 'createDirectory'] })
       if (choice.canceled || !choice.filePaths[0]) return null

@@ -130,7 +130,7 @@ function sanitize(raw: Partial<Database> | null): Database {
   base.sessions = sessions
   base.activeTab = activeTab
   for (const project of base.projects) {
-    writeSessions(base, project.id, sessions[project.id] || [], activeTab[project.id], raw.workSessions?.[project.id], raw.activeSession?.[project.id])
+    writeSessions(base, project, sessions[project.id] || [], activeTab[project.id], raw.workSessions?.[project.id], raw.activeSession?.[project.id])
   }
   return base
 }
@@ -161,9 +161,10 @@ function normalizeTerms(list: unknown[]): SavedTerm[] {
   return terms
 }
 
-export function writeSessions(draft: Database, projectId: string, terms: unknown, activeId?: string | null, groups?: WorkSession[], selected?: string): void {
+export function writeSessions(draft: Database, project: Project, terms: unknown, activeId?: string | null, groups?: WorkSession[], selected?: string): void {
+  const projectId = project.id
   const clean = Array.isArray(terms) ? normalizeTerms(terms) : []
-  const sessions = cleanSessions(groups ?? draft.workSessions?.[projectId])
+  const sessions = cleanSessions(groups ?? draft.workSessions?.[projectId], project.temporary ? project.name : undefined)
   if (clean.length && !sessions.length) sessions.push({ id: legacySessionId(projectId), name: '会话一' })
   for (const term of clean) if (!sessions.some((session) => session.id === term.sessionId)) term.sessionId = sessions[0].id
   draft.workSessions ??= {}

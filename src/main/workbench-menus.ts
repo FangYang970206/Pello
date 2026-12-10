@@ -12,19 +12,21 @@ export function registerWorkbenchMenus(projectTargets: ProjectTargets, getWindow
   ipcMain.handle('tree:menu', (_e, projectId: string, rel: string, directory: boolean, point?: MenuPoint, options?: { multiple?: boolean; paste?: boolean }) => new Promise<string | null>((resolve) => {
     const { target, host } = projectTargets.resolve(projectId)
     const resolved = treePath(target, rel)
-    if (host.id === 'local' && fs.statSync(resolved.full).isDirectory() !== directory) throw new Error(t("文件类型已更改，请刷新目录"))
+    const local = host.id === 'local'
+    if (local && fs.statSync(resolved.full).isDirectory() !== directory) throw new Error(t("文件类型已更改，请刷新目录"))
     const action = nativeMenuAction(resolve)
+    const download = !local && resolved.relative !== '.' ? [action(t("下载…"), 'download')] : []
     const copyMenu: MenuItemConstructorOptions = { label: t("复制"), submenu: [
       action(t("复制名称"), 'copy-name'), action(t("复制引用"), 'copy-reference'), action(t("复制文件或文件夹"), 'copy')
     ] }
     if (options?.multiple && resolved.relative !== '.') {
-      popupNativeMenu(getWindow(), [copyMenu, action(t("移动到…"), 'move'), action(t("下载…"), 'download'), { type: 'separator' }, action(t("删除"), 'trash')], () => resolve(null), point)
+      popupNativeMenu(getWindow(), [copyMenu, action(t("移动到…"), 'move'), ...download, { type: 'separator' }, action(t("删除"), 'trash')], () => resolve(null), point)
       return
     }
     const template: MenuItemConstructorOptions[] = []
     if (directory) {
       template.push(action(t("新建文件"), 'create-file'), action(t("新建文件夹"), 'create-directory'))
-      template.push(action(host.id === 'local' ? t("导入文件…") : t("上传文件…"), 'import-files'), action(host.id === 'local' ? t("导入文件夹…") : t("上传文件夹…"), 'import-directory'))
+      template.push(action(local ? t("导入文件…") : t("上传文件…"), 'import-files'), action(local ? t("导入文件夹…") : t("上传文件夹…"), 'import-directory'))
       template.push({ type: 'separator' })
     }
     if (!directory) template.push(action(t("打开"), 'open'), action(t("刷新文件"), 'reload'), action(t("引用到当前终端"), 'reference'), { type: 'separator' })
@@ -33,14 +35,14 @@ export function registerWorkbenchMenus(projectTargets: ProjectTargets, getWindow
     if (resolved.relative !== '.') template.push(copyMenu)
     if (directory && options?.paste) template.push(action(t("粘贴到此处"), 'paste'))
     template.push({ label: t("复制路径"), submenu: [action(t("复制完整路径"), 'copy-full'), action(t("复制项目相对路径"), 'copy-relative')] })
-    if (host.id === 'local') {
+    if (local) {
       template.push(action(directory ? t("在资源管理器中打开") : t("在资源管理器中显示"), 'reveal'))
       if (!directory) {
         const editors = installedEditors(resolved.full)
         template.push({ label: t("打开方式"), submenu: [action(t("默认应用"), 'open-default'), ...editors.map((editor) => action(editor.name, `editor:${editor.id}`))] }, action(t("另存为…"), 'save-as'))
       }
     }
-    if (resolved.relative !== '.') template.push(action(t("下载…"), 'download'))
+    template.push(...download)
     popupNativeMenu(getWindow(), template, () => resolve(null), point)
   }))
   ipcMain.handle('sidebar:menu', (_e, projectId: string, kind: string, x: number, y: number) => new Promise<string | null>((resolve) => {
