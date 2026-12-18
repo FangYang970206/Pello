@@ -103,6 +103,14 @@ try {
   console.log('PASS resource add/detail dialogs align with the current page in six themes and both window sizes; Skill details fit 60% height with scrolling, keyboard focus and backdrop dismissal')
   await section('skills')
   const trigger = page.getByRole('button', { name: 'Skill 菜单 delete-me', exact: true })
+  const skill = trigger.locator('..').locator('.resource-name')
+  for (const key of [null, 'Shift+F10', 'ContextMenu']) {
+    if (key) await skill.press(key)
+    else await skill.click({ button: 'right' })
+    await page.getByRole('menu').waitFor()
+    assert.deepEqual(await page.getByRole('menuitem').allTextContents(), ['在资源管理器打开', '删除'])
+    await page.keyboard.press('Escape')
+  }
   await trigger.focus(); await trigger.press('Enter')
   await page.getByRole('menuitem', { name: '在资源管理器打开', exact: true }).waitFor()
   await page.keyboard.press('ArrowDown')

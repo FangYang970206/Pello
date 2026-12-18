@@ -8,7 +8,7 @@ import { bashQuote, isAbsPath, joinPath, psQuote } from './platform'
 import { readDiffFile, readFile, writeFile } from './file-content'
 import { cleanRelative, inside, run, type Target } from './project-paths'
 import { removeRemoteEntry, TREE_DEFAULT_IGNORE } from './project-tree'
-import { remoteGitProgram } from './remote-git'
+import { remoteGitProgram, repositoryBatchProgram } from './remote-git'
 
 const exec = promisify(execFile)
 const IGNORE = new Set(TREE_DEFAULT_IGNORE)
@@ -136,8 +136,6 @@ async function singleGitStatus(target: Target): Promise<GitPanel & { flags: Reco
       nums = new Map()
     }
   }
-  const flags: Record<string, boolean> = {}
-  const files: GitFile[] = []
   const counts = new Map<string, number>()
   const untracked = parsed.files.filter((file) => file.untracked)
   // Keep one physical root for this scan. Each candidate still resolves its
@@ -150,6 +148,12 @@ async function singleGitStatus(target: Target): Promise<GitPanel & { flags: Reco
       counts.set(file.path, await countLines(target, file.path, resolvedRoot))
     }
   }))
+  return statusPanel(parsed, nums, counts)
+}
+
+function statusPanel(parsed: ReturnType<typeof parseStatus>, nums: ReturnType<typeof parseNumstat>, counts: Map<string, number>) {
+  const flags: Record<string, boolean> = {}
+  const files: GitFile[] = []
   for (const f of parsed.files) {
     // A staged deletion followed by a new file at the same path remains a tracked change.
     if (f.untracked && flags[f.path] === false) continue
@@ -170,6 +174,25 @@ const discoveries = new Map<string, { at: number; value: Promise<Discovery> }>()
 const statusRequests = new Map<string, Promise<GitPanel & { flags: Record<string, boolean> }>>()
 const targetKey = (target: Target) => `${target.host?.id || 'local'}:${JSON.stringify(target.host?.terminalRoute || [])}:${target.platform}:${target.cwd}`
 
+type Snapshot = [string, string, Record<string, number>]
+type Batch = [string, string[], string[], (Snapshot | null)[]]
+const remoteRoots = new Map<string, { at: number; roots: string[]; errors: string[] }>()
+
+async function remoteRepositories(target: Target, rescan: boolean) {
+  const key = targetKey(target)
+  const cached = remoteRoots.get(key)
+  const reuse = !rescan && cached && Date.now() - cached.at < 30000
+  const input = JSON.stringify([target.cwd, [...IGNORE], reuse ? [cached.roots, cached.errors] : null])
+  const batch: Batch | null = JSON.parse(await run(target, 'python3 -c ' + bashQuote(repositoryBatchProgram()), input))
+  if (!batch) { remoteRoots.delete(key); return null }
+  const [base, roots, failures, snapshots] = batch
+  if (!reuse) {
+    if (remoteRoots.size >= 64) remoteRoots.delete(remoteRoots.keys().next().value!)
+    remoteRoots.set(key, { at: Date.now(), roots, errors: failures })
+  }
+  return { base, roots, snapshots, errors: failures.map(folder => t("{{0}}：无法读取目录", folder)) }
+}
+
 async function discoverRepositories(target: Target): Promise<Discovery> {
   const key = targetKey(target), cached = discoveries.get(key)
   if (cached && Date.now() - cached.at < 30000) return cached.value
@@ -184,15 +207,6 @@ async function discoverRepositories(target: Target): Promise<Discovery> {
           if (entries.some((entry) => entry.name === '.git')) { roots.push(folder); continue }
           for (const entry of entries) if (entry.isDirectory() && !entry.isSymbolicLink() && !IGNORE.has(entry.name)) queue.push(path.join(folder, entry.name))
         } catch (error) { errors.push(t("{{0}}：{{1}}", path.relative(target.cwd, folder) || '.', (error as NodeJS.ErrnoException).code || t("无法读取"))) }
-      }
-    } else if (target.platform === 'linux') {
-      const excluded = [...IGNORE].filter((name) => name !== '.git').map((name) => `-name ${bashQuote(name)}`).join(' -o ')
-      const command = `find ${bashQuote(target.cwd)} -type d \\( ${excluded} \\) -prune -o -name .git -print0 -prune`
-      try { roots.push(...(await run(target, command)).split('\0').filter(Boolean).map((name) => path.posix.dirname(name))) }
-      catch (error) {
-        const failure = error as { stdout?: string }
-        if (failure.stdout) roots.push(...failure.stdout.split('\0').filter(Boolean).map((name) => path.posix.dirname(name)))
-        errors.push(t("部分远程目录无法读取，请检查目录权限或连接后重试"))
       }
     } else {
       const command = `$q=[Collections.Generic.Queue[string]]::new();$q.Enqueue(${psQuote(target.cwd)});$r=@();$e=@();while($q.Count){$p=$q.Dequeue();try{$d=@(Get-ChildItem -LiteralPath $p -Force -ErrorAction Stop);if($d.Name -contains '.git'){$r+=$p;continue};foreach($x in $d){if($x.PSIsContainer -and -not ($x.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $x.Name -notin @(${[...IGNORE].map(psQuote).join(',')})){$q.Enqueue($x.FullName)}}}catch{$e+=$p}};@{roots=@($r);errors=@($e)}|ConvertTo-Json -Compress`
@@ -214,18 +228,28 @@ export async function gitStatus(target: Target, rescan = false): Promise<GitPane
   if (pending) return pending
   if (rescan) discoveries.delete(key)
   const request = (async () => {
-    const root = await singleGitStatus(target)
-    if (root.isRepo) return root
-    const { roots, errors } = await discoverRepositories(target)
-    const panel: GitPanel & { flags: Record<string, boolean> } = { ...root, repositories: [], errors: [...errors], files: [], flags: {} }
+    const remoteLinux = target.platform === 'linux' && target.host && target.host.id !== 'local'
+    const batch = remoteLinux ? await remoteRepositories(target, rescan) : null
+    if (!batch) {
+      const root = await singleGitStatus(target)
+      if (root.isRepo || remoteLinux) return root
+    }
+    const { roots, errors } = batch ?? await discoverRepositories(target)
+    const panel: GitPanel & { flags: Record<string, boolean> } = { isRepo: false, branch: '', repositories: [], errors: [...errors], files: [], flags: {} }
     const api = target.platform === 'windows' ? path.win32 : path.posix
+    const snapshots = batch?.snapshots
     // Bound native Git processes while allowing large workspaces to remain responsive.
     let next = 0
     await Promise.all(Array.from({ length: Math.min(4, roots.length) }, async () => {
       while (next < roots.length) {
-        const cwd = roots[next++], prefix = api.relative(target.cwd, cwd).replace(/\\/g, '/')
+        const index = next++, cwd = roots[index], prefix = api.relative(batch?.base ?? target.cwd, cwd).replace(/\\/g, '/')
         let repo: Awaited<ReturnType<typeof singleGitStatus>>
-        try { repo = await singleGitStatus({ ...target, cwd }) }
+        try {
+          const snapshot = snapshots?.[index]
+          if (snapshots && !snapshot) { panel.errors!.push(t("{{0}}：无法读取 Git 状态", prefix)); continue }
+          repo = snapshot ? statusPanel(parseStatus(snapshot[0]), parseNumstat(snapshot[1]), new Map(Object.entries(snapshot[2])))
+            : await singleGitStatus({ ...target, cwd })
+        }
         catch { panel.errors!.push(t("{{0}}：无法读取 Git 状态", prefix)); continue }
         if (!repo.isRepo) { panel.errors!.push(t("{{0}}：无法读取 Git 状态", prefix)); continue }
         panel.repositories!.push({ path: prefix, branch: repo.branch, count: repo.files.length })

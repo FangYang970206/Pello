@@ -81,7 +81,9 @@ try {
     return { changedFiles: result.files.length }
   })
   if (phase.startsWith('after')) {
-    await page.locator(`[data-virtual-count="${source.length + 1}"]`).waitFor()
+    await page.locator('.git-change-rows.tree').waitFor()
+    await page.locator('[data-a=git-view]').click()
+    await page.locator(`.git-change-rows.flat [data-virtual-count="${source.length + 1}"]`).waitFor()
   } else await page.locator('[data-a=diff]').first().waitFor()
   report.renderedGitRows = await page.locator('[data-a=diff]').count()
   if (phase.startsWith('after')) {

@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto'
 import { _electron as electron } from 'playwright'
 import { installDocumentHarness } from './fixtures/document-harness.mjs'
 
+const large = process.argv.includes('--megabyte')
 const actual = process.argv.includes('--gqe')
 const data = fs.mkdtempSync(path.join(os.tmpdir(), 'pello-document-perf-'))
 const project = data
@@ -16,7 +17,8 @@ if (actual) for (const rel of [markdown, html]) {
   fs.copyFileSync(path.join('D:/AI_Project/GQE', rel), path.join(data, rel))
 }
 if (!actual) {
-  fs.writeFileSync(path.join(data, markdown), '# Long document\n\n' + Array.from({ length: process.argv.includes('--small') ? 3 : 70 }, (_, i) => `## ${i + 1}.1 Section ${i + 1}\n\nParagraph ${i + 1} for editing without layout movement.\n\n| Column | Value |\n| --- | --- |\n${'| sample | content |\n'.repeat(7)}\n\n\`\`\`java\nint answer = 42;\nString name = "sample";\nreturn answer;\n\`\`\`\n\n`).join(''))
+  const paragraph = large ? '这是用于测试大型文档排版和页签切换的中文内容。'.repeat(54) : ''
+  fs.writeFileSync(path.join(data, markdown), '# Long document\n\n' + Array.from({ length: large ? 280 : process.argv.includes('--small') ? 3 : 70 }, (_, i) => `## ${i + 1}.1 Section ${i + 1}\n\nParagraph ${i + 1} for editing without layout movement.${paragraph ? ' ' + paragraph : ''}\n\n| Column | Value |\n| --- | --- |\n${'| sample | content |\n'.repeat(7)}\n\n\`\`\`java\nint answer = 42;\nString name = "sample";\nreturn answer;\n\`\`\`\n\n`).join(''))
   fs.writeFileSync(path.join(data, html), '<!doctype html><html><head><title>Long HTML</title></head><body>' + '<section><h2>Section</h2><p>HTML content remains readable and interactive.</p></section>'.repeat(300) + '</body></html>')
 }
 const files = [markdown, html].map((rel) => path.join(project, rel))
@@ -33,7 +35,7 @@ async function check(name, run) {
   try { await run(); console.log(`PASS ${name}`) }
   catch (error) { failures.push(name); console.error(`FAIL ${name}: ${error.stack || error.message}`) }
 }
-try {
+async function measureDocuments() {
   const page = await app.firstWindow()
   page.setDefaultTimeout(30000)
   await page.locator('.side [data-a=newproj]').waitFor()
@@ -69,6 +71,24 @@ try {
     await row.click()
     return start
   }
+  async function measureSwitches() {
+    const switches = []
+    for (let i = 0; i < 3; i++) {
+      const tab = page.locator('[data-a=tab]').filter({ hasText: path.basename(markdown) })
+      switches.push(await tab.evaluate((button) => new Promise((resolve, reject) => {
+        const start = performance.now()
+        button.click()
+        function painted() {
+          if (performance.now() - start > 15000) return reject(new Error('Markdown switch timed out'))
+          if (!document.querySelector('.pane:not([hidden]) .ProseMirror[aria-label]')?.getClientRects().length) return requestAnimationFrame(painted)
+          requestAnimationFrame(() => resolve(performance.now() - start))
+        }
+        requestAnimationFrame(painted)
+      })))
+      if (i < 2) await page.locator('[data-a=tab]').filter({ hasText: path.basename(html) }).click()
+    }
+    return switches
+  }
   const mdStart = await open(markdown)
   await page.locator('.ProseMirror[aria-label="Markdown 内容"]').waitFor()
   await page.locator('.markdown-outline nav button').last().waitFor({ state: 'attached' })
@@ -76,6 +96,22 @@ try {
   await page.waitForTimeout(500)
   results.markdownPaintMs = await page.evaluate(() => window.__documentPerf.markdownPaintMs)
   results.document = await page.locator('.ProseMirror').evaluate((node) => ({ nodes: node.querySelectorAll('*').length, headings: node.querySelectorAll('h1,h2,h3,h4,h5,h6').length, ids: node.querySelectorAll('h1[id],h2[id],h3[id],h4[id],h5[id],h6[id]').length, codeEditors: node.querySelectorAll('.cm-editor').length }))
+  if (large) {
+    const editor = await page.locator('.ProseMirror[aria-label]').elementHandle()
+    await open(html)
+    await page.frameLocator('iframe').locator('h2').first().waitFor()
+    results.bytes = fs.statSync(files[0]).size
+    results.switches = await measureSwitches()
+    results.switchMedianMs = [...results.switches].sort((a, b) => a - b)[1]
+    results.maxLongTask = await page.evaluate(() => Math.max(0, ...window.__documentPerf.tasks.map(item => item.duration)))
+    assert.equal(await page.locator('.ProseMirror h2').count(), 280)
+    assert.equal(await page.locator('table.children td').count(), 3920)
+    assert.ok(results.markdownPaintMs > 0 && results.maxLongTask > 0)
+    assert.ok(await editor.evaluate(node => node.isConnected && node.getClientRects().length > 0))
+    fs.writeFileSync(path.resolve('output/document-performance-megabyte.json'), JSON.stringify(results, null, 2))
+    console.log('PASS megabyte Markdown', results)
+    return
+  }
   await check('long Markdown outline reaches the last heading after initialization', async () => {
     if (await page.getByRole('button', { name: '展开文档目录', exact: true }).count()) await page.getByRole('button', { name: '展开文档目录', exact: true }).click()
     const last = page.locator('.markdown-outline nav button').last()
@@ -187,6 +223,8 @@ try {
   })
   const htmlProfiler = process.argv.includes('--profile') ? await page.context().newCDPSession(page) : null
   if (htmlProfiler) { await htmlProfiler.send('Profiler.enable'); await htmlProfiler.send('Profiler.start') }
+  const scrollBefore = await page.locator('.markdown-editor').evaluate(node => node.scrollTop)
+  const editor = await page.locator('.ProseMirror[aria-label]').elementHandle()
   const htmlStart = await open(html)
   const preview = page.frameLocator('iframe[title="HTML 预览"]')
   await preview.locator('body').waitFor()
@@ -220,10 +258,33 @@ try {
     results.htmlClickToPaintMs = paint ? results.htmlFonts.timeOrigin + paint.startTime - clicked : null
     assert.ok(paint && results.htmlFontBlockMs < 250, `HTML must paint text without waiting for remote fonts: ${JSON.stringify(results.htmlFonts)}`)
   })
+  const switches = await measureSwitches()
+  assert.ok(await editor.evaluate(node => node.isConnected && node.getClientRects().length > 0), 'Switching back reuses the editor')
+  const scrollAfter = await page.locator('.markdown-editor').evaluate(node => node.scrollTop)
+  assert.ok(Math.abs(scrollAfter - scrollBefore) < 3, 'Switching back preserves the reading position')
+  results.switches = switches
+  results.switchMedianMs = [...switches].sort((a, b) => a - b)[1]
+  if (!actual) {
+    const tables = page.locator('.ProseMirror .markdown-table')
+    assert.equal(await tables.count(), process.argv.includes('--small') ? 3 : 70)
+    const last = tables.last()
+    await last.scrollIntoViewIfNeeded()
+    await last.locator('[data-role=col-drag-handle]').waitFor({ state: 'attached' })
+    const cell = last.locator('table.children td').last()
+    await cell.click()
+    await page.keyboard.press('End')
+    await page.keyboard.type('table-edit')
+    await page.waitForFunction(() => document.querySelector('.markdown-editor')?.textContent.includes('table-edit'))
+    assert.ok((await cell.textContent()).includes('table-edit'))
+  }
+  console.log('Markdown', results.markdownPaintMs, switches)
   results.tasks = await page.evaluate(() => window.__documentPerf.tasks)
   results.maxLongTask = Math.max(0, ...results.tasks.map((item) => item.duration))
   console.log('MEASURE', JSON.stringify(results))
   fs.writeFileSync(path.resolve(`output/document-performance-${actual ? 'gqe' : 'fixture'}.json`), JSON.stringify(results, null, 2))
+}
+try {
+  await measureDocuments()
 } finally {
   await app.evaluate(({ dialog }) => { dialog.showMessageBoxSync = () => 1 }).catch(() => {})
   await app.close()

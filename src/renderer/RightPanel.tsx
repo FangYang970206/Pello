@@ -204,11 +204,11 @@ export function RightPanel({
   const [rescanning, setRescanning] = useState(false)
   const [changeViews, setChangeViews] = useState<Record<string, boolean>>({})
   const [collapsedChanges, setCollapsedChanges] = useState<Record<string, ReadonlySet<string>>>({})
-  const changeTree = !!changeViews[project.id]
+  const changeTree = changeViews[project.id] ?? true
   const changeScope = JSON.stringify([project.id, repositoryFilter, changeTree])
-  const [changeMenu, setChangeMenu] = useState<{ scope: string; row: ChangeRow; repository: string; trigger: HTMLButtonElement }>()
+  const [changeMenu, setChangeMenu] = useState<{ scope: string; row: ChangeRow; repository: string; trigger: HTMLButtonElement; point?: MenuPoint }>()
   const menu = mode === 'changes' && changeMenu?.scope === changeScope ? changeMenu : undefined
-  const menuRef = useAnchoredMenu(!!menu, () => setChangeMenu(undefined), { trigger: menu?.trigger, itemRole: 'menuitem', widthFor: gitMenuWidth })
+  const menuRef = useAnchoredMenu(!!menu, () => setChangeMenu(undefined), { trigger: menu?.trigger, point: menu?.point, itemRole: 'menuitem', widthFor: gitMenuWidth })
   const menuPaths = menu ? files.filter((file) => (file.repository || '') === menu.repository &&
     (menu.row.file ? file.path === menu.row.path : file.path.startsWith(menu.row.path))).map((file) => file.path) : []
   const collapsed = collapsedChanges[project.id] || NO_COLLAPSED_CHANGES
@@ -511,9 +511,19 @@ export function RightPanel({
     try { await onRescan() } finally { setRescanning(false) }
   }
   const filter = repositories.some((repo) => repo.path === repositoryFilter) ? repositoryFilter : ''
+  const byRepository = useMemo(() => {
+    const groups = new Map<string, GitFile[]>()
+    for (const file of files) {
+      if (!file.repository) continue
+      let group = groups.get(file.repository)
+      if (!group) groups.set(file.repository, group = [])
+      group.push(file)
+    }
+    return groups
+  }, [files])
   const renderChanges = (items: GitFile[], repository = '') => <GitChangeRows files={items} repository={repository} tree={changeTree} collapsed={collapsed} onToggle={toggleChangeDirectory} activePath={activePath} onOpen={onOpenDiff}
-    menuPath={menu?.row.path} onMenu={(row, repository, trigger) => setChangeMenu(menu?.trigger === trigger ? undefined : { scope: changeScope, row, repository, trigger })} />
-  const changed = new Map(files.map((file) => [file.path, file]))
+    virtual={files.length > 300} menuPath={menu?.row.path} onMenu={(row, repository, trigger, point) => setChangeMenu(!point && menu?.trigger === trigger ? undefined : { scope: changeScope, row, repository, trigger, point })} />
+  const changed = useMemo(() => new Map(files.map((file) => [file.path, file])), [files])
   function renderDraft(parent: string, depth: number, siblings: TreeNode[]) {
     if (!draft || draft.parent !== parent) return null
     return <InlineNameForm operation="create" label={draft.directory ? t("新建文件夹") : t("新建文件")}
@@ -621,7 +631,7 @@ export function RightPanel({
           <div className="rlist">
             {repositories.length ? repositories.filter((repo) => !filter || repo.path === filter).map((repo) => <details className="repository-group" key={`${project.id}:${repo.path}`} data-repository={repo.path} open>
               <summary><Icon name="branch" className="s" /><span className="grow">{repo.path}</span><small>{repo.branch || 'HEAD'} · {repo.count}</small></summary>
-              {renderChanges(files.filter((file) => file.repository === repo.path), repo.path)}
+              {renderChanges(byRepository.get(repo.path) ?? [], repo.path)}
               {!repo.count ? <p className="repository-help">{t("工作区干净")}</p> : null}
             </details>) : renderChanges(files)}
           </div>

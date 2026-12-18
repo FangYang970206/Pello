@@ -47,7 +47,7 @@ for (const scale of [1, 1.25, 1.5, 2]) {
       assert.ok(changeTree(scoped, 'repo-a', new Set()).every((row) => !row.name.includes('repo-a')), 'Repository prefix is not repeated inside its tree')
       assert.equal(await page.getByText('git status', { exact: true }).count(), 0)
       assert.equal(await page.getByText('自动发现子仓库', { exact: true }).count(), 0)
-      await page.click('[data-a=git-view]')
+      assert.equal(await page.locator('[data-a=git-view]').getAttribute('aria-pressed'), 'true')
       await page.locator('[data-a=git-dir][data-id="large/"]').click()
       await page.locator('[data-a=git-dir][data-id="src/"]').waitFor()
       const directory = page.locator('[data-a=git-dir][data-id="src/"]')
@@ -135,7 +135,7 @@ for (const scale of [1, 1.25, 1.5, 2]) {
       await page.screenshot({ path: path.join(shots, `about-${scale}-${theme}-${width}-${font}.png`), animations: 'disabled' })
       await page.click('[data-a=back]')
       await page.locator('[data-a=git-refresh]').waitFor()
-      await page.locator('[data-a=git-view]').click()
+      if (await page.locator('[data-a=git-view]').getAttribute('aria-pressed') === 'false') await page.locator('[data-a=git-view]').click()
       await page.locator('[data-a=git-dir][data-id="large/"]').click()
       const handle = page.locator('.right-resize')
       await handle.focus()
@@ -179,7 +179,13 @@ for (const scale of [1, 1.25, 1.5, 2]) {
       assert.equal(await menu.isVisible(), false, 'Changing views dismisses the menu')
       await page.locator('[data-a=git-view]').click()
       await row.click({ button: 'right' })
-      assert.equal(await menu.isVisible(), false, 'Right-click no longer opens Git actions')
+      for (const key of [null, 'Shift+F10', 'ContextMenu']) {
+        if (key) await row.press(key)
+        await menu.waitFor()
+        assert.deepEqual(await menu.getByRole('menuitem').allTextContents(), language === 'en' ? ['Revert', 'Delete', 'Ignore'] : ['还原', '删除', '忽略'])
+        await page.keyboard.press('Escape')
+        assert.ok(await row.evaluate(node => node === document.activeElement))
+      }
       if (scale === 1 && width === 1440 && font === 16) {
         await handle.focus()
         for (let step = 0; step < 12; step++) await handle.press('ArrowLeft')

@@ -7,6 +7,7 @@ import { executorTemplate } from '../shared/executor'
 import { ResourceMachineSelect } from './ResourceMachineSelect'
 import { ResourceDistribution, type ResourceSettingsState, type ResourceKind } from './ResourceDistribution'
 import { ResourceDialog } from './ResourceDialog'
+import { isContextMenuKey } from './menu-interaction'
 import { ResourceItemMenu } from './ResourceItemMenu'
 import { Icon } from './icons'
 import { SkillRecommendations } from './SkillRecommendations'
@@ -46,6 +47,7 @@ function ResourceScopeList({ kind, state, hostId, agent, onHost, onManageTemplat
   onHost: (id: string) => void; onManageTemplate: (agent: string, id?: string) => void
   onPackageData: (data: PackageDatabase) => void
 }) {
+  const [menuItem, setMenuItem] = useState<ResourceItem | null>(null)
   const scope = { hostId, executorId: agent }
   const packageScope = useMemo(() => ({ hostId, executorId: agent, kind }), [hostId, agent, kind])
   const template = executorTemplate(state, hostId, agent)
@@ -164,12 +166,22 @@ function ResourceScopeList({ kind, state, hostId, agent, onHost, onManageTemplat
       {listing?.errors.map((value) => <p key={value} className="file-error" role="alert">{value}</p>)}
       <div className="card">
         {!listing ? missing || error ? <div className="settings-empty"><strong>{missing ? t("尚未配置资源位置") : t("无法读取资源")}</strong>
-          {missing ? t("为当前机器和执行器选择模板后即可查看。") : null}</div> : <div className="settings-empty" role="status">{t("正在读取…")}</div> : listing.items.length ? listing.items.map((item) => <div className="srow resource-item" key={item.path + item.name}>
+          {missing ? t("为当前机器和执行器选择模板后即可查看。") : null}</div> : <div className="settings-empty" role="status">{t("正在读取…")}</div> : listing.items.length ? listing.items.map((item) => <div className="srow resource-item" key={item.path + item.name}
+          onContextMenu={(event) => {
+            if (kind !== 'skills' || hostId !== 'local') return
+            event.preventDefault()
+            if (!pending && !busy) setMenuItem(item)
+          }}
+          onKeyDown={(event) => {
+            if (kind !== 'skills' || hostId !== 'local' || !isContextMenuKey(event)) return
+            event.preventDefault()
+            if (!pending && !busy) setMenuItem(item)
+          }}>
           {kind === 'skills' ? <button className="resource-name resource-open" disabled={!!pending} onClick={(event) => void inspect(item, event.currentTarget)}>{item.name}</button> : <b className="resource-name">{item.name}</b>}<span className="grow" />
           <button className="ib" aria-label={t("查看 {{0}} 详情", item.name)} disabled={!!pending} onClick={(event) => void inspect(item, event.currentTarget)}><Icon name="eye" /></button>
           <SettingsSwitch checked={item.enabled !== false} aria-label={t("启用 {{0}}", item.name)} aria-disabled={pending ? true : undefined}
             onCheckedChange={() => void toggle(item)} />
-          {kind === 'skills' && hostId === 'local' ? <ResourceItemMenu name={item.name} disabled={!!pending || busy} onOpen={() => void openFolder(item)} onDelete={() => { setDeleteError(''); setDeleting(item) }} /> : null}
+          {kind === 'skills' && hostId === 'local' ? <ResourceItemMenu open={menuItem === item} onOpenChange={open => setMenuItem(open ? item : null)} name={item.name} disabled={!!pending || busy} onOpen={() => void openFolder(item)} onDelete={() => { setDeleteError(''); setDeleting(item) }} /> : null}
         </div>) : <div className="settings-empty"><strong>{query ? t("没有匹配的结果") : t("尚未发现 {{0}}", kind === 'mcp' ? 'MCP' : 'Skill')}</strong>
           {query ? t("试试其他搜索词。") : t("使用「添加」把资源分发到这台机器。")}</div>}
       </div>

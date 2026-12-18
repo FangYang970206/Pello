@@ -3,10 +3,10 @@ import { useRef } from 'react'
 import { t } from '../shared/i18n'
 import { Icon } from './icons'
 
-export function ResourceItemMenu({ name, disabled, onOpen, onDelete }: { name: string; disabled: boolean; onOpen: () => void; onDelete: () => void }) {
+export function ResourceItemMenu({ open, onOpenChange, name, disabled, onOpen, onDelete }: { open: boolean; onOpenChange: (open: boolean) => void; name: string; disabled: boolean; onOpen: () => void; onDelete: () => void }) {
   const trigger = useRef<HTMLButtonElement>(null)
   const openedDialog = useRef(false)
-  return <DropdownMenu.Root modal={false}>
+  return <DropdownMenu.Root open={open} onOpenChange={onOpenChange} modal={false}>
     <DropdownMenu.Trigger ref={trigger} className="ib" aria-label={t("Skill 菜单 {{0}}", name)} disabled={disabled}>
       <Icon name="more" />
     </DropdownMenu.Trigger>

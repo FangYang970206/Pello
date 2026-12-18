@@ -16,7 +16,7 @@
     "check": "node scripts/check-suite.mjs",
     "check:architecture": "node scripts/architecture-lint.mjs && node scripts/architecture-lint-check.mjs",
     "check:menus": "node scripts/menu-position-check.mjs",
-    "check:remote-access": "node scripts/terminal-context-check.mjs && node scripts/remote-access-check.mjs",
+    "check:remote-access": "node scripts/terminal-context-check.mjs && node scripts/remote-access-check.mjs && node scripts/remote-repositories-check.mjs",
     "check:skill-discovery": "node scripts/skill-discovery-ui-check.mjs",
     "check:performance": "node scripts/check-suite.mjs performance",
     "check:hotspots": "node scripts/check-suite.mjs hotspots",

@@ -84,7 +84,7 @@ export async function readFile(target: Target, rel: string, stamp?: string): Pro
     if (!result.bytes || result.tooBig) return { ...oversizedFile(), fileStamp: result.stamp }
     const bytes = result.bytes
     if (media) return { text: '', binary: true, missing: false, version: versionOf(bytes), fileStamp: result.stamp, assetToken: stageAsset(target, rel, bytes) }
-    return { ...decodeFile(bytes), fileStamp: result.stamp, assetToken: /\.html?$/i.test(rel) ? stageAsset(target, rel, bytes) : undefined }
+    return { ...decodeFile(bytes), fileStamp: result.stamp, assetToken: /\.(html?|md|markdown|mdown)$/i.test(rel) ? stageAsset(target, rel, bytes) : undefined }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return missingFile()
     throw error

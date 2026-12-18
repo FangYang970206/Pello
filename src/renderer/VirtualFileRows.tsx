@@ -1,27 +1,29 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 
 /** Keep every result reachable without mounting thousands of buttons at once. */
-export function VirtualFileRows<T extends { path: string }>({ items, render }: { items: T[]; render: (item: T) => ReactNode }) {
+export function VirtualFileRows<T extends { path: string }>({ items, render, forceVirtual }: { forceVirtual?: boolean; items: T[]; render: (item: T) => ReactNode }) {
   const root = useRef<HTMLDivElement>(null)
-  const [viewport, setViewport] = useState({ top: 0, height: 600 })
+  const [viewport, setViewport] = useState<{ top: number; height: number } | null>(null)
   const [focused, setFocused] = useState<string | null>(null)
-  const virtual = items.length > 300
+  const virtual = forceVirtual || items.length > 300
+  // Folding a preceding repository shifts this list without resizing it.
+  // Remeasure when the rows are rebuilt, even if the count is unchanged.
   useLayoutEffect(() => {
     const node = root.current, owner = node?.closest<HTMLElement>('.rlist')
     if (!virtual || !node || !owner) return
     const update = () => {
-      const top = Math.max(0, owner.getBoundingClientRect().top - node.getBoundingClientRect().top)
+      const top = owner.getBoundingClientRect().top - node.getBoundingClientRect().top
       const height = owner.clientHeight
-      setViewport((old) => old.top === top && old.height === height ? old : { top, height })
+      setViewport((old) => old?.top === top && old.height === height ? old : { top, height })
     }
     update()
     owner.addEventListener('scroll', update, { passive: true })
     owner.addEventListener('toggle', update, true)
     const observer = new ResizeObserver(update); observer.observe(owner); observer.observe(node)
     return () => { owner.removeEventListener('scroll', update); owner.removeEventListener('toggle', update, true); observer.disconnect() }
-  }, [virtual, items.length])
-  const start = Math.min(items.length, Math.max(0, Math.floor(viewport.top / 30) - 8))
-  const end = Math.min(items.length, Math.ceil((viewport.top + viewport.height) / 30) + 8)
+  }, [virtual, items])
+  const start = viewport ? Math.min(items.length, Math.max(0, Math.floor(viewport.top / 30) - 8)) : 0
+  const end = viewport ? Math.min(items.length, Math.ceil((viewport.top + viewport.height) / 30) + 8) : 0
   const indices = virtual ? Array.from({ length: Math.max(0, end - start) }, (_, index) => start + index) : []
   const focusedIndex = focused ? items.findIndex((item) => item.path === focused) : -1
   if (virtual && focusedIndex >= 0 && !indices.includes(focusedIndex)) indices.push(focusedIndex)

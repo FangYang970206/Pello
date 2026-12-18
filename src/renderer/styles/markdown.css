@@ -37,6 +37,8 @@
 .diagram-preview{padding:16px;background:#fff;color:#1a1b1e;border-radius:var(--r1);overflow:auto;text-align:center}
 .diagram-preview img{max-width:100%;height:auto;display:block;margin:auto}
 .diagram-preview figcaption{font:12px/1.5 var(--ui);overflow-wrap:anywhere}
+/* Estimate single-line rows until Chromium has measured the real table. */
+.markdown-editor .ProseMirror>.markdown-table{content-visibility:auto;contain-intrinsic-block-size:auto calc(var(--table-rows) * (1.85em + 29px) + 28px)}
 .markdown-editor .milkdown .ProseMirror a{color:var(--blue);text-underline-offset:3px}
 .markdown-editor .milkdown .ProseMirror blockquote{border-left:1px solid var(--ctl);padding-left:16px;color:var(--muted)}
 .markdown-editor .milkdown .ProseMirror img{max-width:100%;height:auto}

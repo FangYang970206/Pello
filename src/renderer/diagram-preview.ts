@@ -5,8 +5,9 @@ let sequence = 0
 let readers = 0
 
 /** A closing split view must not cancel diagrams still used by its neighbours. */
-export function retainDiagramRenderer(): () => void {
+export function retainDiagramRenderer(root: HTMLElement | null): () => void {
   readers++
+  root?.querySelectorAll('[data-diagram-id]').forEach(node => node.dispatchEvent(new Event('resume-diagram')))
   return () => { if (--readers === 0) void window.awb.cancelDiagrams().catch(() => {}) }
 }
 
@@ -41,9 +42,15 @@ export function diagramPreview(language: string, content: string, applyPreview: 
     publish()
     return
   }
-  void window.awb.renderMermaid(content).then((svg) => {
-    if (!svg) return
+  const render = () => void window.awb.renderMermaid(content).then((svg) => {
+    if (!svg) {
+      const node = document.querySelector(`[data-diagram-id="${id}"]`)
+      if (node?.closest('.pane[hidden]')) node.addEventListener('resume-diagram', render, { once: true })
+      else if (node && readers) render()
+      return
+    }
     image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
     publish()
   }).catch((error) => { figure.dataset.loading = 'false'; image.remove(); status.textContent = t("Mermaid 渲染失败：{{0}}", String(error).slice(0, 240)); status.setAttribute('role', 'alert'); publish() })
+  render()
 }

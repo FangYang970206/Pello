@@ -16,6 +16,7 @@ import type { NodeViewConstructor } from '@milkdown/kit/prose/view'
 import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { tags } from '@lezer/highlight'
 import { diagramPreview, retainDiagramRenderer } from './diagram-preview'
+import { deferredTableControls } from './markdown-tables'
 import { preserveCodeLayout } from './markdown-code-layout'
 import { MarkdownImagePreview, type MarkdownImage } from './MarkdownImagePreview'
 import { Icon } from './icons'
@@ -47,8 +48,8 @@ function renderedImage(target: EventTarget | null): HTMLImageElement | null {
 type Heading = { text: string; level: number; id: string }
 type HeadingTarget = Heading & { nativeId: string; position: number; element: HTMLElement | null }
 
-export default function MarkdownEditor({ value, projectId, path, anchor, onNavigate, onChange, formatRef, searchRef, onSearchText }: {
-  value: string; projectId: string; path: string; onChange: (markdown: string) => void
+export default function MarkdownEditor({ assetToken, visible, value, projectId, path, anchor, onNavigate, onChange, formatRef, searchRef, onSearchText }: {
+  assetToken?: string; visible: boolean; value: string; projectId: string; path: string; onChange: (markdown: string) => void
   anchor?: string; onNavigate: (path: string, anchor?: string) => void
   formatRef: { current: ((command: string) => void) | null }
   searchRef: { current: SearchAdapter | null }; onSearchText: (text: string) => void
@@ -57,6 +58,7 @@ export default function MarkdownEditor({ value, projectId, path, anchor, onNavig
   const localizeEditor = useRef<(() => void) | null>(null)
   useEffect(() => { localizeEditor.current?.() }, [language])
   const host = useRef<HTMLDivElement>(null)
+  useEffect(() => visible ? retainDiagramRenderer(host.current) : undefined, [visible])
   const frame = useRef<HTMLDivElement>(null)
   const outlineToggle = useRef<HTMLButtonElement>(null)
   const outlineId = useId()
@@ -102,6 +104,7 @@ export default function MarkdownEditor({ value, projectId, path, anchor, onNavig
     if (!root) return
     let previous: boolean | undefined
     const observer = new ResizeObserver(() => {
+      if (!root.clientWidth) return
       const narrow = root.clientWidth < 720
       if (narrow === previous) return
       previous = narrow
@@ -139,7 +142,6 @@ export default function MarkdownEditor({ value, projectId, path, anchor, onNavig
   useEffect(() => {
     const root = host.current
     if (!root) return
-    const releaseDiagrams = retainDiagramRenderer()
     let disposed = false
     let started = false
     let releaseCodeLayout = () => {}
@@ -187,6 +189,7 @@ export default function MarkdownEditor({ value, projectId, path, anchor, onNavig
         })
       } }
     })
+    crepe.editor.use(deferredTableControls())
     crepe.editor.use($prose(() => new Plugin({ key: searchKey,
       state: { init: () => DecorationSet.empty, apply: (tr, decorations) => tr.getMeta(searchKey) ?? decorations.map(tr.mapping, tr.doc) },
       props: { decorations: (state) => searchKey.getState(state) }
@@ -211,16 +214,17 @@ export default function MarkdownEditor({ value, projectId, path, anchor, onNavig
       setHeadings((previous) => previous.length === entries.length && previous.every((entry, index) => entry.id === entries[index].id && entry.text === entries[index].text && entry.level === entries[index].level) ? previous : entries)
     }
     crepe.editor.use($prose((ctx) => new Plugin({ view: () => ({ update: (view, previous) => {
-      if (!view.state.doc.eq(previous.doc)) syncSearch(view)
-      if (!view.state.doc.eq(previous.doc)) queueMicrotask(() => { if (!disposed) syncHeadings(view) })
-      if (!ready.current || applying.current || !interacted.current || view.state.doc.eq(previous.doc)) return
+      if (view.state.doc.eq(previous.doc)) return
+      syncSearch(view)
+      queueMicrotask(() => { if (!disposed) syncHeadings(view) })
+      if (!ready.current || applying.current || !interacted.current) return
       const markdown = ctx.get(serializerCtx)(view.state.doc)
       if (markdown === serialized.current) return
       serialized.current = markdown
       change.current(metadata(current.current).prefix + markdown)
     } }) })))
     editor.current = crepe
-    const created = window.awb.previewUrl(projectId, path).then((base) => {
+    const created = window.awb.previewUrl(projectId, path, undefined, assetToken).then((base) => {
       assetBase.current = base
     }).catch(() => {}).then(() => { if (disposed) return; started = true; return crepe.create() }).then(() => {
       if (disposed) return
@@ -303,7 +307,7 @@ export default function MarkdownEditor({ value, projectId, path, anchor, onNavig
         }
       })
       if (requestedAnchor.current) requestAnimationFrame(() => { if (!disposed) scrollTo(requestedAnchor.current!) })
-      serialized.current = crepe.getMarkdown()
+      serialized.current = latest
       formatRef.current = (command) => {
         interacted.current = true
         crepe.editor.action((ctx) => ctx.get(editorViewCtx).focus())
@@ -339,7 +343,6 @@ export default function MarkdownEditor({ value, projectId, path, anchor, onNavig
       stopSearchReveal()
       clearSearchHighlights(root)
       releaseCodeLayout()
-      releaseDiagrams()
       ready.current = false
       editor.current = null
       localizeEditor.current = null
@@ -352,12 +355,10 @@ export default function MarkdownEditor({ value, projectId, path, anchor, onNavig
   useEffect(() => {
     const crepe = editor.current
     if (!ready.current || !crepe || parts.body === serialized.current) return
-    const canonical = crepe.getMarkdown()
-    if (parts.body === canonical) return
     applying.current = true
     try {
       crepe.editor.action(replaceAll(parts.body))
-      serialized.current = crepe.getMarkdown()
+      serialized.current = parts.body
     } finally { applying.current = false }
   }, [parts.body])
 

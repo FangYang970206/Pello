@@ -47,7 +47,7 @@ try {
   assert.equal(await page.locator('[data-repository]').count(), 1)
   await page.getByLabel('选择仓库', { exact: true }).selectOption('')
   assert.equal(await page.locator('[data-repository]').count(), 3)
-  await page.locator('[data-a=git-view]').click()
+  assert.equal(await page.locator('[data-a=git-view]').getAttribute('aria-pressed'), 'true')
   const scopedDirectory = page.locator('[data-repository="repo-a"] [data-a=git-dir][data-id="repo-a/scoped/"]')
   await scopedDirectory.click()
   assert.equal(await page.locator('[data-a=diff][data-id="repo-a/scoped/inside.txt"]').count(), 0)

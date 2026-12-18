@@ -37,8 +37,8 @@ try {
   await page.click('[data-a=preview][data-id="guide.md"]')
   await page.getByRole('textbox', { name: 'Markdown 内容', exact: true }).waitFor()
   await check('Markdown outline floats beside the body instead of above the title', async () => {
-    const layout = await page.locator('.markdown-outline').evaluate((outline) => {
-      const title = document.querySelector('.ProseMirror h1').getBoundingClientRect(), panel = outline.getBoundingClientRect()
+    const layout = await page.locator('.pane:not([hidden]) .markdown-outline').evaluate((outline) => {
+      const title = document.querySelector('.pane:not([hidden]) .ProseMirror h1').getBoundingClientRect(), panel = outline.getBoundingClientRect()
       return { position: getComputedStyle(outline).position, right: panel.right, titleLeft: title.left, panelTop: panel.top, titleTop: title.top }
     })
     assert.equal(layout.position, 'absolute', JSON.stringify(layout))
@@ -103,8 +103,8 @@ try {
     if (await page.getByRole('button', { name: '展开文档目录', exact: true }).count()) await page.getByRole('button', { name: '展开文档目录', exact: true }).click()
     assert.ok(await page.getByRole('navigation', { name: '文档目录' }).count())
     await page.getByRole('navigation', { name: '文档目录' }).getByRole('button', { name: '第二节', exact: true }).click()
-    assert.ok(await page.locator('.markdown-editor').evaluate((node) => node.scrollTop > 200))
-    const clearance = await page.locator('.markdown-editor').evaluate((node) => node.querySelector('h2').getBoundingClientRect().top - node.getBoundingClientRect().top)
+    assert.ok(await page.locator('.pane:not([hidden]) .markdown-editor').evaluate((node) => node.scrollTop > 200))
+    const clearance = await page.locator('.pane:not([hidden]) .markdown-editor').evaluate((node) => node.querySelector('h2').getBoundingClientRect().top - node.getBoundingClientRect().top)
     assert.ok(clearance >= 16 && clearance <= 32, `Heading must be visible near the top: ${clearance}px`)
     await page.getByRole('navigation', { name: '文档目录' }).getByRole('button', { name: '第二节', exact: true }).and(page.locator('[aria-current=location]')).waitFor()
   })
@@ -120,7 +120,7 @@ try {
   await check('Markdown media opens a lightbox with independent Ctrl+wheel zoom and dismissal', async () => {
     const dialog = page.getByRole('dialog', { name: '图片预览', exact: true })
     const image = dialog.locator('img')
-    const inline = page.locator('.markdown-editor')
+    const inline = page.locator('.pane:not([hidden]) .markdown-editor')
     const fontSize = () => inline.locator('h1').evaluate((node) => getComputedStyle(node).fontSize)
     const openImage = async (source, keyboard = false) => {
       await source.scrollIntoViewIfNeeded()
@@ -225,7 +225,7 @@ try {
     await documentCommand(app, page, 'mode')
     await page.getByRole('link', { name: '下一页', exact: true }).click()
     await page.getByRole('textbox', { name: 'Markdown 内容', exact: true }).locator('h2').filter({ hasText: '目标' }).waitFor()
-    await page.waitForFunction(() => document.querySelector('.markdown-editor').scrollTop > 200)
+    await page.waitForFunction(() => document.querySelector('.pane:not([hidden]) .markdown-editor').scrollTop > 200)
   })
   await page.click('[data-a=preview][data-id="guide.md"]')
   await page.getByRole('textbox', { name: 'Markdown 内容', exact: true }).waitFor()
@@ -283,19 +283,19 @@ try {
     for (const theme of ['dark', 'light']) for (const [width, height] of [[1440, 900], [1024, 680]]) {
       await app.evaluate(({ BrowserWindow }, size) => BrowserWindow.getAllWindows()[0].setContentSize(...size), [width, height])
       await page.evaluate((theme) => { document.documentElement.dataset.theme = theme }, theme)
-      await page.waitForFunction(() => { const frame = document.querySelector('.markdown-view'); return frame.dataset.compact === String(frame.clientWidth < 720) })
-      await page.locator('.markdown-editor').evaluate((node) => { node.scrollTop = 0 })
+      await page.waitForFunction(() => { const frame = document.querySelector('.pane:not([hidden]) .markdown-view'); return frame.dataset.compact === String(frame.clientWidth < 720) })
+      await page.locator('.pane:not([hidden]) .markdown-editor').evaluate((node) => { node.scrollTop = 0 })
       if (await page.getByRole('button', { name: '收起文档目录', exact: true }).count()) await page.getByRole('button', { name: '收起文档目录', exact: true }).click()
-      const titleTop = await page.locator('.ProseMirror h1').evaluate((node) => node.getBoundingClientRect().top)
+      const titleTop = await page.locator('.pane:not([hidden]) .ProseMirror h1').evaluate((node) => node.getBoundingClientRect().top)
       await page.getByRole('button', { name: '展开文档目录', exact: true }).click()
-      assert.ok(Math.abs(await page.locator('.ProseMirror h1').evaluate((node) => node.getBoundingClientRect().top) - titleTop) < 1)
-      const bounds = await page.locator('.markdown-outline').evaluate((node) => { const a = node.getBoundingClientRect(), b = node.closest('.markdown-view').getBoundingClientRect(); return a.left >= b.left && a.right <= b.right && a.top >= b.top && a.bottom <= b.bottom })
+      assert.ok(Math.abs(await page.locator('.pane:not([hidden]) .ProseMirror h1').evaluate((node) => node.getBoundingClientRect().top) - titleTop) < 1)
+      const bounds = await page.locator('.pane:not([hidden]) .markdown-outline').evaluate((node) => { const a = node.getBoundingClientRect(), b = node.closest('.markdown-view').getBoundingClientRect(); return a.left >= b.left && a.right <= b.right && a.top >= b.top && a.bottom <= b.bottom })
       assert.equal(bounds, true)
-      assert.equal(await page.locator('.markdown-outline').evaluate((node) => node.getBoundingClientRect().right <= document.querySelector('.ProseMirror h1').getBoundingClientRect().left), true, 'The expanded outline must stay left of the body in narrow windows too')
+      assert.equal(await page.locator('.pane:not([hidden]) .markdown-outline').evaluate((node) => node.getBoundingClientRect().right <= document.querySelector('.pane:not([hidden]) .ProseMirror h1').getBoundingClientRect().left), true, 'The expanded outline must stay left of the body in narrow windows too')
       await page.screenshot({ path: path.resolve(`output/playwright/markdown-floating-outline-${theme}-${width}.png`) })
       await page.getByRole('navigation', { name: '文档目录' }).getByRole('button', { name: '第二节', exact: true }).click()
-      await page.waitForFunction(() => document.querySelector('.markdown-editor').scrollTop > 200)
-      if (await page.locator('.markdown-view[data-compact=true]').count()) {
+      await page.waitForFunction(() => document.querySelector('.pane:not([hidden]) .markdown-editor').scrollTop > 200)
+      if (await page.locator('.pane:not([hidden]) .markdown-view[data-compact=true]').count()) {
         assert.equal(await page.getByRole('navigation', { name: '文档目录' }).count(), 0, 'Narrow outline closes after navigation')
         assert.equal(await page.getByRole('button', { name: '展开文档目录', exact: true }).evaluate((node) => node === document.activeElement), true)
       }

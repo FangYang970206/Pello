@@ -39,11 +39,11 @@ export type Tab = TermTab | DiffTab | FileTab
 export const fileTarget = (tab: Tab): string => tab.type !== 'term' && tab.targetId || tab.projectId
 export const tabWorkspace = (tab: Tab): string => workspaceKey(tab.projectId, sessionOf(tab))
 
-function RetainedFilePane({ visible, ...props }: ComponentProps<typeof FilePane> & { visible: boolean }) {
+function RetainedFilePane({ visible, recent, ...props }: ComponentProps<typeof FilePane> & { visible: boolean; recent: boolean }) {
   const retain = /\.(html?|json|ya?ml)$/i.test(props.path)
   const [opened, setOpened] = useState(visible)
   useEffect(() => { if (visible && retain) setOpened(true) }, [visible, retain])
-  return visible || (retain && opened) ? <FilePane {...props} visible={visible} /> : null
+  return visible || recent || (retain && opened) ? <FilePane {...props} visible={visible} /> : null
 }
 
 export function Workspace({
@@ -132,6 +132,12 @@ export function Workspace({
   const layoutKey = project ? workspaceKey(project.id, sessionId) : ''
   const mine = tabs.filter((tab) => tabWorkspace(tab) === layoutKey)
   const shown = mine.find((tab) => tab.id === active?.id) ?? mine[0]
+  // Keep a bounded working set within the current workspace.
+  const [recentFiles, setRecentFiles] = useState<string[]>([])
+  const currentFile = shown?.type === 'file' && (/\.(md|markdown|mdown)$/i.test(shown.path) || (documents[documentKey(fileTarget(shown), shown.path)]?.draft.length ?? 0) > 300_000) ? shown.id : undefined
+  useEffect(() => {
+    if (currentFile) setRecentFiles(ids => [currentFile, ...ids.filter(id => id !== currentFile)].slice(0, 3))
+  }, [currentFile])
   const tabById = new Map(mine.map((tab) => [tab.id, tab]))
   const dirtyDocuments = useMemo(() => new Set(Object.keys(documents).filter((key) => isDirty(documents[key]))), [documents])
   const isTabDirty = (tab: FileTab | DiffTab) => dirtyDocuments.has(documentKey(fileTarget(tab), tab.path))
@@ -275,7 +281,7 @@ export function Workspace({
                       : visible && tab.type === 'diff' ? <DiffPane diff={diffs[key] || null} mode={diffModes[tab.id] || defaultDiffMode} onMode={(mode) => onDmode(tab.id, mode)} onDiscard={() => onDiscard(tab.id)}
                         document={documents[key] || null} baseline={baselines[key]?.draft} onBaseline={(text) => onBaseline(tab.id, text)} onBaselineHistory={(redo) => onBaselineHistory(tab.id, redo)}
                         onEdit={(text) => onEditFile(tab.id, text)} onSave={() => onSaveFile(tab.id)} onReload={() => onReloadFile(tab.id)} onCompose={(value) => onComposeFile(tab.id, value)} onHistory={(redo) => onHistoryFile(tab.id, redo)} />
-                      : tab.type === 'file' ? <RetainedFilePane visible={visible} path={tab.path} snippetName={tab.name} anchor={tab.anchor} location={tab.location} onNavigate={(path, anchor) => onNavigateFile(path, anchor, fileTarget(tab))} document={documents[key] || null}
+                      : tab.type === 'file' ? <RetainedFilePane recent={recentFiles.includes(tab.id)} visible={visible} path={tab.path} snippetName={tab.name} anchor={tab.anchor} location={tab.location} onNavigate={(path, anchor) => onNavigateFile(path, anchor, fileTarget(tab))} document={documents[key] || null}
                         onEdit={(text, separateHistory) => onEditFile(tab.id, text, separateHistory)} onSave={() => onSaveFile(tab.id)} onReload={() => onReloadFile(tab.id)} onHistory={(redo) => onHistoryFile(tab.id, redo)} onCompose={(value) => onComposeFile(tab.id, value)} onPreviewHtml={() => onPreviewHtml(tab.id)}
                         rightOpen={rightOpen} onToggleRight={onToggleRight} layout={tile ? layoutOptions(tab.id) : { horizontal: false, vertical: false, merge: false }} onLayout={(command) => void layoutCommand(tab.id, command)} /> : null}
                   </div>

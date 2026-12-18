@@ -215,6 +215,8 @@ try {
   const { changeTree } = load('src/renderer/git-change-tree.ts')
   const fullGit = await page.evaluate(() => window.awb.gitStatus('p'))
   const expectedTree = changeTree(fullGit.files, '', new Set())
+  await page.locator('.git-change-rows.tree').waitFor()
+  await page.locator('[data-a=git-view]').click()
   const treeSamples = [], treeGaps = [], treeMounted = []
   for (let run = 0; run < 3; run++) {
     await page.evaluate(() => {

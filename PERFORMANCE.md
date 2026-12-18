@@ -127,3 +127,10 @@ npm run bench:large-project -- --compare=output/performance/github-known-good.js
 Skill 当前三轮的最大主线程计时间隔为 11.65ms，配置读取从每轮 600 次降为 1 次；终端输出同步追加次数从 8,000 次降为 0。所有完整性与故障断言继续执行。源码行号另外通过六套主题、1024×680 / 1440×900、12/16px 及 100% / 125% / 150% / 200% DPI；已查看本次生成的深浅主题截图。
 
 原始前后样本分别在 `output/performance/hotspots-{before,after}.json`、`hotspot-ui-{before,after}.json`、`audit-{before,final}.json` 和 `audit-github-{before,final}.json`；失败、探针、日志和截图一并保留在忽略目录。真实大项目入口另外把每轮原始测量与预算报告写入 `output/performance/runs/<时间>-<进程号>.json`，成功与失败均保留。现有门限没有放宽。
+
+## 大文档切换和 Linux 多仓库刷新
+
+- `node scripts/document-performance-check.mjs` 使用真实 Electron 编辑器检查目录、编辑、表格、图表、滚动位置及切回时的实例复用。加 `--megabyte` 可单独测试 1,134,253 字节的中文 Markdown，核对 280 个二级标题、3,920 个正文单元格和文件哈希。首次绘制从点击文件开始计时，切回从点击已打开的页签开始计时，在编辑器可见后的下一帧结束，连续测三次。完整记录保存在 `output/document-performance-megabyte.json`。
+- `node scripts/remote-repositories-check.mjs` 用 Ubuntu WSL、隔离的 SSH 服务和原生 Git 创建 15 个仓库。强制重新扫描三轮，每轮核对 180 个未跟踪文件及行数。接着增加至 633 个变更并加入损坏的仓库，验证错误隔离、二进制文件、链接、目录折叠和末组可达性。按键到绘制与状态读取分开记录，结果在 `output/performance/remote-repositories.json`。旧构建可用 `--baseline` 测量相同的 180 文件工作量。
+- 2026-12-18 在同一 Windows 机器上对比 `eaf55d0`。多仓库强制刷新由每轮 242 条 SSH 命令降到 1 条，中位数由 7,614 ms 降到 212 ms。中文大文档首次绘制单次由 2,934 ms 降到 2,014 ms，切回中位数由 2,403 ms 降到 123 ms。首次打开仍要解析全部 Markdown，切回可复用最近三个编辑器。不同文件结构和网络环境下的耗时会不同。
+- 固定 TypeScript 项目首轮 Git 冷扫描为 7,497 ms，内容搜索在 120 秒超时。未改动代码的第二轮分别为 1,453 ms 和 25,768 ms，九项预算通过。两轮结果均保留，缓存预热带来的差异不计入代码提速。
