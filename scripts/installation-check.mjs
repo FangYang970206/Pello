@@ -31,7 +31,7 @@ assert.equal(installers.length, 1, 'Use only the installer produced by this run'
 const installer = path.join(artifacts, installers[0])
 const data = path.join(installation, 'data')
 fs.mkdirSync(data)
-fs.writeFileSync(path.join(data, 'workbench.json'), JSON.stringify({ settings: { restore: true, defAgent: 'shell', defShell: 'pwsh', confirmKill: false },
+fs.writeFileSync(path.join(data, 'workbench.json'), JSON.stringify({ settings: { restore: true, defAgent: 'shell', defShell: 'pwsh', confirmKill: false, autoCheckUpdates: false },
   projects: [{ id: 'smoke', name: 'Update smoke', host: 'local', path: data, agent: 'shell' }], sessions: { smoke: [{ id: 'update-shell', kind: 'shell', shell: 'pwsh' }] } }))
 fs.writeFileSync(path.join(data, 'keep.txt'), 'PERSISTENT_DATA_中文')
 fs.writeFileSync(path.join(installation, 'pello.config.json'), JSON.stringify({ temporarySessionsDirectory: 'D:\\TempSessions' }))
@@ -71,9 +71,13 @@ try {
     globalThis.__confirmInstall = false
     dialog.showMessageBoxSync = () => globalThis.__confirmInstall ? 1 : 0
   })
-  await page.evaluate(() => window.awb.checkAppUpdate())
   assert.equal(await page.locator('.app-update').count(), 0)
   await page.click('[data-a=settings]')
+  const autoDownload = { name: '自动下载更新', exact: true }
+  await page.getByRole('switch', { ...autoDownload, checked: true }).click()
+  await page.getByRole('switch', { ...autoDownload, checked: false }).waitFor()
+  const available = await page.evaluate(() => window.awb.checkAppUpdate())
+  assert.equal(available.phase, 'available', 'The packaged app must wait for manual download after automatic download is turned off')
   await page.getByRole('button', { name: '下载新版本 99.0.0', exact: true }).click()
   await page.getByRole('button', { name: '安装更新 99.0.0 并重启', exact: true }).waitFor()
   const cached = path.join(data, 'updates', 'fixture', 'pending', 'fixture.exe')
