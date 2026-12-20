@@ -63,24 +63,16 @@ def lines(name):
     total+=block.count(b'\n')
   return total
  except OSError: return 0
-status=git('status','--porcelain=v1','-z','-uall','-b','--','.')
-counts={}
-tracked=False
-entries=iter(status.split('\0'))
-for entry in entries:
- if not entry or entry.startswith('## '): continue
- if entry.startswith('?? '): counts[entry[3:]]=lines(entry[3:])
- else:
-  tracked=True
-  if 'R' in entry[:2] or 'C' in entry[:2]: next(entries,None)
+status=git('status','--porcelain=v1','-z','-uno','-b','--','.')
+counts={name:lines(name) for name in git(*untracked_args).split('\0') if name}
 diff=''
-if tracked:
+if status.partition('\0')[2]:
  try: diff=git('diff','--relative','--numstat','-z','HEAD','--','.')
  except subprocess.CalledProcessError: diff=git('diff','--relative','--numstat','-z','--','.')
 return [status,diff,counts]
 `
-  return `import json,os,sys,pwd,subprocess,multiprocessing
-base,ignored,cached=json.load(sys.stdin)
+  return `import json,os,sys,pwd,subprocess,multiprocessing,fnmatch
+base,ignored,untracked_args,cached=json.load(sys.stdin)
 base=os.path.realpath(base)
 # Projects opened inside a repository use the scoped single-repository path.
 parent=base
@@ -103,7 +95,7 @@ if cached is None:
      if entry.name=='.git':
       roots.append(folder)
       break
-     if entry.name not in ignored and entry.is_dir(follow_symlinks=False): children.append(entry.path)
+     if entry.is_dir(follow_symlinks=False) and not any(fnmatch.fnmatchcase(entry.name,pattern) for pattern in ignored): children.append(entry.path)
     else: pending.extend(children)
   except OSError: errors.append(folder)
 else:

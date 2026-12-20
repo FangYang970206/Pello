@@ -267,7 +267,9 @@ export function useDocumentLifecycle(options: DocumentOptions) {
   }, [active?.id, active?.target, active?.path, active?.poll])
 
   const pathsToLoad = JSON.stringify(options.openDocuments.filter((open) => open.load).map(({ target, path }) => ({ target, path })))
-  useEffect(() => {
+  // Dispatch IPC before the first paint of a newly selected tab. The actual
+  // read stays asynchronous and only the current document set can publish it.
+  useLayoutEffect(() => {
     let cancelled = false
     for (const { target, path } of JSON.parse(pathsToLoad) as DocumentAddress[]) {
       const key = documentKey(target, path)

@@ -36,6 +36,8 @@ function scanFiles(config: Config, scan: typeof scanContent): void {
           const bytesRead = direct ? fs.readSync(handle.fd, buffer, length, buffer.length - length, null) : (await handle.read(buffer, length, buffer.length - length, null)).bytesRead
           if (!bytesRead) break
           length += bytesRead
+          // A short regular-file read already covered the entire stat size.
+          if (length >= stat.size) break
         }
         const bytes = buffer.subarray(0, length)
         if (length > 2_000_000 || bytes.includes(0) || !isUtf8(bytes)) return { rel, skipped: 1 }
@@ -47,9 +49,12 @@ function scanFiles(config: Config, scan: typeof scanContent): void {
     const events: Event[] = [], start = Date.now()
     let visited = 0
     try {
-      while (!finished && visited++ < 512 && Date.now() - start < 30) {
-        const paths: string[] = []
-        while (paths.length < 8 && !finished) {
+      // Consume in traversal order, topping up each released slot instead of
+      // waiting for the slowest open in every group of eight. Drain the queue
+      // before yielding so pulls retain backpressure and fresh boundary checks.
+      const paths: ReturnType<typeof read>[] = []
+      while (true) {
+        while (paths.length < 8 && !finished && visited < 4096 && Date.now() - start < 30) {
           if (pendingIndex >= pending.length) {
             pending.length = 0; pendingIndex = 0
             const relative = directories.pop()
@@ -66,25 +71,21 @@ function scanFiles(config: Config, scan: typeof scanContent): void {
             } catch (error) { if (!relative) throw error; events.push({ errors: 1 }) }
             continue
           }
-          paths.push(pending[pendingIndex++])
+          paths.push(read(pending[pendingIndex++], visitedFiles++ >= 4096))
+          visited++
         }
-        // Small scans overlap disk latency. Long scans switch to this dedicated
-        // worker's direct reads to avoid queueing every stat/read in the shared
-        // libuv pool. File opens remain overlapped. This is not a result limit.
-        const direct = visitedFiles >= 4096
-        visitedFiles += paths.length
-        for (const { rel, text, skipped, errors } of await Promise.all(paths.map((rel) => read(rel, direct)))) {
-          if (skipped || errors) events.push({ skipped, errors })
-          if (text === undefined) continue
-          if (config.regex) parentPort!.postMessage({ type: 'matching' })
-          pattern.lastIndex = 0
-          // Regex semantics are per-line (including ^/$); only literals may use
-          // the whole-file negative fast path.
-          const matches = config.regex || pattern.test(text) ? scan(text, config.source, config.flags, remaining) : []
-          if (config.regex) parentPort!.postMessage({ type: 'matched' })
-          if (matches.length) { events.push({ file: { path: rel, matches } }); remaining -= matches.length }
-          if (!remaining) { events.push({ limited: true }); finished = true; break }
-        }
+        if (!paths.length) break
+        const { rel, text, skipped, errors } = await paths.shift()!
+        if (skipped || errors) events.push({ skipped, errors })
+        if (text === undefined) continue
+        if (config.regex) parentPort!.postMessage({ type: 'matching' })
+        pattern.lastIndex = 0
+        // Regex semantics are per-line (including ^/$); only literals may use
+        // the whole-file negative fast path.
+        const matches = config.regex || pattern.test(text) ? scan(text, config.source, config.flags, remaining, !config.regex) : []
+        if (config.regex) parentPort!.postMessage({ type: 'matched' })
+        if (matches.length) { events.push({ file: { path: rel, matches } }); remaining -= matches.length }
+        if (!remaining) { await Promise.all(paths); events.push({ limited: true }); finished = true; break }
       }
       parentPort!.postMessage({ type: 'batch', events, done: finished })
     } catch (error) { parentPort!.postMessage({ type: 'error', message: (error as Error).message }) }

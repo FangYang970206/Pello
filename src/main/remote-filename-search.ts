@@ -1,5 +1,5 @@
 import { createInterface } from 'node:readline'
-import { deflateRawSync } from 'node:zlib'
+import { compressedPowerShell } from './search-command'
 import type { Host, TreeNode } from '../shared/types'
 import { t } from '../shared/i18n'
 import { openRemoteStream } from './ssh'
@@ -115,7 +115,9 @@ while ($pending.Count -gt 0 -and -not $disconnect.IsCompleted) {
             # Windows PowerShell uses .NET Framework casing. Match either sigma
             # here; the caller checks contextual casing before displaying it.
             $folded=$relative.Replace('İ',$dottedI).Replace('K','K').ToLowerInvariant().Replace('ς','σ')
-            foreach ($pair in $c.supplementary) { $folded=$folded.Replace($pair.upper,$pair.lower) }
+            if ($c.supplementary.Count) {
+                foreach ($pair in $c.supplementary) { $folded=$folded.Replace($pair.upper,$pair.lower) }
+            }
             if ($folded.Contains($query)) { $batch.Add($relative) }
         }
         if ($batch.Count -ge 128 -or ($batch.Count -and $clock.ElapsedMilliseconds -ge 40)) { Flush-Matches }
@@ -124,15 +126,7 @@ while ($pending.Count -gt 0 -and -not $disconnect.IsCompleted) {
 Flush-Matches
 `
 
-// OpenSSH can launch through cmd.exe, which limits the full encoded command to 8191 characters.
-const windowsPayload = deflateRawSync(WINDOWS_SCAN).toString('base64')
-const WINDOWS_COMMAND = `$ErrorActionPreference='Stop'
-$archive=[IO.MemoryStream]::new([Convert]::FromBase64String('${windowsPayload}'))
-$stream=[IO.Compression.DeflateStream]::new($archive,[IO.Compression.CompressionMode]::Decompress)
-$reader=[IO.StreamReader]::new($stream)
-try { $program=$reader.ReadToEnd() } finally { $reader.Dispose() }
-& ([scriptblock]::Create($program))
-`
+const WINDOWS_COMMAND = compressedPowerShell(WINDOWS_SCAN)
 
 export async function* remoteFileNameSearch(host: Host, root: string, query: string, ignored: Set<string>, signal: AbortSignal): AsyncGenerator<TreeNode[]> {
   const args = host.platform === 'windows'

@@ -79,7 +79,7 @@ export function useTerminalSearch({ root, terminal, id, visible, focused }: {
       const modifier = (event.ctrlKey || event.metaKey) && !event.altKey
       if (modifier && event.key.toLowerCase() === 'f' && !event.shiftKey) {
         event.preventDefault(); event.stopPropagation(); show()
-      } else if (isContextMenuKey(event)) {
+      } else if (isContextMenuKey(event) && event.target !== input.current) {
         event.preventDefault(); event.stopPropagation(); menu()
       } else if (open && (event.key === 'F3' || (event.key === 'Enter' && event.target === input.current))) {
         event.preventDefault(); event.stopPropagation(); move(event.shiftKey)

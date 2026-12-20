@@ -68,8 +68,8 @@ npm run bench:large-project
 
 ```powershell
 # 先保存当前正常版本的度量，再在同机修改代码和重新构建
-npm run check:performance -- --output=output/performance/known-good.json
-npm run check:performance -- --compare=output/performance/known-good.json
+node scripts/large-project-regression-check.mjs --output=output/performance/known-good.json
+node scripts/large-project-regression-check.mjs --compare=output/performance/known-good.json
 
 # 大项目同样支持比较
 npm run bench:large-project -- --compare=output/performance/github-known-good.json
@@ -104,6 +104,36 @@ npm run bench:large-project -- --compare=output/performance/github-known-good.js
 ## 远程文件名称搜索
 
 `node scripts/remote-filename-search-check.mjs` 和同命令加 `--linux` 分别使用隔离的 Windows PowerShell 与 Ubuntu WSL Python 夹具测试 SSH 搜索。每轮完成三次查询，核对全部 523 个匹配、远端命令次数、回传字节、首批与完成耗时。界面侧同样重复三次，记录键入到首批绘制、主线程最大停顿及挂载行数，并验证键盘能够到达末尾。使用对应旧构建时加 `--baseline` 记录逐目录命令的基线。记录保存在 `output/performance/remote-filename-{windows,linux}-{before,after}.json`。
+
+### 搜索与编辑交互复测
+
+- 加 `--content` 会在这 523 个文件中各写入 500 行普通文本。每轮在不同路径追加一条新记录，通过真实 SSH 查询并核对文件、行号、UTF-16 列和命令次数。结果保存在同一报告的 `content` 字段。Ubuntu WSL 读取的是 Windows 挂载目录，不代表原生 Linux 磁盘或公司网络的绝对耗时。
+- `node scripts/sparse-content-check.mjs` 用 16 个日志、共 26,400,624 字节测量三次完整查询，检查同一行多处命中、末行、整词、大小写、表情和 CRLF。加 `--powershell` 可直接复测 Windows 远端脚本，耗时含进程启动，不含 SSH。
+- `node scripts/search-interaction-check.mjs` 在真实 Electron 中测 4,200 行 TypeScript 文件首次高亮、切回和 2,000 个内容匹配的按键到绘制。检查源码末行高亮、分组折叠、键盘到末项、再次搜索和原文件内容。对照构建加 `--baseline`。报告和截图位于 `output/performance/search-interaction-{before,after}.{json,png}`。
+- `node scripts/input-paste-check.mjs` 使用原生菜单的粘贴角色，核对取消、替换选区、撤销、Ctrl + 右键直接粘贴、行内重命名、文档查找、文件行及编辑器菜单。终端正文与输入传输另由 `scripts/terminal-search-check.mjs` 验证。
+
+### 2026-12-20 搜索和打开文件实测
+
+以 `692be0e` 的应用构建为对照。在同一台 Windows 11、i7-13700KF、Node 26.13.0、Electron 33.4.11 的机器上按夹具固定窗口与 DPI 串行测量。单位为毫秒。首次打开和大项目整轮为单次观测，其余可重复交互取三次中位数。SSH 使用隔离测试服务，Linux 使用 Ubuntu WSL。冷缓存下对照组大项目首次运行超时，只比较完成全量检查的预热轮次。
+
+| 交互或完整查询 | 改动前 | 改动后 |
+| --- | ---: | ---: |
+| Linux SSH，523 个文件内容 | 7,884 | 395.5 |
+| Windows SSH，523 个文件内容 | 2,251.2 | 646 |
+| Linux SSH，名称输入到绘制 | 442.5 | 303.5 |
+| Windows SSH，名称输入到绘制 | 683.9 | 510.4 |
+| 本机，1,800 文件名称输入到绘制（单次） | 821 | 532.5 |
+| 本机，1,800 文件后台名称 / 内容 | 43.7 / 408.7 | 43.7 / 344.4 |
+| 固定 TypeScript 大项目预热后，名称 / 内容全量无匹配 | 174 / 26,076 | 168 / 23,452 |
+| 本机，16 个日志的稀疏内容匹配 | 377.6 | 74.5 |
+| 本机，2,000 个匹配输入到绘制 | 540.4 | 176.5 |
+| TypeScript 首次高亮 / 切回 | 455.3 / 382.2 | 233.7 / 106.7 |
+| 约 800 KB 的 SVG 首次显示，Windows / Linux SSH | 423.8 / 420 | 87.7 / 87.3 |
+| 1.13 MB Markdown 首次绘制 / 切回 | 2,070.4 / 122.9 | 1,900 / 128.7 |
+
+2,000 个匹配的首屏挂载数从 2,000 降至 30，4,200 行源码的高亮 span 从 25,200 降至 600。两项都核对末尾可达性。实际 SSH 文件名查询的后台完成时间分别为 Linux 189.5 → 154 和 Windows 448.4 → 432.7。输入到绘制的改善还包含缩短防抖和减少重绘。Markdown 切回略慢，渲染进程仍有 1,565 毫秒长任务。节点数量下降不能换算成耗时提速。
+
+固定 TypeScript 项目包含 68,607 个跟踪文件和 6,001 个工作区副本。改动后隔夜首次运行 Git 扫描 7,615 毫秒，内容搜索 116,345 毫秒，两项均超预算。预热后复测 9 项门限通过，主进程最大间隔 26 毫秒，保存按键到绘制 74.2 毫秒，文件名和 Git 各挂载 33 行。文件系统缓存对这组数据影响很大，全量内容扫描仍需逐文件验证和读取，距离 20 倍目标还有差距。保留失败和成功报告，未调整门限。
 
 ## 2026-11-24 功能排查与热点优化
 

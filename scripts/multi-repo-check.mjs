@@ -30,6 +30,26 @@ fs.writeFileSync(path.join(scoped, 'inside.txt'), 'inside changed\n')
 const linked = path.join(workspace, 'linked-worktree')
 git(path.join(workspace, 'repo-a'), 'worktree', 'add', '--detach', linked, 'HEAD')
 fs.writeFileSync(path.join(linked, 'shared.txt'), 'linked changed\n')
+const excluded = [
+  '.pello-fixture/data.txt', 'src/.cache-folder/data.txt', 'classes/Foo.class',
+  'target/debug/output.txt', 'module/build/intermediates/data.txt', 'cmake-build-debug/CMakeCache.txt',
+  'obj/Debug/Output.cs', 'python/demo.egg-info/SOURCES.txt', 'go/app.exe', 'ruby/tmp/output.txt',
+  'src/worker.pyc', 'native/worker.o', 'native/libexample.so.1', 'dist/assets/index.js'
+]
+const repoFixture = path.join(workspace, 'repo-a')
+for (const name of [...excluded, '.github/workflows/fixture.yml', '.gitignore', 'project-ignored.txt', 'src/Source.java', 'src/build.ts', 'target/tracked.txt', 'staged.class', 'scoped/.state/ignore.txt']) {
+  const file = path.join(repoFixture, name)
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(file, name === '.gitignore' ? '/project-ignored.txt\n' : 'fixture\n')
+}
+git(repoFixture, 'add', '-f', 'target/tracked.txt', 'staged.class', '.github/workflows/fixture.yml')
+git(repoFixture, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'tracked artifacts', '--', 'target/tracked.txt', '.github/workflows/fixture.yml')
+for (const name of ['target/tracked.txt', '.github/workflows/fixture.yml']) fs.appendFileSync(path.join(repoFixture, name), 'tracked change\n')
+for (const directory of ['.hidden-repo', 'cache-parent/build/embedded']) {
+  const root = path.join(workspace, directory)
+  fs.mkdirSync(root, { recursive: true })
+  git(root, 'init', '-q')
+}
 fs.writeFileSync(path.join(data, 'workbench.json'), JSON.stringify({ projects: [{ id: 'multi', name: 'Multiple repositories', host: 'local', path: workspace, branch: '', agent: 'shell' }, { id: 'scope', name: 'Scoped project', host: 'local', path: scoped, branch: '', agent: 'shell' }] }))
 const env = { ...process.env, AWB_USER_DATA: data }
 delete env.ELECTRON_RUN_AS_NODE
@@ -39,6 +59,14 @@ try {
   await page.getByRole('button', { name: '显示文件面板', exact: true }).click()
   const panel = await page.evaluate(() => window.awb.gitStatus('multi'))
   assert.equal(panel.repositories?.length, 3, 'A non-Git parent must discover repositories and Git worktrees')
+  const changes = new Set(panel.files.map((file) => file.path))
+  for (const name of [...excluded, 'scoped/.state/ignore.txt', 'project-ignored.txt']) assert.equal(changes.has('repo-a/' + name), false, name)
+  for (const name of ['.github/workflows/fixture.yml', 'target/tracked.txt', 'staged.class', '.gitignore', 'src/Source.java', 'src/build.ts']) assert.ok(changes.has('repo-a/' + name), name)
+  assert.equal(git(repoFixture, 'status', '--short', '--', 'classes/Foo.class').trim(), '?? classes/Foo.class', 'Default Pello filters leave Git status and repository configuration intact')
+  // Return the fixture to the original set of visible changes for the action tests below.
+  git(repoFixture, 'restore', '--staged', 'staged.class')
+  git(repoFixture, 'restore', '--', 'target/tracked.txt', '.github/workflows/fixture.yml')
+  for (const name of ['.gitignore', 'staged.class', 'src/Source.java', 'src/build.ts', 'project-ignored.txt']) fs.unlinkSync(path.join(repoFixture, name))
   assert.ok(panel.files.some((file) => file.path === 'repo-a/shared.txt'))
   assert.ok(panel.files.some((file) => file.path === 'group/深层/repo-b/shared.txt'))
   assert.ok(panel.files.some((file) => file.path === 'group/深层/repo-b/中文 空格.txt'), 'Unicode and spaces must remain exact in Git paths')

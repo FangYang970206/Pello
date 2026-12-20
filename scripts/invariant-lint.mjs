@@ -301,7 +301,7 @@ export function checkInvariants(files) {
   require(files.get('src/main/index.ts')?.startsWith("import './app-paths'") && files.get('src/main/app-paths.ts')?.includes("path.join(installationDirectory, 'data')") && files.get('src/main/app-paths.ts')?.includes("app.setPath('sessionData', dataDirectory)") && files.get('src/main/data-directory.ts')?.includes('fs.renameSync(staged, directory)') && files.get('assets/installer.nsh')?.includes('${AndIf} $R1 != "data"') && files.get('assets/installer.nsh')?.includes('${AndIf} $R1 != "pello.config.json"'),
     'AWB062', 'src/main/app-paths.ts', '启动前配置安装目录数据及缓存，完整迁移并在升级和卸载时保留')
   require(files.get('src/main/app-updates.ts')?.includes('driver.autoDownload = false') && files.get('src/main/app-updates.ts')?.includes('driver.autoInstallOnAppQuit = false') && files.get('src/main/app-updates.ts')?.includes('driver.installDirectory = installationDirectory') && files.get(mainFile)?.includes("'app:update-install': () => appUpdates.install(() => shutdown.prepareUpdate())") && called(named(shutdown, 'prepareUpdate'), 'drain').length && files.get('electron-builder.yml')?.includes('provider: github') && scripts.check?.includes('scripts/app-update-check.mjs'),
-    'AWB063', 'src/main/app-updates.ts', '更新必须显式下载与安装，安装前复用关闭流程，保留更新行为回归')
+    'AWB063', 'src/main/app-updates.ts', '下载由工作台更新流程调度，用户主动安装，安装前复用关闭流程')
   const installerProcesses = files.get('assets/installer-process.nsh') || ''
   require(installerProcesses.includes('ExecutablePath -eq $$env:PELLO_INSTALLER_APP_EXE') && !installerProcesses.includes('StartsWith(') &&
     installerProcesses.includes('if (@(Get-CimInstance') && installerProcesses.includes('SetEnvironmentVariableW') &&
@@ -313,8 +313,18 @@ export function checkInvariants(files) {
     files.get('scripts/prepare-nsis-script.cjs')?.includes('"${UNINSTALLER_OUT_FILE}"') &&
     scripts['check:installation']?.includes('scripts/nsis-update-check.mjs') && scripts['check:upgrade:deep']?.includes('scripts/update-upgrade-check.mjs'),
     'AWB091', 'assets/installer-process.nsh', '安装进程检查匹配实际应用并正确计数，兼容旧版卸载器，保留真实安装及原版升级回归')
-  require(files.get('src/main/store.ts')?.includes('autoCheckUpdates: asBool(settings.autoCheckUpdates, true)') && files.get('src/main/index.ts')?.includes('automaticUpdates.setEnabled(next.settings.autoCheckUpdates)') && files.get('src/main/index.ts')?.includes('automaticUpdates.setEnabled(db().settings.autoCheckUpdates)') && files.get('src/main/update-scheduler.ts')?.includes('this.timers.clearTimeout(this.startup)') && files.get('src/main/update-scheduler.ts')?.includes('this.timers.clearInterval(this.interval)') && !files.get('src/renderer/App.tsx')?.includes('<AppUpdate') && files.get('src/renderer/SettingsView.tsx')?.includes('<AppUpdate settings={settings} onSettings={onSettings} />'),
-    'AWB064', 'src/renderer/AppUpdate.tsx', '更新只在通用栏目操作，自动检测默认开启、保存后调整定时器并支持关闭')
+  require(files.get('src/main/store.ts')?.includes('autoCheckUpdates: asBool(settings.autoCheckUpdates, true)') &&
+    files.get('src/main/store.ts')?.includes('autoDownloadUpdates: asBool(settings.autoDownloadUpdates, true)') &&
+    files.get(mainFile)?.includes('automaticUpdates.setEnabled(next.settings.autoCheckUpdates)') &&
+    files.get(mainFile)?.includes('automaticUpdates.setEnabled(db().settings.autoCheckUpdates)') &&
+    files.get(mainFile)?.includes('return autoCheckUpdates && autoDownloadUpdates') &&
+    files.get('src/main/update-scheduler.ts')?.includes('this.timers.clearTimeout(this.startup)') &&
+    files.get('src/main/update-scheduler.ts')?.includes('this.timers.clearInterval(this.interval)') &&
+    files.get('src/renderer/App.tsx')?.includes('<SidebarUpdate onError=') &&
+    !files.get('src/renderer/App.tsx')?.includes('<AppUpdate') &&
+    files.get('src/renderer/AppUpdate.tsx')?.includes('if (!canInstallUpdate(state) && state.phase !== \'installing\') return null') &&
+    files.get('src/renderer/SettingsView.tsx')?.includes('<AppUpdate settings={settings} onSettings={onSettings} />'),
+    'AWB064', 'src/renderer/AppUpdate.tsx', '自动检测和下载默认开启且可关闭，通用保留手动操作，侧栏仅提供已下载版本的安装入口')
   const controlsCss = files.get('src/renderer/styles/workbench.css') || ''
   require(!files.get('src/renderer/App.tsx')?.includes('className="newp"') && !files.get('src/renderer/Workspace.tsx')?.includes('data-a="newproj"') && sidebar.includes('data-a="newproj"') && sidebar.includes('props.onNewProject()') && controlsCss.includes('.proj:has(:focus-visible) .project-add') && controlsCss.includes('.sidebar-add,.sidebar-machine-filter{opacity:0;pointer-events:none}') && controlsCss.includes('.sidebar-section-heading:hover :is(.sidebar-add,.sidebar-machine-filter)') && controlsCss.includes('.sidebar-section-heading:has(:focus-visible) :is(.sidebar-add,.sidebar-machine-filter)') && controlsCss.includes('.tabtools [data-a=newterm]{opacity:1;pointer-events:auto}') && !controlsCss.includes('.sidebar-add,.tabtools [data-a=newterm]{opacity:0') && scripts.check?.includes('scripts/ui-affordance-check.mjs'),
     'AWB065', 'src/renderer/ProjectSidebar.tsx', '项目标题统一添加项目；侧栏筛选与加号按行悬停和键盘焦点显示，终端加号常驻，保留行为回归')

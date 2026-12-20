@@ -40,7 +40,8 @@ export function defaultDatabase(): Database {
       defAgent: 'claude',
       restore: true,
       confirmKill: true,
-      autoCheckUpdates: true
+      autoCheckUpdates: true,
+      autoDownloadUpdates: true
     },
     custom: [],
     templates: [],
@@ -81,7 +82,8 @@ function sanitize(raw: Partial<Database> | null): Database {
     defAgent: typeof settings.defAgent === 'string' && settings.defAgent ? settings.defAgent : 'claude',
     restore: asBool(settings.restore, true),
     confirmKill: asBool(settings.confirmKill, true),
-    autoCheckUpdates: asBool(settings.autoCheckUpdates, true)
+    autoCheckUpdates: asBool(settings.autoCheckUpdates, true),
+    autoDownloadUpdates: asBool(settings.autoDownloadUpdates, true)
   }
   if (Array.isArray(raw.custom)) base.custom = raw.custom.filter(isExecutor)
   if (Array.isArray(raw.hosts) && raw.hosts.length) {
@@ -258,7 +260,12 @@ export function saveDb(db: Database): void {
 }
 
 export function saveSettings(settings: Settings): Database {
-  const next = { ...db(), settings: { ...settings, autoCheckUpdates: asBool(settings.autoCheckUpdates, true), language: settings.language === 'en' ? 'en' as const : 'zh-CN' as const } }
+  const next = { ...db(), settings: {
+    ...settings,
+    autoCheckUpdates: asBool(settings.autoCheckUpdates, true),
+    autoDownloadUpdates: asBool(settings.autoDownloadUpdates, true),
+    language: settings.language === 'en' ? 'en' as const : 'zh-CN' as const
+  } }
   saveDb(next)
   cache = next
   setLanguage(next.settings.language)

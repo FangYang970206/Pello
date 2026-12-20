@@ -351,12 +351,11 @@ kbd {
 .content-search-summary { display: flex; align-items: center; gap: 8px; min-height: 28px; padding: 0 6px; color: var(--muted); font: inherit; }
 .content-search-summary>span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .content-search-summary .ib { flex: none; }
-.content-search-file { margin-top: 4px; }
-.content-search-file summary { display: flex; align-items: center; gap: 6px; min-height: 30px; padding: 4px 6px; color: var(--text); cursor: pointer; border-radius: var(--r1); font-size: var(--ui-size,13px); }
-.content-search-file summary::before { content: ''; width: 6px; height: 6px; flex: none; border-right: 1px solid currentColor; border-bottom: 1px solid currentColor; transform: rotate(-45deg); margin-right: 4px; }
-.content-search-file[open] summary::before { transform: rotate(45deg); }
-.content-search-file summary:hover,.content-search-hit:hover { background: var(--hover); }
-.content-search-file summary .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.content-search-heading { width: 100%; text-align: left; display: flex; align-items: center; gap: 6px; min-height: 30px; padding: 4px 6px; color: var(--text); cursor: pointer; border-radius: var(--r1); font-size: var(--ui-size,13px); }
+.content-search-heading::before { content: ''; width: 6px; height: 6px; flex: none; border-right: 1px solid currentColor; border-bottom: 1px solid currentColor; transform: rotate(-45deg); margin-right: 4px; }
+.content-search-heading[aria-expanded=true]::before { transform: rotate(45deg); }
+.content-search-heading:hover,.content-search-hit:hover { background: var(--hover); }
+.content-search-heading .nm { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .content-search-hit { display: flex; align-items: baseline; gap: 8px; width: 100%; min-height: 28px; padding: 2px 6px 2px 16px; color: var(--text); font: inherit; text-align: left; border-radius: var(--r1); }
 .content-search-snippet { display: flex; flex: 1; min-width: 0; overflow: hidden; white-space: pre; }
 .content-search-before { flex: 0 1 auto; max-width: 30%; overflow: hidden; text-overflow: ellipsis; }

@@ -53,6 +53,7 @@ function ShortcutSettings() {
       [t("切换文件面板"), 'Ctrl B'],
       [t("搜索文件"), 'Ctrl E'],
       [t("搜索内容"), 'Ctrl Shift F'],
+      [t("输入框直接粘贴"), t("Ctrl 右键")],
       [t("打开设置"), 'Ctrl ,'],
     ] },
     { title: t("终端"), entries: [

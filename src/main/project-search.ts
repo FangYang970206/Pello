@@ -5,7 +5,7 @@ import { t } from '../shared/i18n'
 import type { ContentSearchBatch, TreeNode } from '../shared/types'
 import { ContentSearch } from './content-search'
 import { localFileNameCandidates } from './git'
-import { treePath, type Target } from './project-paths'
+import { cleanRelative, inside, type Target } from './project-paths'
 import { fileTree } from './project-tree'
 import type { ProjectTarget, ProjectTargets } from './project-target'
 import { remoteFileNameSearch } from './remote-filename-search'
@@ -82,12 +82,14 @@ function searchNames(resolution: ProjectTarget, query: string, ignored: Set<stri
 function indexedNameBatch(target: Target, paths: string[], signal: AbortSignal): NameBatch {
   const root = fs.realpathSync.native(target.cwd)
   const items: TreeNode[] = []
+  const start = performance.now()
   while (paths.length && items.length < 256 && !signal.aborted) {
+    if (performance.now() - start >= 10) break
     const rel = paths.pop()!
     try {
-      const full = treePath(target, rel).full
+      if (cleanRelative(rel) !== rel || (target.platform === 'windows' && rel.includes(':'))) continue
       const expected = path.resolve(root, rel)
-      if (full === expected && fs.lstatSync(expected).isFile()) items.push({ name: path.basename(rel), path: rel, dir: false })
+      if (inside(root, expected) && fs.realpathSync.native(expected) === expected && fs.lstatSync(expected).isFile()) items.push({ name: path.basename(rel), path: rel, dir: false })
     } catch { /* An index entry may have been removed or replaced by a link. */ }
   }
   return { items, done: signal.aborted || !paths.length }

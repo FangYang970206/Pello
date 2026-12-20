@@ -30,7 +30,7 @@ export function NameEditor({ initial, onSave, onCancel }: { initial: string; onS
   const [value, setValue] = useState(initial), [busy, setBusy] = useState(false), [error, setError] = useState('')
   const saving = useRef(false)
   const ref = useRenameDismiss(busy, onCancel)
-  return <form ref={ref} className="sidebar-name-editor" onSubmit={(event) => {
+  return <form ref={ref} className="sidebar-name-editor" onContextMenu={(event) => event.stopPropagation()} onSubmit={(event) => {
     event.preventDefault()
     if (saving.current) return
     if (!value.trim()) { setError(t("名称不能为空")); return }

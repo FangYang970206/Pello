@@ -48,7 +48,7 @@ try {
   await page.keyboard.press('Escape')
   const cases = [
     ['source', 'navigation.txt', '.source-editor textarea', '.source-editor textarea'],
-    ['code', 'code.md', '.ProseMirror', '.markdown-editor'],
+    ['code', 'code.md', '.pane.focus .ProseMirror', '.pane.focus .markdown-editor'],
     ['html', 'navigation.html', 'iframe', 'iframe'],
     ['split', 'navigation.txt', '.diff-split .cm-content', '.cm-merge-b .cm-scroller'],
     ['unified', 'navigation.txt', '.diff-unified', '.diff-unified']
@@ -84,7 +84,7 @@ try {
         }
         await page.waitForFunction(({ kind, scroller }) => {
           const viewport = document.querySelector(scroller)?.getBoundingClientRect()
-          const highlight = kind === 'split' || kind === 'code' ? document.querySelector('.search-active') : CSS.highlights.get('document-current')?.values().next().value
+          const highlight = kind === 'split' || kind === 'code' ? document.querySelector('.pane.focus .search-active') : CSS.highlights.get('document-current')?.values().next().value
           const box = highlight?.getBoundingClientRect()
           return box && viewport && box.top >= viewport.top && box.bottom <= viewport.bottom && box.left >= viewport.left && box.right <= viewport.right
         }, { kind, scroller }, { timeout: 2000 })

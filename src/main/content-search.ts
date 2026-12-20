@@ -3,18 +3,20 @@ import type { ContentSearchBatch, ContentSearchFile } from '../shared/types'
 import { t } from '../shared/i18n'
 import type { Target } from './project-paths'
 import { openRemoteStream } from './ssh'
-import { bashQuote } from './platform'
+import { compressedPowerShell } from './search-command'
 import { contentPattern } from '../shared/content-matches'
 import { SearchPatternError } from './search-matcher'
 import { localContentSearch } from './local-content-search'
 import { CONTENT_SEARCH_LINUX, CONTENT_SEARCH_WINDOWS } from './content-search-scripts'
 
+const WINDOWS_COMMAND = compressedPowerShell(CONTENT_SEARCH_WINDOWS)
+
 type SearchEvent = { file?: ContentSearchFile; skipped?: number; errors?: number; limited?: boolean }
 
 async function* remoteSearch(target: Target, query: string, sensitive: boolean, ignored: Set<string>, signal: AbortSignal, regex: boolean, whole: boolean): AsyncGenerator<SearchEvent> {
   const args = target.platform === 'windows'
-    ? ['powershell.exe', '-NoProfile', '-EncodedCommand', Buffer.from(CONTENT_SEARCH_WINDOWS, 'utf16le').toString('base64')]
-    : ['bash', '-lc', `python3 -u -c ${bashQuote(CONTENT_SEARCH_LINUX)}`]
+    ? ['powershell.exe', '-NoProfile', '-Command', WINDOWS_COMMAND]
+    : ['python3', '-u', '-c', CONTENT_SEARCH_LINUX]
   const stream = await openRemoteStream(target.host!, args, signal)
   // Attach a handler immediately, even while stdout is paused between batches.
   const completion = stream.completion.then(() => null, (error: unknown) => error)

@@ -26,6 +26,7 @@ export interface Settings {
   restore: boolean
   confirmKill: boolean
   autoCheckUpdates: boolean
+  autoDownloadUpdates: boolean
   layout?: 'balanced' | 'focus' | 'review'
   panelSide?: 'left' | 'right'
   density?: 'comfortable' | 'compact'

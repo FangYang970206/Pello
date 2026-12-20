@@ -187,13 +187,13 @@ try {
   assert.equal(await results.locator('.content-search-count,.content-search-line').count(), 0, 'No per-file counts or visible line numbers')
   assert.equal((await results.locator('.content-search-summary [role=status]').textContent()).trim(), '7 个结果')
   assert.doesNotMatch(await results.innerText(), /已跳过|分布于|Skipped|results in/)
-  assert.deepEqual(await results.locator('summary').first().locator('span').allTextContents(), ['alpha.txt'])
+  assert.deepEqual(await results.locator('.content-search-heading').first().locator('span').allTextContents(), ['alpha.txt'])
   const target = results.locator('[data-id="long.txt"][data-line="111"]')
   await target.click()
-  const source = page.locator('.source-editor textarea')
+  const source = page.locator('.pane.focus .source-editor textarea')
   await source.waitFor()
   await page.waitForFunction((marker) => {
-    const field = document.querySelector('.source-editor textarea'), range = CSS.highlights.get('document-current')?.values().next().value
+    const field = document.querySelector('.pane.focus .source-editor textarea'), range = CSS.highlights.get('document-current')?.values().next().value
     const box = range?.getBoundingClientRect(), view = field?.getBoundingClientRect()
     return field?.value.slice(field.selectionStart, field.selectionEnd) === marker && box && view && box.top >= view.top && box.bottom <= view.bottom && box.left >= view.left && box.right <= view.right
   }, marker)
@@ -205,7 +205,7 @@ try {
   await source.fill(beforeDraft + '\nUNSAVED_DRAFT')
   await results.locator('[data-id="guide.md"][data-line="113"]').click()
   await source.waitFor()
-  await page.waitForFunction((marker) => { const field = document.querySelector('.source-editor textarea'); return field?.value.startsWith('# Guide') && field.value.slice(field.selectionStart, field.selectionEnd) === marker }, marker)
+  await page.waitForFunction((marker) => { const field = document.querySelector('.pane.focus .source-editor textarea'); return field?.value.startsWith('# Guide') && field.value.slice(field.selectionStart, field.selectionEnd) === marker }, marker)
   await target.click()
   assert.ok((await source.inputValue()).endsWith('UNSAVED_DRAFT'))
   await source.focus(); await page.keyboard.press('Control+z')
@@ -229,7 +229,7 @@ try {
   await options.getByRole('button', { name: '全字匹配', exact: true }).click()
   await page.waitForFunction(() => document.querySelectorAll('[data-a=content-hit]').length === 2)
   await results.locator('[data-a=content-hit]').first().click()
-  await page.waitForFunction(() => { const field = document.querySelector('.source-editor textarea'); return field?.value.slice(field.selectionStart, field.selectionEnd) === 'cat-12' })
+  await page.waitForFunction(() => { const field = document.querySelector('.pane.focus .source-editor textarea'); return field?.value.slice(field.selectionStart, field.selectionEnd) === 'cat-12' })
   await input.fill('['); await page.getByText('正则表达式无效', { exact: false }).waitFor()
   await options.getByRole('button', { name: '使用正则表达式', exact: true }).click()
   await options.getByRole('button', { name: '全字匹配', exact: true }).click()
@@ -358,7 +358,7 @@ for (const scale of [1, 1.25, 1.5, 2]) {
     assert.ok((await query.boundingBox()).width >= 64)
     await query.fill(marker.toLowerCase()); await query.fill(marker)
     await page.locator('[data-a=content-hit][data-id="long.txt"][data-line="111"]').click()
-    await page.waitForFunction((marker) => { const field = document.querySelector('.source-editor textarea'); return field?.value.slice(field.selectionStart, field.selectionEnd) === marker && field.scrollTop > 500 }, marker)
+    await page.waitForFunction((marker) => { const field = document.querySelector('.pane.focus .source-editor textarea'); return field?.value.slice(field.selectionStart, field.selectionEnd) === marker && field.scrollTop > 500 }, marker)
     await page.screenshot({ path: path.join(shots, `dpi-${scale}.png`) })
     console.log(`PASS ${scale * 100}% DPI: narrow panel input, click and actual match navigation`)
   } finally { await dpiApp.close() }

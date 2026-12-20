@@ -162,6 +162,31 @@ try {
     samples.push({ ...measurement, commands: commands - before.commands, bytes: bytes - before.bytes })
   }
   const report = { platform, samples, firstMedianMs: median(samples.map((sample) => sample.firstMs)), completeMedianMs: median(samples.map((sample) => sample.completeMs)) }
+  if (process.argv.includes('--content')) {
+    for (const relative of expected) fs.writeFileSync(path.join(project, relative), 'ordinary text\r\n'.repeat(500))
+    const times = []
+    for (let index = 0; index < 3; index++) {
+      const relative = expected[index]
+      fs.appendFileSync(path.join(project, relative), '📍 NeedLE-' + index)
+      const before = { commands, bytes }
+      const { files, elapsed } = await page.evaluate(async (index) => {
+        const start = performance.now(), id = crypto.randomUUID(), files = []
+        await window.awb.contentSearchStart('remote', id, 'needle-' + index, false)
+        let batch
+        do {
+          batch = await window.awb.contentSearchNext(id)
+          if (batch.limited || batch.errors || batch.skipped) throw Error(JSON.stringify(batch))
+          files.push(...batch.items)
+        } while (!batch.done)
+        return { files, elapsed: performance.now() - start }
+      }, index)
+      assert.deepEqual(files.map(file => [file.path, file.matches.map(hit => [hit.line, hit.column])]), [[relative, [[501, 4]]]])
+      assert.equal(commands - before.commands, 1)
+      times.push({ elapsed, bytes: bytes - before.bytes })
+    }
+    report.content = { times, medianMs: median(times.map(item => item.elapsed)) }
+    console.log('content', JSON.stringify(report.content))
+  }
   const output = path.resolve('output/performance')
   fs.mkdirSync(output, { recursive: true })
   if (baseline) {

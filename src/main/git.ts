@@ -7,11 +7,11 @@ import type { FileContent, FileDiff, GitFile, GitPanel, PathCheck } from '../sha
 import { bashQuote, isAbsPath, joinPath, psQuote } from './platform'
 import { readDiffFile, readFile, writeFile } from './file-content'
 import { cleanRelative, inside, run, type Target } from './project-paths'
-import { removeRemoteEntry, TREE_DEFAULT_IGNORE } from './project-tree'
+import { removeRemoteEntry } from './project-tree'
 import { remoteGitProgram, repositoryBatchProgram } from './remote-git'
+import { gitIgnoredDirectories, gitUntrackedArguments, isGitIgnoredDirectory } from './git-status-rules'
 
 const exec = promisify(execFile)
-const IGNORE = new Set(TREE_DEFAULT_IGNORE)
 const MAX_DIFF = 250_000
 
 function gitBin(target: Target, args: string[]): string {
@@ -115,37 +115,42 @@ async function countLines(target: Target, rel: string, resolvedRoot?: string): P
 }
 
 async function singleGitStatus(target: Target): Promise<GitPanel & { flags: Record<string, boolean> }> {
-  let status: string
+  let snapshot: [string, string, string]
   try {
-    status = await git(target, ['status', '--porcelain=v1', '-z', '-uall', '-b', '--', '.'])
+    snapshot = await Promise.all([
+      git(target, ['status', '--porcelain=v1', '-z', '-uno', '-b', '--', '.']),
+      git(target, gitUntrackedArguments),
+      git(target, ['rev-parse', '--show-prefix'])
+    ])
   } catch (error) {
     if (!String((error as { stderr?: string }).stderr).includes('not a git repository')) throw error
     return { isRepo: false, branch: '', files: [], flags: {} }
   }
+  const [status, untrackedNames, repositoryPrefix] = snapshot
   if (!status.trim() && !(await isRepo(target))) return { isRepo: false, branch: '', files: [], flags: {} }
   const parsed = parseStatus(status)
-  const prefix = (await git(target, ['rev-parse', '--show-prefix'])).trim()
+  const prefix = repositoryPrefix.replace(/\r?\n$/, '')
   if (prefix) parsed.files = parsed.files.filter((file) => file.path.startsWith(prefix)).map((file) => ({ ...file, path: file.path.slice(prefix.length) }))
-  let nums: Map<string, [number, number]>
-  try {
-    nums = parseNumstat(await git(target, ['diff', '--relative', '--numstat', '-z', 'HEAD', '--', '.']))
-  } catch {
+  let nums = new Map<string, [number, number]>()
+  if (parsed.files.length) {
     try {
-      nums = parseNumstat(await git(target, ['diff', '--relative', '--numstat', '-z', '--', '.']))
+      nums = parseNumstat(await git(target, ['diff', '--relative', '--numstat', '-z', 'HEAD', '--', '.']))
     } catch {
-      nums = new Map()
+      try { nums = parseNumstat(await git(target, ['diff', '--relative', '--numstat', '-z', '--', '.'])) }
+      catch { /* Keep reporting status when there is no readable comparison. */ }
     }
   }
   const counts = new Map<string, number>()
-  const untracked = parsed.files.filter((file) => file.untracked)
+  const untracked = untrackedNames.split('\0').slice(0, -1)
+  for (const name of untracked) counts.set(name, 0)
   // Keep one physical root for this scan. Each candidate still resolves its
   // current ancestors and checks the boundary before consulting line counts.
   const resolvedRoot = untracked.length && (!target.host || target.host.id === 'local') ? await fs.promises.realpath(target.cwd).catch(() => undefined) : undefined
   let next = 0
   await Promise.all(Array.from({ length: Math.min(8, untracked.length) }, async () => {
     while (next < untracked.length) {
-      const file = untracked[next++]
-      counts.set(file.path, await countLines(target, file.path, resolvedRoot))
+      const name = untracked[next++]
+      counts.set(name, await countLines(target, name, resolvedRoot))
     }
   }))
   return statusPanel(parsed, nums, counts)
@@ -155,16 +160,15 @@ function statusPanel(parsed: ReturnType<typeof parseStatus>, nums: ReturnType<ty
   const flags: Record<string, boolean> = {}
   const files: GitFile[] = []
   for (const f of parsed.files) {
-    // A staged deletion followed by a new file at the same path remains a tracked change.
-    if (f.untracked && flags[f.path] === false) continue
-    flags[f.path] = f.untracked
-    let add = 0
-    let del = 0
-    const stat = nums.get(f.path)
-    if (stat) [add, del] = stat
-    else if (f.untracked) add = counts.get(f.path) || 0
-    else if (f.st === 'D') del = stat?.[1] || 0
+    flags[f.path] = false
+    const [add, del] = nums.get(f.path) ?? [0, 0]
     files.push({ path: f.path, st: f.st, add, del })
+  }
+  for (const [name, add] of counts) {
+    // A staged deletion followed by a new file at the same path remains a tracked change.
+    if (flags[name] === false) continue
+    flags[name] = true
+    files.push({ path: name, st: 'A', add, del: 0 })
   }
   return { isRepo: true, branch: parsed.branch, files, flags }
 }
@@ -182,7 +186,7 @@ async function remoteRepositories(target: Target, rescan: boolean) {
   const key = targetKey(target)
   const cached = remoteRoots.get(key)
   const reuse = !rescan && cached && Date.now() - cached.at < 30000
-  const input = JSON.stringify([target.cwd, [...IGNORE], reuse ? [cached.roots, cached.errors] : null])
+  const input = JSON.stringify([target.cwd, gitIgnoredDirectories, gitUntrackedArguments, reuse ? [cached.roots, cached.errors] : null])
   const batch: Batch | null = JSON.parse(await run(target, 'python3 -c ' + bashQuote(repositoryBatchProgram()), input))
   if (!batch) { remoteRoots.delete(key); return null }
   const [base, roots, failures, snapshots] = batch
@@ -205,11 +209,12 @@ async function discoverRepositories(target: Target): Promise<Discovery> {
         try {
           const entries = await fs.promises.readdir(folder, { withFileTypes: true })
           if (entries.some((entry) => entry.name === '.git')) { roots.push(folder); continue }
-          for (const entry of entries) if (entry.isDirectory() && !entry.isSymbolicLink() && !IGNORE.has(entry.name)) queue.push(path.join(folder, entry.name))
+          for (const entry of entries) if (entry.isDirectory() && !entry.isSymbolicLink() && !isGitIgnoredDirectory(entry.name)) queue.push(path.join(folder, entry.name))
         } catch (error) { errors.push(t("{{0}}：{{1}}", path.relative(target.cwd, folder) || '.', (error as NodeJS.ErrnoException).code || t("无法读取"))) }
       }
     } else {
-      const command = `$q=[Collections.Generic.Queue[string]]::new();$q.Enqueue(${psQuote(target.cwd)});$r=@();$e=@();while($q.Count){$p=$q.Dequeue();try{$d=@(Get-ChildItem -LiteralPath $p -Force -ErrorAction Stop);if($d.Name -contains '.git'){$r+=$p;continue};foreach($x in $d){if($x.PSIsContainer -and -not ($x.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $x.Name -notin @(${[...IGNORE].map(psQuote).join(',')})){$q.Enqueue($x.FullName)}}}catch{$e+=$p}};@{roots=@($r);errors=@($e)}|ConvertTo-Json -Compress`
+      const patterns = gitIgnoredDirectories.map(psQuote).join(',')
+      const command = `$q=[Collections.Generic.Queue[string]]::new();$q.Enqueue(${psQuote(target.cwd)});$r=@();$e=@();while($q.Count){$p=$q.Dequeue();try{$d=@(Get-ChildItem -LiteralPath $p -Force -ErrorAction Stop);if($d.Name -contains '.git'){$r+=$p;continue};foreach($x in $d){if($x.PSIsContainer -and -not ($x.Attributes -band [IO.FileAttributes]::ReparsePoint) -and -not (@(${patterns}) | Where-Object { $x.Name -clike $_ })){$q.Enqueue($x.FullName)}}}catch{$e+=$p}};@{roots=@($r);errors=@($e)}|ConvertTo-Json -Compress`
       const result = JSON.parse(await run(target, command)) as Discovery
       roots.push(...result.roots); errors.push(...result.errors.map((folder) => t("{{0}}：无法读取目录", folder)))
     }
@@ -440,17 +445,18 @@ export async function localFileNameCandidates(target: Target, query: string, ign
   try {
     const exclusions = ['**/.*/**', ...[...ignored].map((name) => `**/${name.replace(/[\\*?[\]]/g, '\\$&')}/**`)]
     const options = { timeout: 20000, maxBuffer: 12_000_000, windowsHide: true, signal }
-    const [names, staged] = await Promise.all([
-      exec('git', ['-C', target.cwd, 'ls-files', '--cached', '--others', '-z', ...exclusions.map((rule) => `--exclude=${rule}`), '--', '.'], options),
-      exec('git', ['-C', target.cwd, 'ls-files', '--stage', '-z', '--', '.'], options)
+    // Read only modes for the gitlink check. Avoid transferring and splitting
+    // a second copy of every path, blob ID and stage on the main thread.
+    const [names, modes] = await Promise.all([
+      exec('git', ['-C', target.cwd, 'ls-files', '--cached', '--others', '-z', ...exclusions.map((rule) => '--exclude=' + rule), '--', '.'], options),
+      exec('git', ['-C', target.cwd, 'ls-files', '--format=%(objectmode)', '-z', '--', '.'], options)
     ])
-    const paths = names.stdout.split('\0')
-    // The parent index lists a gitlink/embedded repository as one directory.
-    // Fall back to traversal so its actual files remain searchable as before.
-    if (paths.some((rel) => rel.endsWith('/')) || staged.stdout.split('\0').some((entry) => entry.startsWith('160000 '))) return null
-    return [...new Set(paths.filter((rel) => {
-      if (!rel || !rel.toLocaleLowerCase().includes(query)) return false
-      return !rel.split('/').slice(0, -1).some((part) => part.startsWith('.') || ignored.has(part))
-    }))]
+    if (names.stdout.includes('/\0') || modes.stdout.includes('160000\0')) return null
+    const matches = new Set<string>()
+    for (const rel of names.stdout.split('\0')) {
+      if (!rel || !rel.toLocaleLowerCase().includes(query)) continue
+      if (!rel.split('/').slice(0, -1).some((part) => part.startsWith('.') || ignored.has(part))) matches.add(rel)
+    }
+    return [...matches]
   } catch { return signal.aborted ? [] : null }
 }

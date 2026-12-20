@@ -82,7 +82,7 @@ export type DocumentSearchState = ReturnType<typeof useDocumentSearch>
 export function DocumentSearch({ search, scope }: { search: DocumentSearchState; scope?: React.ReactNode }) {
   if (!search.open) return null
   const count = search.query ? search.matches.length ? `${search.active + 1} / ${search.matches.length}` : t("无匹配") : '0 / 0'
-  return <div className="document-search" data-replaceable={search.canExpand} role="search" aria-label={t("文档搜索")} onKeyDown={(event) => event.stopPropagation()} onCompositionStart={(event) => event.stopPropagation()} onCompositionEnd={(event) => event.stopPropagation()}>
+  return <div className="document-search" onContextMenu={(event) => { if (event.target instanceof HTMLInputElement) event.stopPropagation() }} data-replaceable={search.canExpand} role="search" aria-label={t("文档搜索")} onKeyDown={(event) => event.stopPropagation()} onCompositionStart={(event) => event.stopPropagation()} onCompositionEnd={(event) => event.stopPropagation()}>
     {search.canExpand ? <button className="ib search-expand" aria-label={search.expanded ? t("收起替换") : t("展开替换")} title={search.expanded ? t("收起替换") : t("展开替换")} aria-expanded={search.expanded} onClick={search.toggleReplace}><Icon name="chev" /></button> : null}
     <div className="document-search-row">
       <div className="search-input">

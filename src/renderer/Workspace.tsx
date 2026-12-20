@@ -6,6 +6,7 @@ import { resolveAgent } from '../shared/types'
 import { Icon, Mark } from './icons'
 import { TerminalPane } from './TerminalPane'
 import { DiffPane } from './DiffPane'
+import { mediaKind } from '../shared/media'
 import { FilePane } from './FilePane'
 import { documentKey, isDirty, type DocumentDraft } from './documents'
 import type { MenuPoint, PaneLayoutOptions } from '../shared/api'
@@ -133,8 +134,14 @@ export function Workspace({
   const mine = tabs.filter((tab) => tabWorkspace(tab) === layoutKey)
   const shown = mine.find((tab) => tab.id === active?.id) ?? mine[0]
   // Keep a bounded working set within the current workspace.
+  const [recentSources, setRecentSources] = useState<string[]>([])
   const [recentFiles, setRecentFiles] = useState<string[]>([])
   const currentFile = shown?.type === 'file' && (/\.(md|markdown|mdown)$/i.test(shown.path) || (documents[documentKey(fileTarget(shown), shown.path)]?.draft.length ?? 0) > 300_000) ? shown.id : undefined
+  const currentSource = shown?.type === 'file' && !currentFile && !mediaKind(shown.path)
+    && !/\.(html?|json|ya?ml)$/i.test(shown.path) && (documents[documentKey(fileTarget(shown), shown.path)]?.draft.length ?? 0) > 20_000 ? shown.id : undefined
+  useEffect(() => {
+    if (currentSource) setRecentSources(ids => [currentSource, ...ids.filter(id => id !== currentSource)].slice(0, 3))
+  }, [currentSource])
   useEffect(() => {
     if (currentFile) setRecentFiles(ids => [currentFile, ...ids.filter(id => id !== currentFile)].slice(0, 3))
   }, [currentFile])
@@ -272,7 +279,7 @@ export function Workspace({
                     hidden={!visible}
                     style={tile ? { gridColumn: `${tile.x + 1} / span ${tile.width}`, gridRow: `${tile.y + 1} / span ${tile.height}` } : undefined}
                     onContextMenu={(event) => { if (tab.type !== 'term' && !event.defaultPrevented) { event.preventDefault(); void paneMenu(tab.id, contextMenuPoint(event)) } }}
-                    onKeyDown={(event) => { if (tab.type !== 'term' && !event.defaultPrevented && isContextMenuKey(event)) { event.preventDefault(); void paneMenu(tab.id, contextMenuPoint(event)) } }}
+                    onKeyDown={(event) => { if (tab.type !== 'term' && !event.defaultPrevented && !(event.target instanceof HTMLInputElement) && isContextMenuKey(event)) { event.preventDefault(); void paneMenu(tab.id, contextMenuPoint(event)) } }}
                     onFocusCapture={() => { if (!focus) onSelect(tab.id) }}
                     onMouseDownCapture={() => { if (!focus) onSelect(tab.id) }}
                   >
@@ -281,7 +288,7 @@ export function Workspace({
                       : visible && tab.type === 'diff' ? <DiffPane diff={diffs[key] || null} mode={diffModes[tab.id] || defaultDiffMode} onMode={(mode) => onDmode(tab.id, mode)} onDiscard={() => onDiscard(tab.id)}
                         document={documents[key] || null} baseline={baselines[key]?.draft} onBaseline={(text) => onBaseline(tab.id, text)} onBaselineHistory={(redo) => onBaselineHistory(tab.id, redo)}
                         onEdit={(text) => onEditFile(tab.id, text)} onSave={() => onSaveFile(tab.id)} onReload={() => onReloadFile(tab.id)} onCompose={(value) => onComposeFile(tab.id, value)} onHistory={(redo) => onHistoryFile(tab.id, redo)} />
-                      : tab.type === 'file' ? <RetainedFilePane recent={recentFiles.includes(tab.id)} visible={visible} path={tab.path} snippetName={tab.name} anchor={tab.anchor} location={tab.location} onNavigate={(path, anchor) => onNavigateFile(path, anchor, fileTarget(tab))} document={documents[key] || null}
+                      : tab.type === 'file' ? <RetainedFilePane recent={recentFiles.includes(tab.id) || recentSources.includes(tab.id)} visible={visible} path={tab.path} snippetName={tab.name} anchor={tab.anchor} location={tab.location} onNavigate={(path, anchor) => onNavigateFile(path, anchor, fileTarget(tab))} document={documents[key] || null}
                         onEdit={(text, separateHistory) => onEditFile(tab.id, text, separateHistory)} onSave={() => onSaveFile(tab.id)} onReload={() => onReloadFile(tab.id)} onHistory={(redo) => onHistoryFile(tab.id, redo)} onCompose={(value) => onComposeFile(tab.id, value)} onPreviewHtml={() => onPreviewHtml(tab.id)}
                         rightOpen={rightOpen} onToggleRight={onToggleRight} layout={tile ? layoutOptions(tab.id) : { horizontal: false, vertical: false, merge: false }} onLayout={(command) => void layoutCommand(tab.id, command)} /> : null}
                   </div>

@@ -7,6 +7,7 @@ import './styles/tailwind.css'
 import './styles/workbench.css'
 import './styles/extra.css'
 import './styles/settings-resources.css'
+import './input-paste'
 import { createRoot } from 'react-dom/client'
 import { App } from './App'
 

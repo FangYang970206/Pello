@@ -1,6 +1,6 @@
 import { contextMenuPoint, isContextMenuKey } from './menu-interaction'
 import { t } from '../shared/i18n'
-import { lazy, Suspense, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isDirty, type DocumentDraft } from './documents'
 import { SourceHighlight } from './SourceHighlight'
 import { mediaKind } from '../shared/media'
@@ -13,9 +13,26 @@ import type { SearchLocation } from '../shared/types'
 import { textMatches } from '../shared/search'
 import { StructuredSource } from './StructuredSource'
 import { structuredLanguage, transformJson } from './structured-source'
+import MediaPreview from './MediaPreview'
 
-const MarkdownEditor = lazy(() => import('./MarkdownEditor'))
-const MediaPreview = lazy(() => import('./MediaPreview'))
+type MarkdownView = typeof import('./MarkdownEditor').default
+
+// Resolve the editor in parallel with the read. Mount it on the first ready
+// render without inserting an extra Suspense fallback between two empty states.
+function useMarkdownView(enabled: boolean) {
+  const [editor, setEditor] = useState<MarkdownView>()
+  const [error, setError] = useState('')
+  useLayoutEffect(() => {
+    if (!enabled || editor) return
+    let cancelled = false
+    setError('')
+    void import('./MarkdownEditor').then(module => {
+      if (!cancelled) setEditor(() => module.default)
+    }, reason => { if (!cancelled) setError(String(reason)) })
+    return () => { cancelled = true }
+  }, [enabled, editor])
+  return { editor, error }
+}
 
 export function FilePane({ path, snippetName, anchor, location, onNavigate, document, onEdit, onSave, onReload, onHistory, onCompose, onToggleRight, layout, onLayout, visible = true }: {
   path: string
@@ -45,7 +62,11 @@ export function FilePane({ path, snippetName, anchor, location, onNavigate, docu
   const markdown = /\.(md|markdown|mdown)$/i.test(path)
   const html = /\.html?$/i.test(path)
   const media = mediaKind(path)
+  useLayoutEffect(() => {
+    if (visible && media === 'pdf') void import('pdfjs-dist/legacy/build/pdf.mjs').catch(() => {})
+  }, [visible, media])
   const visual = visualMode ?? !(markdown && (document?.draft.length || 0) > 2_000_000)
+  const { editor: MarkdownEditor, error: markdownError } = useMarkdownView(visible && markdown && visual)
   const plainSource = (document?.draft.length || 0) > 300_000
   const showingSource = !((html || markdown) && visual) && !media
   const readonly = !document || !!media || document.binary || document.missing || document.tooBig
@@ -189,10 +210,13 @@ export function FilePane({ path, snippetName, anchor, location, onNavigate, docu
     {invalidJson !== null && invalidJson === document?.draft ? <div className="file-error" role="alert">{t("JSON 无效，请修正语法后重试。")}</div> : null}
     {document?.error ? <div className="file-error" role="alert">{document.error}</div> : null}
     <div className="file-content editor-surface" tabIndex={-1} ref={content} style={{ '--content-zoom': zoom } as React.CSSProperties}
-      onContextMenu={(event) => { event.preventDefault(); void contextMenu(contextMenuPoint(event)) }}
+      onContextMenu={(event) => {
+        if (event.target instanceof HTMLInputElement) { event.stopPropagation(); return }
+        event.preventDefault(); void contextMenu(contextMenuPoint(event))
+      }}
       onCompositionStartCapture={(event) => { if (!(event.target as Element).closest('.document-search')) onCompose(true) }} onCompositionEndCapture={(event) => { if (!(event.target as Element).closest('.document-search')) onCompose(false) }}
       onKeyDownCapture={(event) => {
-        if (!event.currentTarget.contains(event.target as Node) || (event.target as Element).closest('.document-search')) return
+        if (event.target instanceof HTMLInputElement || !event.currentTarget.contains(event.target as Node) || (event.target as Element).closest('.document-search')) return
         if (isContextMenuKey(event)) { event.preventDefault(); void contextMenu(contextMenuPoint(event)); return }
         if (event.nativeEvent.isComposing || !(event.ctrlKey || event.metaKey) || event.altKey) return
         const key = event.key.toLowerCase()
@@ -203,18 +227,18 @@ export function FilePane({ path, snippetName, anchor, location, onNavigate, docu
         }
       }}>
       {visible ? <DocumentSearch search={search} scope={html && visual ? t("HTML 预览仅支持查找，切换到源码后可替换") : undefined} /> : null}
-      {document?.replacing ? <p className="rmeta" role="status">{t("正在处理文件覆盖…")}</p> : media && document && !document.missing ? <Suspense fallback={null}>
+      {document?.replacing ? <p className="rmeta" role="status">{t("正在处理文件覆盖…")}</p> : media && document && !document.missing ?
         <MediaPreview key={`${document.projectId}:${path}:${document.replacementId || ''}`} projectId={document.projectId} path={path} version={document.version}
           assetToken={document.assetToken} tooBig={document.tooBig} onReload={onReload} />
-      </Suspense> : readonly ? <div className="empty"><div className="in"><h2>{!document ? t("正在读取文件…") : document.missing ? t("文件不存在") : document.binary ? t("无法编辑二进制或非 UTF-8 文件") : t("文件超过 10 MB，请使用外部编辑器")}</h2></div></div>
+        : readonly ? <div className="empty"><div className="in"><h2>{!document ? t("正在读取文件…") : document.missing ? t("文件不存在") : document.binary ? t("无法编辑二进制或非 UTF-8 文件") : t("文件超过 10 MB，请使用外部编辑器")}</h2></div></div>
         : html && visual ? preview.error ? <p className="file-error" role="alert">{preview.error}</p> : preview.url && preview.content === document.draft && preview.replacementId === document.replacementId ?
           <div className="html-preview-viewport"><iframe ref={frame} key={preview.url} className="html-preview" title={t("HTML 预览")} sandbox="allow-scripts" src={`${preview.url}${preview.url.includes('?') ? '&' : '?'}workbenchWheel=1&workbenchView=${encodeURIComponent(viewId)}`} onLoad={() => frame.current?.contentWindow?.postMessage({ type: 'pello-preview-search', matches: search.open ? search.matches : [], current: search.open ? search.matches[search.active] : null, open: search.open }, '*')} style={{ zoom }} /></div> : null
-        : markdown && visual ? <Suspense fallback={null}>
+        : markdown && visual ? markdownError ? <p className="file-error" role="alert">{t("编辑器加载失败，请切换到源码编辑。")}{markdownError}</p> : MarkdownEditor ?
           <MarkdownEditor assetToken={document.assetToken} visible={visible} value={document.draft} projectId={document.projectId} path={path} anchor={anchor} onNavigate={onNavigate} onChange={onEdit} formatRef={format} searchRef={richSearch} onSearchText={setRenderedText} />
-        </Suspense> : structured ? <StructuredSource language={structured} value={document.draft} onEdit={onEdit} searchRef={structuredSearch} visible={visible} /> : <div className="file-editor">
+          : null : structured ? <StructuredSource language={structured} value={document.draft} onEdit={onEdit} searchRef={structuredSearch} visible={visible} /> : <div className="file-editor">
           <div className="editor-gutter" ref={gutter} aria-hidden="true">{lineNumbers}</div>
           <div className={`source-editor${plainSource && !search.open && !location ? ' plain-source' : ''}`}>
-          {!plainSource || search.open || location ? <pre ref={highlight} className="source-highlight" aria-hidden="true"><SourceHighlight value={document.draft} path={path} snippetName={snippetName} /></pre> : null}
+          {!plainSource || search.open || location ? <pre ref={highlight} className="source-highlight" aria-hidden="true"><SourceHighlight value={document.draft} path={path} snippetName={snippetName} fixedRanges={search.open || !!location} /></pre> : null}
           <textarea ref={source} aria-label={t("文件内容")} value={document.draft} wrap="off" spellCheck={false} autoCorrect="off" autoCapitalize="off"
             onChange={(event) => onEdit(event.target.value)}
             onScroll={(event) => { if (gutter.current) gutter.current.scrollTop = event.currentTarget.scrollTop; if (highlight.current) { highlight.current.scrollTop = event.currentTarget.scrollTop; highlight.current.scrollLeft = event.currentTarget.scrollLeft } }}

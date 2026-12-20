@@ -45,7 +45,10 @@ let win: BrowserWindow | null = null
 const resources = new ResourceIpc(() => win)
 const projectTargets = new ProjectTargets(() => shutdown.closing)
 const appUpdates = createAppUpdates((state) => { if (win && !win.isDestroyed()) win.webContents.send('app:update', state) })
-const automaticUpdates = new UpdateScheduler(() => appUpdates.check())
+const automaticUpdates = new UpdateScheduler(() => appUpdates.check(() => {
+  const { autoCheckUpdates, autoDownloadUpdates } = db().settings
+  return autoCheckUpdates && autoDownloadUpdates
+}))
 const filePublication = new FilePublication(projectTargets, () => win)
 const transfers = new ProjectTransfers(projectTargets, filePublication, () => win)
 const searches = new ProjectSearch(projectTargets, treeIgnored)
@@ -111,6 +114,19 @@ function createWindow(): void {
   win.webContents.on('will-navigate', (event) => event.preventDefault())
   win.webContents.on('will-frame-navigate', (event) => { if (!event.isMainFrame && !isPreviewUrl(event.url)) event.preventDefault() })
   win.webContents.on('context-menu', (_event, params) => {
+    // Controls with a dedicated context menu prevent the Chromium default.
+    // Keep clipboard access inside native roles, including for password inputs.
+    if (params.isEditable && params.frame === win?.webContents.mainFrame) {
+      const flags = params.editFlags
+      popupNativeMenu(win, [
+        { role: 'cut', label: t("剪切"), enabled: flags.canCut },
+        { role: 'copy', label: t("复制"), enabled: flags.canCopy },
+        { role: 'paste', label: t("粘贴"), enabled: flags.canPaste },
+        { type: 'separator' },
+        { role: 'selectAll', label: t("全选"), enabled: flags.canSelectAll }
+      ], undefined, params)
+      return
+    }
     if (!isPreviewUrl(params.frameURL)) return
     popupNativeMenu(win, [
       { id: 'source', label: t("源码模式"), click: () => win?.webContents.send('file:preview-command', params.frameURL, 'source') },
@@ -142,7 +158,7 @@ function createWindow(): void {
 function registerIpc(): void {
   for (const [channel, action] of Object.entries({
     'app:update-state': () => appUpdates.state,
-    'app:update-check': () => appUpdates.check(),
+    'app:update-check': () => appUpdates.check(() => db().settings.autoDownloadUpdates),
     'app:update-download': () => appUpdates.download(),
     'app:update-install': () => appUpdates.install(() => shutdown.prepareUpdate())
   })) ipcMain.handle(channel, (event) => {

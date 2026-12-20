@@ -136,6 +136,37 @@ done`)
     fs.mkdirSync('output/performance', { recursive: true })
     fs.writeFileSync('output/performance/remote-repositories.json', JSON.stringify(report, null, 2))
     console.log(report)
+
+    wsl(`cd ${directory}
+git init -q .hidden-repo
+mkdir -p group/build
+git init -q group/build/embedded
+cd repo-1
+mkdir -p .cache-dir deep/.local target/debug module/__pycache__
+printf '*.hidden-by-git\\n' > .gitignore
+for entry in .cache-dir/a.txt deep/.local/b.txt deep/Foo.class target/debug/output module/__pycache__/foo.pyc main.hidden-by-git tracked.class; do echo fixture > "$entry"; done
+git add -f tracked.class
+git -c user.name=Fixture -c user.email=user@example.invalid commit -qm 'tracked artifact' -- tracked.class
+echo modified >> tracked.class
+echo 'class Source {}' > deep/Source.java
+`)
+    const checkExclusions = async (root, names) => {
+      await setProject(root)
+      const filtered = await page.evaluate(() => window.awb.gitStatus('remote', true))
+      assert.deepEqual(filtered.errors ?? [], root === directory ? ['broken：无法读取 Git 状态'] : [])
+      const paths = new Set(filtered.files.map((file) => file.path))
+      for (const name of names.visible) assert.ok(paths.has(name), name)
+      for (const name of names.excluded) assert.equal(paths.has(name), false, name)
+      return filtered
+    }
+    const filtered = await checkExclusions(directory, {
+      visible: ['repo-1/.gitignore', 'repo-1/tracked.class', 'repo-1/deep/Source.java'],
+      excluded: ['.cache-dir/a.txt', 'deep/.local/b.txt', 'deep/Foo.class', 'target/debug/output', 'module/__pycache__/foo.pyc', 'main.hidden-by-git'].map(name => 'repo-1/' + name)
+    })
+    assert.equal(filtered.repositories.length, 15)
+    assert.equal(filtered.untracked['repo-1/tracked.class'], false)
+    await checkExclusions(directory + '/repo-1/deep', { visible: ['Source.java'], excluded: ['.local/b.txt', 'Foo.class'] })
+    console.log('PASS SSH batch and scoped Git status apply default exclusions, keep tracked changes and prune repository discovery')
   }
 } finally {
   await app?.close()

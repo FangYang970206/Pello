@@ -46,8 +46,9 @@ kbd{font:11px var(--mono);color:var(--faint);padding:0 4px;border-radius:4px;bor
 .project-pin{display:flex;align-items:center;flex:none;color:var(--accent)}
 .proj:hover,.proj:has(:focus-visible){background:var(--hover)}.proj.on{background:var(--accent-soft)}
 .proj .n{font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.sfoot{border-top:1px solid var(--line);margin:8px -8px 0;padding:8px 8px 0}
+.sfoot{display:flex;justify-content:space-between;align-items:center;gap:8px;border-top:1px solid var(--line);margin:8px -8px 0;padding:8px 8px 0}
 .navb{width:100%;display:flex;align-items:center;gap:10px;height:var(--control-height);padding:0 10px;border-radius:var(--r1);color:var(--muted);transition:background var(--t),color var(--t)}
+.sfoot .navb{width:auto}
 .navb:hover{background:var(--hover);color:var(--text)}.navb.on{background:var(--sel);color:var(--text)}
 /* center */
 .center{background:var(--bg);border-top-left-radius:var(--r2);border:1px solid var(--line);border-bottom:0;border-right:0;display:flex;flex-direction:column;min-width:0;min-height:0;overflow:hidden}

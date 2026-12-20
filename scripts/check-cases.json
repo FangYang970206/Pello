@@ -25,6 +25,7 @@
     "performance": [
       "performance-budget-check",
       "content-search-worker-check",
+      "sparse-content-check",
       "hotspot-performance-check",
       "hotspot-ui-check",
       "background-work-check",
@@ -105,12 +106,14 @@
     "menu-position-check",
     "tab-navigation-check",
     "input-regression-check",
+    "input-paste-check",
     "terminal-paste-size-check",
     "media-preview-check",
     "preview-wheel-check",
     "document-search-check",
     "search-navigation-check",
     "content-search-check",
+    "search-interaction-check",
     "@customAgent",
     "@executorTemplates",
     "@performance"

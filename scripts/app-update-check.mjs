@@ -10,18 +10,22 @@ import { loadTypeScript } from './fixtures/load-ts.mjs'
 
 const { UpdateController } = await loadTypeScript(new URL('../src/main/update-controller.ts', import.meta.url))
 class Driver extends EventEmitter {
-  checks = 0; downloads = 0; installs = 0; broken = false
-  async checkForUpdates() { this.checks++; await new Promise((resolve) => setImmediate(resolve)); this.emit('update-available', { version: '99.0.0' }) }
+  checks = 0; downloads = 0; installs = 0; broken = false; version = '99.0.0'
+  async checkForUpdates() {
+    this.checks++
+    await new Promise((resolve) => setImmediate(resolve))
+    return { isUpdateAvailable: true, updateInfo: { version: this.version } }
+  }
   async downloadUpdate() {
     this.downloads++
     if (this.broken) { this.emit('error', new Error('offline')); throw new Error('offline') }
-    this.emit('download-progress', { percent: 54.5 }); this.emit('update-downloaded', { version: '99.0.0' })
+    this.emit('download-progress', { percent: 54.5 }); this.emit('update-downloaded', { version: this.version })
   }
   quitAndInstall() { this.installs++ }
 }
 const driver = new Driver(), events = [], updater = new UpdateController(driver, (state) => events.push(state))
 assert.equal(await updater.install(async () => true), false)
-await Promise.all([updater.check(), updater.check()])
+await Promise.all([updater.check(() => false), updater.check(() => false)])
 assert.equal(driver.checks, 1); assert.equal(driver.downloads, 0)
 driver.broken = true
 await updater.download()
@@ -30,6 +34,16 @@ driver.broken = false
 await Promise.all([updater.download(), updater.download()])
 assert.equal(driver.downloads, 2); assert.equal(updater.state.phase, 'downloaded')
 assert.ok(events.some((state) => state.percent === 55))
+await updater.check(() => true)
+assert.equal(driver.downloads, 2, 'Checking the same version keeps the verified installer')
+driver.version = '98.9.9'
+await updater.check(() => true)
+assert.equal(updater.state.version, '99.0.0', 'An older feed version does not replace a newer installer')
+driver.version = '99.10.0'
+await Promise.all([updater.check(() => true), updater.check(() => true)])
+assert.deepEqual(updater.state, { phase: 'downloaded', version: '99.10.0' })
+assert.equal(driver.downloads, 3, 'The newer version is downloaded once')
+assert.equal(driver.installs, 0, 'A completed automatic download never launches the installer')
 assert.equal(await updater.install(async () => false), false)
 assert.equal(driver.installs, 0); assert.equal(updater.state.phase, 'downloaded')
 await updater.install(async () => { throw new Error('cleanup failed') })
@@ -41,12 +55,26 @@ release(true); await preparing; assert.equal(driver.installs, 1)
 const offlineDriver = new Driver()
 offlineDriver.checkForUpdates = async () => { throw new Error('offline') }
 const offline = new UpdateController(offlineDriver, () => {})
-await offline.check(); assert.equal(offline.state.failed, 'check')
+await offline.check(() => true); assert.equal(offline.state.failed, 'check')
 const currentDriver = new Driver()
-currentDriver.checkForUpdates = async () => currentDriver.emit('update-not-available')
+currentDriver.checkForUpdates = async () => ({ isUpdateAvailable: false })
 const current = new UpdateController(currentDriver, () => {})
-await current.check(); assert.equal(current.state.phase, 'current')
-console.log('PASS update state machine: no auto-download, duplicate actions, progress, offline/retry, cancel, cleanup failure and install ordering')
+await current.check(() => true); assert.equal(current.state.phase, 'current'); assert.equal(currentDriver.downloads, 0)
+const autoDriver = new Driver(), automatic = new UpdateController(autoDriver, () => {})
+let autoDownload = true
+const inFlight = automatic.check(() => autoDownload)
+autoDownload = false
+await inFlight
+assert.equal(automatic.state.phase, 'available')
+assert.equal(autoDriver.downloads, 0, 'Disabling automatic download before discovery completes takes effect immediately')
+autoDownload = true
+autoDriver.broken = true
+await automatic.check(() => autoDownload)
+assert.equal(automatic.state.failed, 'download')
+autoDriver.broken = false
+await automatic.download()
+assert.equal(automatic.state.phase, 'downloaded')
+console.log('PASS update state machine: auto-download on discovery and replacement, disable during check, no automatic install, duplicate actions, progress, retry and install ordering')
 
 const { UpdateScheduler } = await loadTypeScript(new URL('../src/main/update-scheduler.ts', import.meta.url))
 const scheduled = new Map(), durations = [], cancelledCallbacks = []
@@ -104,7 +132,9 @@ fs.mkdirSync(profile)
 fs.writeFileSync(path.join(profile, 'workbench.json'), JSON.stringify({ settings: { restore: false }, projects: [] }))
 const env = { ...process.env, AWB_USER_DATA: profile }
 delete env.ELECTRON_RUN_AS_NODE
-const app = await electron.launch({ args: ['.', '--force-device-scale-factor=1'], env })
+const scale = process.argv.find((arg) => arg.startsWith('--scale='))?.split('=')[1] ?? '1'
+const args = ['.', '--force-device-scale-factor=' + scale]
+const app = await electron.launch({ args, env })
 const payload = Buffer.from('LOCAL_INSTALLER_FIXTURE_DO_NOT_EXECUTE'), digest = createHash('sha512').update(payload).digest('base64')
 let corrupt = false
 const server = http.createServer((req, res) => {
@@ -120,7 +150,13 @@ try {
   const paths = await app.evaluate(({ app }) => Object.fromEntries(['userData', 'sessionData', 'temp', 'logs', 'crashDumps'].map((name) => [name, app.getPath(name)])))
   for (const directory of Object.values(paths)) assert.ok(directory === profile || directory.startsWith(profile + path.sep), directory)
   assert.equal(await page.locator('.app-update').count(), 0)
+  const footer = await page.locator('.sfoot').boundingBox()
+  assert.equal(await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('[data-a=settings]') != null,
+    { x: footer.x + footer.width - 16, y: footer.y + footer.height - 12 }), false)
+  await page.mouse.click(footer.x + footer.width - 16, footer.y + footer.height - 12)
+  assert.equal(await page.locator('.settings').count(), 0, 'The blank side of the footer does not open settings')
   assert.equal((await page.evaluate(() => window.awb.getState())).db.settings.autoCheckUpdates, true, 'old profiles default to automatic checks enabled')
+  assert.equal((await page.evaluate(() => window.awb.getState())).db.settings.autoDownloadUpdates, true, 'old profiles default to automatic downloads enabled')
   await app.evaluate(({ ipcMain, BrowserWindow }) => {
     globalThis.__updateCalls = []
     globalThis.__updateState = { phase: 'idle' }
@@ -139,16 +175,22 @@ try {
   await page.click('[data-a=settings]')
   const section = () => page.getByRole('region', { name: '应用更新', exact: true })
   const toggle = () => section().getByRole('switch', { name: '自动检查更新', exact: true })
+  const autoDownloadSwitch = () => section().getByRole('switch', { name: '自动下载更新', exact: true })
   assert.equal(await toggle().getAttribute('aria-checked'), 'true')
   await toggle().click()
   await page.waitForFunction(() => document.querySelector('.app-update-settings [role=switch]')?.getAttribute('aria-checked') === 'false')
   assert.equal(JSON.parse(fs.readFileSync(path.join(profile, 'workbench.json'), 'utf8')).settings.autoCheckUpdates, false)
+  assert.equal(await autoDownloadSwitch().getAttribute('aria-checked'), 'true', 'The download setting is independent of scheduled checks')
+  await autoDownloadSwitch().click()
+  await page.waitForFunction(() => document.querySelector('[role=switch][aria-label="自动下载更新"]')?.getAttribute('aria-checked') === 'false')
+  assert.equal(JSON.parse(fs.readFileSync(path.join(profile, 'workbench.json'), 'utf8')).settings.autoDownloadUpdates, false)
   // A failed settings write must retain the old switch value and show an inline error.
   fs.mkdirSync(path.join(profile, 'workbench.json.tmp'))
   try {
-    await toggle().click()
+    await autoDownloadSwitch().click()
     await section().getByRole('alert').waitFor()
     assert.equal(await toggle().getAttribute('aria-checked'), 'false')
+    assert.equal(await autoDownloadSwitch().getAttribute('aria-checked'), 'false')
     assert.equal(await page.locator('#toasts .toast').count(), 0, 'update errors stay inside the General section')
   } finally { fs.rmdirSync(path.join(profile, 'workbench.json.tmp')) }
   await section().getByRole('button', { name: '检查更新', exact: true }).click()
@@ -157,6 +199,29 @@ try {
     globalThis.__updateState = state
     BrowserWindow.getAllWindows()[0].webContents.send('app:update', state)
   }, state)
+  await page.click('[data-a=back]')
+  const sidebarUpdate = page.locator('[data-a=sidebar-update]')
+  await publish({ phase: 'downloading', version: '99.0.0', percent: 55 })
+  assert.equal(await sidebarUpdate.count(), 0, 'The update action is unavailable until download completes')
+  await publish({ phase: 'downloaded', version: '99.0.0' })
+  await sidebarUpdate.waitFor()
+  assert.equal(await sidebarUpdate.textContent(), '更新')
+  const settingsButton = page.locator('[data-a=settings]')
+  const assertSidebarLayout = async () => {
+    await sidebarUpdate.waitFor()
+    const [settingsBox, updateBox, footerBox] = await Promise.all([
+      settingsButton.boundingBox(), sidebarUpdate.boundingBox(), page.locator('.sfoot').boundingBox()
+    ])
+    assert.ok(settingsBox.x + settingsBox.width + 7 <= updateBox.x, 'Settings and Update have independent click targets')
+    const rightInset = footerBox.x + footerBox.width - updateBox.x - updateBox.width
+    assert.ok(rightInset >= 0 && rightInset <= 9, 'The update button is aligned to the right edge of the footer')
+    assert.equal(await sidebarUpdate.evaluate(button => button.scrollWidth <= button.clientWidth), true)
+  }
+  await assertSidebarLayout()
+  const resize = page.getByRole('separator', { name: '调整项目侧栏宽度', exact: true })
+  for (let i = 0; i < 3; i++) await resize.press('ArrowLeft')
+  assert.equal(await resize.getAttribute('aria-valuenow'), '180')
+  await page.click('[data-a=settings]')
   for (const [state, text] of [
     [{ phase: 'current' }, '已是最新版本'],
     [{ phase: 'error', failed: 'check' }, '检查更新失败，请重试'],
@@ -168,12 +233,13 @@ try {
     if (state.phase === 'downloading') assert.equal(await section().getByRole('button', { name: '检查更新', exact: true }).isDisabled(), true)
   }
   await publish({ phase: 'available', version: '99.0.0' })
-  const shots = path.resolve('output/playwright/app-update')
+  const shots = path.resolve('output/playwright/app-update', scale === '1' ? '' : `scale-${scale}`)
   fs.mkdirSync(shots, { recursive: true })
   for (const theme of ['dark', 'light']) for (const [width, height] of [[1024, 680], [1440, 900]]) {
     await app.evaluate(({ BrowserWindow }, { width, height }) => BrowserWindow.getAllWindows()[0].setSize(width, height), { width, height })
     await page.click('[data-a=sec][data-id=look]')
     await page.click(`[data-a=theme][data-id=${theme}]`)
+    await page.getByRole('combobox', { name: '界面字号', exact: true }).selectOption(width === 1024 ? '16' : '12')
     await page.click('[data-a=sec][data-id=general]')
     assert.equal(await page.locator('html').getAttribute('data-theme'), theme)
     await section().scrollIntoViewIfNeeded()
@@ -181,6 +247,12 @@ try {
     assert.ok(box && button && button.x >= box.x && button.x + button.width <= box.x + box.width + 1)
     assert.equal(await page.locator('.app-update,.app-update-button').count(), 0, 'no floating update control')
     await page.screenshot({ path: path.join(shots, `${theme}-${width}.png`) })
+    await page.click('[data-a=back]')
+    await publish({ phase: 'downloaded', version: '99.0.0' })
+    await assertSidebarLayout()
+    await page.screenshot({ path: path.join(shots, `sidebar-${theme}-${width}.png`) })
+    await page.click('[data-a=settings]')
+    await publish({ phase: 'available', version: '99.0.0' })
   }
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1024, 680))
   await page.locator('[data-set=language]').selectOption('en')
@@ -189,17 +261,29 @@ try {
   const englishBox = await englishSection.boundingBox(), englishButton = await englishSection.getByRole('button', { name: 'Download version 99.0.0', exact: true }).boundingBox()
   assert.ok(englishButton.x + englishButton.width <= englishBox.x + englishBox.width + 1)
   await page.screenshot({ path: path.join(shots, 'english-1024.png') })
+  await page.click('[data-a=back]')
+  await publish({ phase: 'downloaded', version: '99.0.0' })
+  await assertSidebarLayout()
+  assert.equal(await sidebarUpdate.textContent(), 'Update')
+  await page.click('[data-a=settings]')
+  await publish({ phase: 'available', version: '99.0.0' })
   await page.locator('[data-set=language]').selectOption('zh-CN')
   await page.getByRole('button', { name: '下载新版本 99.0.0', exact: true }).focus()
   await page.keyboard.press('Enter')
   await page.getByRole('button', { name: '安装更新 99.0.0 并重启', exact: true }).waitFor()
+  assert.equal(await section().getByRole('button', { name: '检查更新', exact: true }).isEnabled(), true)
   await page.click('[data-a=back]')
-  assert.equal(await page.locator('[data-update-phase]').count(), 0, 'updates must only appear inside General')
+  assert.equal(await page.locator('[data-update-phase]').count(), 0)
+  await sidebarUpdate.press('Enter')
+  assert.equal(await sidebarUpdate.isDisabled(), true)
+  assert.equal(await page.locator('.settings').count(), 0, 'The sidebar update action installs directly')
+  await page.screenshot({ path: path.join(shots, 'sidebar-installing-1024.png') })
+  await publish({ phase: 'downloaded', version: '99.0.0' })
   await page.click('[data-a=settings]')
   await page.locator('.settings').waitFor()
   await page.getByRole('button', { name: '安装更新 99.0.0 并重启', exact: true }).first().click()
-  assert.deepEqual(await app.evaluate(() => globalThis.__updateCalls), ['app:update-check', 'app:update-download', 'app:update-install'])
-  console.log('PASS default-on/persistent switch and failed-save rollback, manual check while disabled, version/status/download/install in one General section, two themes/two sizes, keyboard actions and no floating control')
+  assert.deepEqual(await app.evaluate(() => globalThis.__updateCalls), ['app:update-check', 'app:update-download', 'app:update-install', 'app:update-install'])
+  console.log('PASS independent switches and save rollback, manual controls, sidebar click bounds and update visibility, two themes/two sizes and keyboard installation')
 
   // Exercise the real Electron updater against a local feed. Never execute the fixture.
   const network = async (folder) => app.evaluate(async ({ app }, { url, folder }) => {
@@ -235,15 +319,21 @@ try {
   await new Promise((resolve) => server.close(resolve))
 }
 
-const restarted = await electron.launch({ args: ['.', '--force-device-scale-factor=1'], env })
+const restarted = await electron.launch({ args, env })
 try {
   const page = await restarted.firstWindow()
   await page.click('[data-a=settings]')
   const toggle = page.getByRole('switch', { name: '自动检查更新', exact: true })
+  const downloadSwitch = page.getByRole('switch', { name: '自动下载更新', exact: true })
   assert.equal(await toggle.getAttribute('aria-checked'), 'false')
+  assert.equal(await downloadSwitch.getAttribute('aria-checked'), 'false')
   assert.equal((await page.evaluate(() => window.awb.getState())).db.settings.autoCheckUpdates, false)
+  assert.equal((await page.evaluate(() => window.awb.getState())).db.settings.autoDownloadUpdates, false)
   await toggle.click()
   await page.waitForFunction(() => document.querySelector('.app-update-settings [role=switch]')?.getAttribute('aria-checked') === 'true')
   assert.equal(JSON.parse(fs.readFileSync(path.join(profile, 'workbench.json'), 'utf8')).settings.autoCheckUpdates, true)
-  console.log('PASS disabled automatic checks survive restart and can be enabled again')
+  await downloadSwitch.click()
+  await page.waitForFunction(() => document.querySelector('[role=switch][aria-label="自动下载更新"]')?.getAttribute('aria-checked') === 'true')
+  assert.equal(JSON.parse(fs.readFileSync(path.join(profile, 'workbench.json'), 'utf8')).settings.autoDownloadUpdates, true)
+  console.log('PASS disabled automatic checks and downloads survive restart and can be enabled again')
 } finally { await restarted.close() }

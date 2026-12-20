@@ -7,7 +7,7 @@ import { t } from '../shared/i18n'
 import type { MenuPoint } from '../shared/api'
 import type { GitFile, GitPanel, Host, Project, ProjectSearchOptions, SearchLocation, TerminalLibraryEntry, TransferSnapshot, TreeEntry, TreeNode } from '../shared/types'
 import { hostDisplayName } from '../shared/types'
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { topLevelTreeEntries } from '../shared/tree-selection'
 import { Icon } from './icons'
 import type { TermTab } from './Workspace'
@@ -86,6 +86,19 @@ function createNameProblem(name: string, windows: boolean, siblings: TreeNode[])
 
 export type RightPanelMode = 'files' | 'changes' | 'search' | 'snippets'
 
+export type PanelQueries = {
+  names: Record<string, string>
+  content: Record<string, string>
+  options: Record<string, ProjectSearchOptions>
+}
+
+// While the search results cover the file tree, keep its scroll container but
+// skip reconciling invisible rows on every keypress and streamed batch.
+const TreeRows = memo(function TreeRows({ render }: {
+  render: () => React.ReactNode; hidden: boolean; projectId: string; editing: boolean
+}) { return render() }, (previous, next) =>
+  next.hidden && !previous.editing && !next.editing && previous.projectId === next.projectId)
+
 export function RightPanel({
   project,
   context,
@@ -102,13 +115,8 @@ export function RightPanel({
   treeLoaded,
   treeChildren,
   openDirs,
-  queries,
-  setQueries,
-  contentQueries,
-  setContentQueries,
+  panelQueries,
   searchFocus,
-  searchOptions,
-  setSearchOptions,
   selections,
   setSelections,
   copiedProject,
@@ -158,17 +166,12 @@ export function RightPanel({
   treeLoaded: boolean
   treeChildren: Record<string, TreeNode[]>
   openDirs: Record<string, boolean>
-  queries: Record<string, string>
-  setQueries: React.Dispatch<React.SetStateAction<Record<string, string>>>
-  contentQueries: Record<string, string>
-  setContentQueries: React.Dispatch<React.SetStateAction<Record<string, string>>>
+  panelQueries: React.RefObject<PanelQueries>
   searchFocus: { mode: 'files' | 'search'; sequence: number }
-  searchOptions: Record<string, ProjectSearchOptions>
   terminalLibrary: TerminalLibraryEntry[]
   onSnippetsChange: (change: import('../shared/types').TerminalLibraryChange) => Promise<TerminalLibraryEntry[]>
   onOpenSnippet: (entry: Extract<TerminalLibraryEntry, { kind: 'text' }>) => void
   onPasteSnippet: (text: string) => void
-  setSearchOptions: React.Dispatch<React.SetStateAction<Record<string, ProjectSearchOptions>>>
   selections: Record<string, TreeEntry[]>
   setSelections: React.Dispatch<React.SetStateAction<Record<string, TreeEntry[]>>>
   copiedProject?: string
@@ -199,6 +202,14 @@ export function RightPanel({
   onCollapse: () => void
   onRescan: () => Promise<void>
 }) {
+  // Keep typing local to the panel. The owner remembers committed values
+  // across collapse, settings and project changes without rerendering editors.
+  const [queries, setQueries] = useState(() => panelQueries.current.names)
+  const [contentQueries, setContentQueries] = useState(() => panelQueries.current.content)
+  const [searchOptions, setSearchOptions] = useState(() => panelQueries.current.options)
+  useLayoutEffect(() => {
+    panelQueries.current = { names: queries, content: contentQueries, options: searchOptions }
+  }, [panelQueries, queries, contentQueries, searchOptions])
   const drag = useRef<{ x: number; width: number } | null>(null)
   const [repositoryFilter, setRepositoryFilter] = useState('')
   const [rescanning, setRescanning] = useState(false)
@@ -266,10 +277,12 @@ export function RightPanel({
     if (!query.trim() || mode !== 'files') return
     let cancelled = false
     const id = crypto.randomUUID()
+    let started = false
     setSearch({ projectId: project.id, query, items: [], loading: true, error: '' })
     const timer = window.setTimeout(() => {
       void (async () => {
         try {
+          started = true
           await window.awb.treeSearchStart(project.id, id, query)
           if (cancelled) { await window.awb.treeSearchCancel(id); return }
           let done = false
@@ -282,9 +295,9 @@ export function RightPanel({
           if (!cancelled) setSearch((state) => ({ ...state, loading: false, error: error instanceof Error ? error.message : t("搜索失败") }))
         }
       })()
-    }, 250)
-    return () => { cancelled = true; window.clearTimeout(timer); void window.awb.treeSearchCancel(id) }
-  }, [project.id, query, mode, treeRevision])
+    }, host.id === 'local' ? 45 : 90)
+    return () => { cancelled = true; window.clearTimeout(timer); if (started) void window.awb.treeSearchCancel(id) }
+  }, [project.id, host.id, query, mode, treeRevision])
   const selected = selections[project.id]
   const selectedPaths = useMemo(() => new Set(selected?.map((entry) => entry.path)), [selected])
   const selection = selected?.at(-1)
@@ -651,7 +664,10 @@ export function RightPanel({
         else if (event.key === 'Enter' && event.target === contentInput.current) { event.preventDefault(); window.document.querySelector<HTMLButtonElement>('[data-a="content-hit"]')?.focus() }
       }}>
         <div className="project-search-input">
-          <input ref={contentInput} aria-label={t("搜索内容")} placeholder={t("搜索")} maxLength={500} value={contentQuery} onChange={(event) => setContentQueries((current) => ({ ...current, [project.id]: event.target.value }))} />
+          <input ref={contentInput} aria-label={t("搜索内容")} placeholder={t("搜索")} maxLength={500} value={contentQuery} onChange={(event) => {
+            const value = event.target.value
+            setContentQueries((current) => ({ ...current, [project.id]: value }))
+          }} />
           <div className="project-search-options" role="group" aria-label={t("搜索选项")}>
             <Toggle.Root className="ib" aria-label={t("区分大小写")} title={t("区分大小写")} pressed={sensitive} onPressedChange={(sensitive) => updateSearch({ sensitive })}><Icon name="match-case" /></Toggle.Root>
             <Toggle.Root className="ib" aria-label={t("全字匹配")} title={t("全字匹配")} pressed={whole} onPressedChange={(whole) => updateSearch({ whole })}><Icon name="whole-word" /></Toggle.Root>
@@ -695,7 +711,7 @@ export function RightPanel({
         </div> : null}
         <div ref={treeList} role="group" aria-label={t("文件树")} aria-busy={!treeLoaded} data-project={project.id} tabIndex={0} onContextMenu={treeBackgroundContext} onKeyDown={treeBackgroundKey} className={`rlist ${dropTarget === '' ? 'drop-target' : ''} ${query.trim() && !draft ? 'tree-searching' : ''}`} {...dropHandlers} onScroll={(event) => { if (!scrollRestore.current && !searching.current && clearRestore.current === null) scrollPositions.current[project.id] = event.currentTarget.scrollTop }} onWheel={() => { scrollRestore.current = null; clearRestore.current = null }} onPointerDown={() => { scrollRestore.current = null; clearRestore.current = null }}>
           {renderDraft('', 0, tree)}
-          {!treeLoaded ? <p role="status" className="repository-help">{t("正在读取文件树…")}</p> : tree.length ? renderTree(tree, 0) : draft ? null : <p style={{ fontSize: 12, color: 'var(--faint)', padding: '4px 8px' }}>{t("目录是空的")}</p>}
+          {!treeLoaded ? <p role="status" className="repository-help">{t("正在读取文件树…")}</p> : tree.length ? <TreeRows projectId={project.id} hidden={!!query.trim()} editing={!!draft || !!renaming} render={() => renderTree(tree, 0)} /> : draft ? null : <p style={{ fontSize: 12, color: 'var(--faint)', padding: '4px 8px' }}>{t("目录是空的")}</p>}
         </div>
       </>
     )

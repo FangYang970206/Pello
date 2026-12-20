@@ -9,8 +9,9 @@ import appIcon from '../../assets/pello-rounded-small.svg'
 import { bindTerminalHistorySnapshots, paint, prepareTerminalHistory, queueSnapshot, replayTerminalHistory, resetDisconnectedTerminal, scheduleTerminalHistoryReplay, setTerminalHistoryEnabled, snapshotTerms, syncTermSize, visibleTerminal, writeNotice, writeTerm } from './terms'
 import { closeWorkspaceTerminals, isClosingTerminal, openTerminalRecord } from './workspace-terminals'
 import { SettingsView } from './SettingsView'
+import { SidebarUpdate } from './AppUpdate'
 import { ConfirmDialog, ExecDialog, Frame, HostDialog, NewProjectDialog, NewTermDialog, dialogOpener, focusableIn } from './Dialogs'
-import { RightPanel, type RightPanelMode } from './RightPanel'
+import { RightPanel, type RightPanelMode, type PanelQueries } from './RightPanel'
 import { ProjectSidebar } from './ProjectSidebar'
 import { SidebarResize } from './SidebarResize'
 import { TemporarySessionDialog, type TemporarySessionDraft } from './TemporarySessionDialog'
@@ -88,10 +89,8 @@ export function App() {
   const [diffModes, setDiffModes] = useState<Record<string, 'unified' | 'split'>>({})
   const [defaultDiffMode, setDefaultDiffMode] = useState<'unified' | 'split'>('unified')
   const [openDirs, setOpenDirs] = useState<Record<string, boolean>>({})
-  const [treeQueries, setTreeQueries] = useState<Record<string, string>>({})
-  const [contentQueries, setContentQueries] = useState<Record<string, string>>({})
+  const panelQueries = useRef<PanelQueries>({ names: {}, content: {}, options: {} })
   const [panelSearchFocus, setPanelSearchFocus] = useState({ mode: 'files' as 'files' | 'search', sequence: 0 })
-  const [projectSearchOptions, setProjectSearchOptions] = useState<Record<string, import('../shared/types').ProjectSearchOptions>>({})
   const [treeSelections, setTreeSelections] = useState<Record<string, TreeEntry[]>>({})
   const [copiedTreeProject, setCopiedTreeProject] = useState<string>()
   const treeScrollPositions = useRef<Record<string, number>>({})
@@ -1342,9 +1341,10 @@ export function App() {
                     onNewSession={(id) => { selectProject(id); setModal({ type: 'term', newSession: true }) }} />
                 </nav>
                 <div className="sfoot">
-                  <button className="navb" data-a="settings" onClick={() => openSettings()}>
+                  <button type="button" className="navb" data-a="settings" onClick={() => openSettings()}>
                     <Icon name="settings" />
                     {t("设置")}</button>
+                  <SidebarUpdate onError={() => toast(t("更新操作失败，请重试"), true)} />
                 </div>
               </aside>
               <div id="mainwrap" style={{ display: 'contents' }}>
@@ -1443,13 +1443,8 @@ export function App() {
                     treeLoaded={treeProjectId === panelProject?.id}
                     treeChildren={treeChildren}
                     openDirs={openDirs}
-                    queries={treeQueries}
-                    setQueries={setTreeQueries}
-                    contentQueries={contentQueries}
-                    setContentQueries={setContentQueries}
+                    panelQueries={panelQueries}
                     searchFocus={panelSearchFocus}
-                    searchOptions={projectSearchOptions}
-                    setSearchOptions={setProjectSearchOptions}
                     selections={treeSelections}
                     setSelections={setTreeSelections}
                     copiedProject={copiedTreeProject}
