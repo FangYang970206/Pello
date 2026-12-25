@@ -63,6 +63,7 @@ export default function MarkdownEditor({ assetToken, visible, value, projectId, 
   const outlineToggle = useRef<HTMLButtonElement>(null)
   const outlineId = useId()
   const [outlineOpen, setOutlineOpen] = useState(true)
+  const [readingWidth, setReadingWidth] = useState(90)
   const [compact, setCompact] = useState(false)
   const [activeHeading, setActiveHeading] = useState('')
   const editor = useRef<Crepe | null>(null)
@@ -364,7 +365,16 @@ export default function MarkdownEditor({ assetToken, visible, value, projectId, 
 
   useEffect(() => { if (anchor && ready.current) scrollTo(anchor) }, [anchor])
 
-  return <div ref={frame} className="markdown-view" data-has-outline={headings.length > 0} data-outline-open={headings.length > 0 && outlineOpen} data-compact={compact}>
+  return <div ref={frame} className="markdown-view" data-has-outline={headings.length > 0} data-outline-open={headings.length > 0 && outlineOpen} data-compact={compact}
+    style={{ '--reading-width': readingWidth + '%' } as React.CSSProperties}
+    onKeyDownCapture={(event) => {
+      if (!event.ctrlKey || !event.altKey || event.shiftKey || event.metaKey || event.nativeEvent.isComposing || imagePreview) return
+      const key = event.key
+      if (!['ArrowLeft', 'ArrowRight', '0'].includes(key)) return
+      event.preventDefault()
+      event.stopPropagation()
+      setReadingWidth(width => key === '0' ? 100 : Math.min(100, Math.max(50, width + (key === 'ArrowLeft' ? -10 : 10))))
+    }}>
     {headings.length ? <aside className="markdown-outline" aria-label={t("文档导航")} onKeyDown={(event) => {
       if (event.key === 'Escape' && outlineOpen) { event.preventDefault(); event.stopPropagation(); setOutlineOpen(false); outlineToggle.current?.focus() }
     }}>

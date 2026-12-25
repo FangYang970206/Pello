@@ -3,6 +3,8 @@ import { checkInvariants, projectFiles } from './invariant-lint.mjs'
 
 const files = projectFiles()
 const cases = [
+  ['AWB116', 'src/renderer/SheetPreview.tsx', 'worker.terminate()', 'void worker'],
+  ['AWB116', 'src/main/preview.ts', 'withLocalPlayback(project.target, rel', 'unchecked(project.target, rel'],
   ['AWB108', 'src/main/pty.ts', 'setTimeout(() => this.flushInput(proc), 0)', 'this.flushInput(proc)'],
   ['AWB108', 'src/main/pty.ts', 'useConptyDll: true', 'useConptyDll: false'],
   ['AWB110', 'src/renderer/StructuredSource.tsx', 'preparePlaceholder:', 'unused:'],

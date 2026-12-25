@@ -1,12 +1,28 @@
+type Activity = 'working' | 'waiting' | 'clear'
+type ProgramReport = { state: Activity; app?: string; sessionId?: string; protocol: 'program' | 'progress'; completed?: boolean }
+
+/** Arm only on a foreground Agent's explicit work signal. Consume it once. */
+export class AgentTurn {
+  private agent: string | null = null
+
+  reset() { this.agent = null }
+
+  update(agent: string | null, report: { state: Activity; completed?: boolean }): boolean {
+    const completed = !!agent && agent === this.agent && !!report.completed
+    this.agent = report.state === 'working' ? agent : null
+    return completed
+  }
+}
+
 /** Streaming native CLI status reports; silence is never treated as completion. */
 export class ProgramStatus {
   private pending = ''
 
-  push(chunk: string): { text: string; states: ('working' | 'waiting' | 'clear')[]; reports: { state: 'working' | 'waiting' | 'clear'; app?: string; sessionId?: string; protocol: 'program' | 'progress' }[]; queries: number } {
+  push(chunk: string): { text: string; states: Activity[]; reports: ProgramReport[]; queries: number } {
     this.pending += chunk
     let text = '', queries = 0
-    const states: ('working' | 'waiting' | 'clear')[] = []
-    const reports: { state: 'working' | 'waiting' | 'clear'; app?: string; sessionId?: string; protocol: 'program' | 'progress' }[] = []
+    const states: Activity[] = []
+    const reports: ProgramReport[] = []
     const prefixes = ['\x1b]7501;', '\x1b]9;4;']
     while (this.pending) {
       const at = this.pending.indexOf('\x1b]')
@@ -37,11 +53,11 @@ export class ProgramStatus {
         // Child-agent reports must not replace the foreground agent's state.
         if (fields.id || fields.parent) continue
         const state = fields.state === 'working' ? 'working' : ['idle', 'blocked', 'done', 'error'].includes(fields.state) ? 'waiting' : fields.state === 'clear' ? 'clear' : undefined
-        if (state) { states.push(state); reports.push({ state, app: fields.app, sessionId: fields.session, protocol: 'program' }) }
+        if (state) { states.push(state); reports.push({ state, app: fields.app, sessionId: fields.session, protocol: 'program', completed: fields.state === 'done' || fields.state === 'idle' }) }
       } else {
         const state = sequence.slice(prefixes[1].length).split(';')[0]
         if (['1', '3'].includes(state)) { states.push('working'); reports.push({ state: 'working', protocol: 'progress' }) }
-        else if (['0', '2', '4'].includes(state)) { states.push('waiting'); reports.push({ state: 'waiting', protocol: 'progress' }) }
+        else if (['0', '2', '4'].includes(state)) { states.push('waiting'); reports.push({ state: 'waiting', protocol: 'progress', completed: state === '0' }) }
       }
     }
     return { text, states, reports, queries }

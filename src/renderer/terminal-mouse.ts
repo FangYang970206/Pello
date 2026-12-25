@@ -1,12 +1,22 @@
-import type { Terminal } from '@xterm/xterm'
+import type { IBufferRange, Terminal } from '@xterm/xterm'
+import { terminalFileAt, type TerminalFile } from './terminal-file'
 
 const DRAG_THRESHOLD = 4
 
-export function installTerminalMouse(term: Terminal, onClipboardError: (reason: unknown) => void): () => void {
+export function installTerminalMouse(term: Terminal, onClipboardError: (reason: unknown) => void, openFile: (file: TerminalFile) => void): () => void {
   const element = term.element!
   const lifetime = new AbortController()
   const mac = navigator.platform.startsWith('Mac')
   let gesture: AbortController | undefined
+  let link: { uri: string; range: IBufferRange } | undefined
+  // OSC 8 labels may differ from the path. Only the trusted gesture below can open one.
+  term.options.linkHandler = {
+    allowNonHttpProtocols: true,
+    activate: () => {},
+    hover: (_, uri, range) => { link = { uri, range } },
+    leave: () => { link = undefined }
+  }
+  const fileGesture = (event: MouseEvent | KeyboardEvent) => event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey
 
   const start = (down: MouseEvent) => {
     if (down.button === 2) {
@@ -24,7 +34,8 @@ export function installTerminalMouse(term: Terminal, onClipboardError: (reason: 
     const forcedSelection = tracking
       ? (mac ? !!term.options.macOptionClickForcesSelection && down.altKey : down.shiftKey)
       : down.shiftKey
-    let pendingClick = tracking && !down.altKey && !down.shiftKey
+    const file = fileGesture(down) ? terminalFileAt(term, screen, down, link) : undefined
+    let pendingClick = !!file || (tracking && !down.altKey && !down.shiftKey)
     if (tracking && !pendingClick && !forcedSelection) return
     if (pendingClick) {
       down.preventDefault()
@@ -68,6 +79,12 @@ export function installTerminalMouse(term: Terminal, onClipboardError: (reason: 
       input.abort()
       if (pendingClick) {
         if (!(event.target instanceof Node) || !screen.contains(event.target) || distance(event) >= DRAG_THRESHOLD) return
+        if (file) {
+          event.preventDefault()
+          event.stopImmediatePropagation()
+          if (!element.closest('[inert]') && element.getClientRects().length) openFile(file)
+          return
+        }
         term.clearSelection()
         // xterm receives this press before it sees the real release on document.
         replayDown(false)
@@ -88,7 +105,25 @@ export function installTerminalMouse(term: Terminal, onClipboardError: (reason: 
   }
 
   element.addEventListener('mousedown', start, { capture: true, signal: lifetime.signal })
+  const screen = element.querySelector<HTMLElement>('.xterm-screen')!
+  let pointer: MouseEvent | undefined
+  const updatePointer = (event: MouseEvent | KeyboardEvent) => {
+    const hit = pointer && !pointer.buttons && fileGesture(event) && terminalFileAt(term, screen, pointer, link)
+    screen.style.cursor = hit ? 'pointer' : ''
+  }
+  screen.addEventListener('mouseenter', (event) => {
+    pointer = event
+    const hover = new AbortController()
+    const leave = () => { hover.abort(); pointer = undefined; screen.style.cursor = '' }
+    window.addEventListener('keydown', updatePointer, { signal: hover.signal })
+    window.addEventListener('keyup', updatePointer, { signal: hover.signal })
+    window.addEventListener('blur', () => { screen.style.cursor = '' }, { signal: hover.signal })
+    screen.addEventListener('mouseleave', leave, { signal: hover.signal })
+    lifetime.signal.addEventListener('abort', leave, { signal: hover.signal })
+  }, { signal: lifetime.signal })
   element.addEventListener('mousemove', (event) => {
+    pointer = event
+    updatePointer(event)
     // xterm treats SGR hover reports as user input and would clear the selection.
     if (!event.buttons && !event.altKey && term.modes.mouseTrackingMode === 'any' && term.hasSelection()) event.stopImmediatePropagation()
   }, { capture: true, signal: lifetime.signal })

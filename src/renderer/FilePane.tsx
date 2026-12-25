@@ -3,7 +3,7 @@ import { t } from '../shared/i18n'
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { isDirty, type DocumentDraft } from './documents'
 import { SourceHighlight } from './SourceHighlight'
-import { mediaKind } from '../shared/media'
+import { isDelimited, mediaKind } from '../shared/media'
 import { useContentZoom } from './usePreviewWheel'
 import { DocumentSearch, useDocumentSearch } from './DocumentSearch'
 import { clearSearchHighlights, highlightMatches, revealSearchRect } from './document-search'
@@ -13,6 +13,7 @@ import type { SearchLocation } from '../shared/types'
 import { textMatches } from '../shared/search'
 import { StructuredSource } from './StructuredSource'
 import { structuredLanguage, transformJson } from './structured-source'
+import { SheetPreview } from './SheetPreview'
 import MediaPreview from './MediaPreview'
 
 type MarkdownView = typeof import('./MarkdownEditor').default
@@ -61,6 +62,7 @@ export function FilePane({ path, snippetName, anchor, location, onNavigate, docu
   const [preview, setPreview] = useState<{ url?: string; error?: string; content?: string; replacementId?: string }>({})
   const markdown = /\.(md|markdown|mdown)$/i.test(path)
   const html = /\.html?$/i.test(path)
+  const delimited = isDelimited(path)
   const media = mediaKind(path)
   useLayoutEffect(() => {
     if (visible && media === 'pdf') void import('pdfjs-dist/legacy/build/pdf.mjs').catch(() => {})
@@ -68,7 +70,7 @@ export function FilePane({ path, snippetName, anchor, location, onNavigate, docu
   const visual = visualMode ?? !(markdown && (document?.draft.length || 0) > 2_000_000)
   const { editor: MarkdownEditor, error: markdownError } = useMarkdownView(visible && markdown && visual)
   const plainSource = (document?.draft.length || 0) > 300_000
-  const showingSource = !((html || markdown) && visual) && !media
+  const showingSource = !((html || markdown || delimited) && visual) && !media
   const readonly = !document || !!media || document.binary || document.missing || document.tooBig
   const structured = structuredLanguage(path)
   const structuredSearch = useRef<SearchAdapter | null>(null)
@@ -92,11 +94,11 @@ export function FilePane({ path, snippetName, anchor, location, onNavigate, docu
   const [renderedText, setRenderedText] = useState('')
   const located = useRef('')
   const [locationError, setLocationError] = useState('')
-  const search = useDocumentSearch({ root: content, text: (markdown || html) && visual ? renderedText : document?.draft || '',
+  const search = useDocumentSearch({ root: content, text: (markdown || html || delimited) && visual ? renderedText : document?.draft || '',
     revision: `${visible}:${visual}:${preview.url || ''}`,
-    enabled: visible && !readonly,
+    enabled: visible && !readonly && !(delimited && visual),
     save: onSave,
-    replace: !readonly && (!(markdown || html) || !visual) && !document?.replacing ? onEdit : undefined,
+    replace: !readonly && (!(markdown || html || delimited) || !visual) && !document?.replacing ? onEdit : undefined,
     replaceRanges: !readonly && markdown && visual && !document?.replacing ? (matches, value) => richSearch.current?.replace?.(matches, value) : undefined,
     focus: () => { if (markdown && visual) richSearch.current?.focus(); else if (html && visual) frame.current?.focus(); else if (structured) structuredSearch.current?.focus(); else source.current?.focus() },
     reveal: (match, matches, index) => {
@@ -123,7 +125,7 @@ export function FilePane({ path, snippetName, anchor, location, onNavigate, docu
     if (readonly || located.current === location.id) return
     // Project results refer to source lines, including Markdown/HTML syntax.
     // Use the existing draft and editor; switching mode never writes the file.
-    if ((markdown || html) && visual) { setVisual(false); return }
+    if ((markdown || html || delimited) && visual) { setVisual(false); return }
     const field = source.current
     if ((!field && !structuredSearch.current) || !document) return
     located.current = location.id
@@ -145,7 +147,7 @@ export function FilePane({ path, snippetName, anchor, location, onNavigate, docu
       highlight.current.scrollLeft = field.scrollLeft
     }
     field.dispatchEvent(new Event('scroll'))
-  }, [location, readonly, markdown, html, visual, document, visible])
+  }, [location, readonly, markdown, html, delimited, visual, document, visible])
   useEffect(() => { const root = content.current; return () => clearSearchHighlights(root) }, [])
   useEffect(() => {
     if (!visible && html) frame.current?.contentWindow?.postMessage({ type: 'pello-preview-search', open: false }, '*')
@@ -185,7 +187,7 @@ export function FilePane({ path, snippetName, anchor, location, onNavigate, docu
     return () => { stopped = true }
   }, [html, visual, projectId, path, readonly, document?.version, document?.text, document?.draft, document?.replacing, document?.replacementId, document?.assetToken])
   async function contextMenu(point: MenuPoint) {
-    const command = await window.awb.documentMenu({ markdown, visual: (markdown || html) && visual,
+    const command = await window.awb.documentMenu({ markdown, visual: (markdown || html || delimited) && visual,
       undo: !!document?.past?.length, redo: !!document?.future?.length, editable: !readonly && !document?.replacing, json: structured === 'json', layout }, point)
     if (command === 'mode') { setPreview({}); setVisual(!visual) }
     else if (command === 'save') onSave()
@@ -226,10 +228,12 @@ export function FilePane({ path, snippetName, anchor, location, onNavigate, docu
           else onHistory(key === 'y' || event.shiftKey)
         }
       }}>
-      {visible ? <DocumentSearch search={search} scope={html && visual ? t("HTML 预览仅支持查找，切换到源码后可替换") : undefined} /> : null}
+      {visible && !(delimited && visual) ? <DocumentSearch search={search} scope={html && visual ? t("HTML 预览仅支持查找，切换到源码后可替换") : undefined} /> : null}
       {document?.replacing ? <p className="rmeta" role="status">{t("正在处理文件覆盖…")}</p> : media && document && !document.missing ?
-        <MediaPreview key={`${document.projectId}:${path}:${document.replacementId || ''}`} projectId={document.projectId} path={path} version={document.version}
+        <MediaPreview key={`${document.projectId}:${path}:${document.version}:${document.replacementId || ''}`} projectId={document.projectId} path={path} version={document.version}
           assetToken={document.assetToken} tooBig={document.tooBig} onReload={onReload} />
+        : delimited && document && !document.tooBig && !document.missing && (document.binary ? !!document.text : visual) ?
+          <SheetPreview text={document.draft} tsv={/\.tsv$/i.test(path)} onSource={readonly ? undefined : () => setVisual(false)} />
         : readonly ? <div className="empty"><div className="in"><h2>{!document ? t("正在读取文件…") : document.missing ? t("文件不存在") : document.binary ? t("无法编辑二进制或非 UTF-8 文件") : t("文件超过 10 MB，请使用外部编辑器")}</h2></div></div>
         : html && visual ? preview.error ? <p className="file-error" role="alert">{preview.error}</p> : preview.url && preview.content === document.draft && preview.replacementId === document.replacementId ?
           <div className="html-preview-viewport"><iframe ref={frame} key={preview.url} className="html-preview" title={t("HTML 预览")} sandbox="allow-scripts" src={`${preview.url}${preview.url.includes('?') ? '&' : '?'}workbenchWheel=1&workbenchView=${encodeURIComponent(viewId)}`} onLoad={() => frame.current?.contentWindow?.postMessage({ type: 'pello-preview-search', matches: search.open ? search.matches : [], current: search.open ? search.matches[search.active] : null, open: search.open }, '*')} style={{ zoom }} /></div> : null

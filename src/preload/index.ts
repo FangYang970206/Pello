@@ -115,6 +115,7 @@ const api: WorkbenchApi = {
   sidebarMenu: (projectId, kind, x, y) => ipcRenderer.invoke('sidebar:menu', projectId, kind, x, y),
   treeAction: (projectId, rel, directory, action) => ipcRenderer.invoke('tree:action', projectId, rel, directory, action),
   treeReference: (projectId, rel, kind, shell) => ipcRenderer.invoke('tree:reference', projectId, rel, kind, shell),
+  terminalFile: (projectId, input) => ipcRenderer.invoke('file:terminal', projectId, input),
   documentMenu: (options, point) => ipcRenderer.invoke('file:menu', options, point),
   documentLink: (projectId, source, href) => ipcRenderer.invoke('file:link', projectId, source, href),
   paneMenu: (options, point) => ipcRenderer.invoke('workspace:menu', options, point),
@@ -136,6 +137,7 @@ const api: WorkbenchApi = {
     void cb().finally(() => ipcRenderer.send('terminal:history-flushed'))
   }),
   onPty: (cb) => subscribe('pty:event', cb),
+  onAgentNotice: (cb) => subscribe('agent:notice', cb),
   testExec: (req) => ipcRenderer.invoke('exec:test', req),
   testHost: (host) => ipcRenderer.invoke('host:test', host),
 

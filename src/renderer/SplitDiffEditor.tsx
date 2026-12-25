@@ -8,9 +8,12 @@ import { languages } from '@codemirror/language-data'
 import { LanguageDescription, HighlightStyle, syntaxHighlighting } from '@codemirror/language'
 import { tags } from '@lezer/highlight'
 import type { SearchAdapter } from './search-types'
+import { detail, lineChanges, revealChange, type DiffSummary } from './diff-detail'
 
 /** Both documents stay editable; MergeView aligns unchanged lines as chunks change. */
-export function SplitDiffEditor({ before, after, path, onBefore, onAfter, onSave, onCompose, onHistory, onBeforeHistory, searchRef, searchSide, onSearchSide }: {
+export function SplitDiffEditor({ before, after, path, onBefore, onAfter, onSave, onCompose, onHistory, onBeforeHistory, searchRef, searchSide, onSearchSide, navigateRef, onSummary }: {
+  navigateRef: { current: ((index: number) => void) | null }
+  onSummary: (summary: DiffSummary) => void
   before: string; after: string; path: string
   onBefore: (text: string) => void; onAfter: (text: string) => void
   onSave: () => void; onCompose: (value: boolean) => void; onHistory: (redo: boolean) => void
@@ -34,6 +37,7 @@ export function SplitDiffEditor({ before, after, path, onBefore, onAfter, onSave
     let stopped = false
     const language = new Compartment()
     const searchA = new Compartment(), searchB = new Compartment()
+    const marksA = new Compartment(), marksB = new Compartment()
     const extensions = [lineNumbers(), drawSelection(), history(), language.of([]),
       syntaxHighlighting(HighlightStyle.define([
         { tag: [tags.keyword, tags.bool, tags.null], color: 'var(--magenta)' },
@@ -68,8 +72,10 @@ export function SplitDiffEditor({ before, after, path, onBefore, onAfter, onSave
       else callbacks.current.onAfter(value)
     })
     const view = new MergeView({ parent: host.current,
-      a: { doc: before, extensions: [...extensions, searchA.of([]), changed('a'), EditorView.contentAttributes.of({ 'aria-label': t("变更前内容") })] },
-      b: { doc: after, extensions: [...extensions, searchB.of([]), changed('b'), EditorView.contentAttributes.of({ 'aria-label': t("工作区内容") })] },
+      a: { doc: before, extensions: [...extensions, marksA.of([]), searchA.of([]), changed('a'), EditorView.contentAttributes.of({ 'aria-label': t("变更前内容") })] },
+      b: { doc: after, extensions: [...extensions, marksB.of([]), searchB.of([]), changed('b'), EditorView.contentAttributes.of({ 'aria-label': t("工作区内容") })] },
+      diffConfig: { override: lineChanges },
+      highlightChanges: false,
       revertControls: 'a-to-b',
       renderRevertControl: () => {
         const button = document.createElement('button')
@@ -91,6 +97,7 @@ export function SplitDiffEditor({ before, after, path, onBefore, onAfter, onSave
       }
     })
     merge.current = view
+    navigateRef.current = (index) => revealChange(view, index)
     searchRef.current = {
       focus: () => (searching.current.searchSide === 'before' ? view.a : view.b).focus(),
       reveal: (match, matches, active) => {
@@ -137,7 +144,13 @@ export function SplitDiffEditor({ before, after, path, onBefore, onAfter, onSave
       try { side.dispatch({ changes: { from: 0, to: side.state.doc.length, insert: text } }) }
       finally { updating = false }
     }
-    replaceDocs.current = (a, b) => { replace(view.a, a); replace(view.b, b) }
+    replaceDocs.current = (a, b) => {
+      replace(view.a, a); replace(view.b, b)
+      const { left, right, summary } = detail(view)
+      view.a.dispatch({ effects: marksA.reconfigure(left) })
+      view.b.dispatch({ effects: marksB.reconfigure(right) })
+      onSummary(summary)
+    }
     let syncing = false
     const sync = (source: EditorView, target: EditorView) => {
       if (syncing) return
@@ -161,11 +174,12 @@ export function SplitDiffEditor({ before, after, path, onBefore, onAfter, onSave
       view.a.scrollDOM.removeEventListener('scroll', aScroll); view.b.scrollDOM.removeEventListener('scroll', bScroll)
       view.destroy(); merge.current = null
       searchRef.current = null
+      navigateRef.current = null
     }
     // Document updates are dispatched below without rebuilding editors or selection.
   }, [path])
 
-  useEffect(() => { replaceDocs.current(before, after) }, [before, after])
+  useEffect(() => { replaceDocs.current(before, after) }, [before, after, path])
   useEffect(() => { sizeHorizontalRanges.current() }, [before, after, ratio])
 
   const resize = (value: number) => setRatio(Math.max(0.2, Math.min(0.8, value)))

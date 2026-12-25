@@ -70,6 +70,7 @@ export function Workspace({
   onRenameTerm,
   onSplitTab,
   onNavigateFile,
+  onTerminalFile,
   onClose,
   onCloseAll,
   onNewTerm,
@@ -109,6 +110,7 @@ export function Workspace({
   onRenameTerm: (id: string, name: string) => Promise<void>
   onSplitTab: (id: string) => Promise<string>
   onNavigateFile: (path: string, anchor?: string, targetId?: string) => void
+  onTerminalFile: (tab: TermTab, file: import('./terminal-file').TerminalFile) => void
   onClose: (id: string) => void
   onCloseAll: (workspace: string, terminals: boolean) => void
   onNewTerm: () => void
@@ -284,7 +286,8 @@ export function Workspace({
                     onMouseDownCapture={() => { if (!focus) onSelect(tab.id) }}
                   >
 
-                    {tab.type === 'term' ? <TerminalPane id={tab.id} groupId={tile?.id} fontSize={fontSize} fontFamily={fontFamily} theme={theme} shell={tab.shell} shellMode={!activeAgentKind(tab)} visible={workspaceVisible && visible} focused={workspaceVisible && focus} onDisconnectEnter={tab.disconnected ? onReconnect : undefined} onInterrupt={onInterrupt} onAppKey={onAppKey} />
+                    {tab.type === 'term' ? <TerminalPane id={tab.id} groupId={tile?.id} fontSize={fontSize} fontFamily={fontFamily} theme={theme} shell={tab.shell} shellMode={!activeAgentKind(tab)} visible={workspaceVisible && visible} focused={workspaceVisible && focus} onDisconnectEnter={tab.disconnected ? onReconnect : undefined} onInterrupt={onInterrupt} onAppKey={onAppKey}
+                      onOpenFile={(file) => onTerminalFile(tab, file)} />
                       : visible && tab.type === 'diff' ? <DiffPane diff={diffs[key] || null} mode={diffModes[tab.id] || defaultDiffMode} onMode={(mode) => onDmode(tab.id, mode)} onDiscard={() => onDiscard(tab.id)}
                         document={documents[key] || null} baseline={baselines[key]?.draft} onBaseline={(text) => onBaseline(tab.id, text)} onBaselineHistory={(redo) => onBaselineHistory(tab.id, redo)}
                         onEdit={(text) => onEditFile(tab.id, text)} onSave={() => onSaveFile(tab.id)} onReload={() => onReloadFile(tab.id)} onCompose={(value) => onComposeFile(tab.id, value)} onHistory={(redo) => onHistoryFile(tab.id, redo)} />

@@ -10,7 +10,8 @@ import { copyLocalTreeEntry, copyToNewFile } from './file-copy'
 import type { FilePublication } from './file-publication'
 import { bashQuote, psQuote } from './platform'
 import { invalidatePreview, openHtmlPreview, previewUrl } from './preview'
-import { checkedTreeEntries, treePath } from './project-paths'
+import { checkedTreeEntries, treePath, validateEntryName, type Target } from './project-paths'
+import { readRemoteEntry } from './remote-read'
 import type { ProjectTarget, ProjectTargets } from './project-target'
 import { copyRemoteTreeEntry } from './remote-replace'
 import { createTreeEntry, fileTree, removeRemoteEntry, TREE_DEFAULT_IGNORE } from './project-tree'
@@ -18,6 +19,32 @@ import { db, mutate, validTreeIgnores } from './store'
 
 export function treeIgnored(projectId: string): Set<string> {
   return new Set(db().treeIgnores?.[projectId] ?? TREE_DEFAULT_IGNORE)
+}
+
+async function terminalFile(target: Target, input: string): Promise<string> {
+  if (typeof input !== 'string' || !input || input.length > 8192 || /[\0\r\n]/.test(input)) throw new Error(t("非法文件路径"))
+  const windows = target.platform === 'windows'
+  const paths = windows ? path.win32 : path.posix
+  let name = input.replaceAll('\\', '/')
+  // Git Bash and WSL print drive paths as /c/... and /mnt/c/...
+  if (windows) name = name.replace(/^\/(?:mnt\/)?([a-z])\//i, '$1:/')
+  if (/^[a-z]:/i.test(name) && (!windows || name[2] !== '/')) throw new Error(t("非法文件路径"))
+  const rel = paths.relative(target.cwd, paths.resolve(target.cwd, name)).replaceAll('\\', '/')
+  if (!rel || rel === '..' || rel.startsWith('../') || paths.isAbsolute(rel)) throw new Error(t("路径超出项目目录"))
+  for (const part of rel.split('/')) validateEntryName(part, target.platform)
+  try {
+    const { full } = treePath(target, rel)
+    if (target.host) {
+      // Probe through the same bounded SSH reader. LARGE also proves a regular file exists.
+      await readRemoteEntry(target, rel, 1)
+      return rel
+    }
+    if (!(await fs.promises.stat(full)).isFile()) throw new Error(t("不是普通文件"))
+    return path.relative(fs.realpathSync.native(target.cwd), full).replaceAll('\\', '/')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') throw new Error(t("文件不存在"), { cause: error })
+    throw error
+  }
 }
 
 export function registerFileIpc(projectTargets: ProjectTargets, filePublication: FilePublication, getWindow: () => BrowserWindow | null): void {
@@ -118,6 +145,8 @@ export function registerFileIpc(projectTargets: ProjectTargets, filePublication:
   })
   ipcMain.handle('git:read', (_e, projectId: string, rel: string) =>
     projectTargets.read(projectId, ({ target }) => readFile(target, rel)))
+  ipcMain.handle('file:terminal', (_e, projectId: string, input: string) =>
+    projectTargets.read(projectId, ({ target }) => terminalFile(target, input)))
   ipcMain.handle('git:refresh', (_e, projectId: string, rel: string, stamp?: string) =>
     projectTargets.read(projectId, ({ target }) => readFile(target, rel, typeof stamp === 'string' ? stamp : undefined)))
   ipcMain.handle('git:write', (_e, projectId: string, rel: string, text: string, version: string | null) =>

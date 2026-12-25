@@ -3,7 +3,7 @@ import path from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { isUtf8 } from 'node:buffer'
 import { t } from '../shared/i18n'
-import { mediaKind } from '../shared/media'
+import { isDelimited, isPlayable, mediaKind } from '../shared/media'
 import { MAX_DOCUMENT_BYTES, type FileContent } from '../shared/types'
 import { bashQuote, joinPath, psQuote } from './platform'
 import { cleanRelative, localPath, run, validateEntryName, type Target } from './project-paths'
@@ -23,14 +23,37 @@ function decodeFile(buf: Buffer): FileContent {
   return { text: binary ? '' : buf.toString('utf8'), binary, missing: false, version: versionOf(buf) }
 }
 
-async function readLocalBytes(cwd: string, rel: string, limit: number, knownStamp?: string) {
+const stampOf = (value: fs.BigIntStats) => `${value.dev}:${value.ino}:${value.size}:${value.mtimeNs}:${value.ctimeNs}`
+
+// Keep non-UTF-8 spreadsheets read-only. Saving a decoded draft through the
+// UTF-8 editor would change the original encoding.
+function delimitedPreview(bytes: Buffer) {
+  const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' :
+    bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : 'gb18030'
+  try {
+    const text = new TextDecoder(encoding, { fatal: true }).decode(bytes)
+    return text.includes('\0') ? '' : text
+  } catch { return '' }
+}
+
+async function withLocalFile<T>(cwd: string, rel: string, read: (handle: fs.promises.FileHandle, stat: fs.BigIntStats, stamp: string) => Promise<T>) {
   const abs = localPath(cwd, rel)
   const handle = await fs.promises.open(abs, fs.constants.O_RDONLY | (fs.constants.O_NONBLOCK || 0) | (fs.constants.O_NOFOLLOW || 0))
   try {
     const stat = await handle.stat({ bigint: true })
     if (!stat.isFile()) throw new Error(t("不是安全的普通文件"))
-    const stampOf = (value: typeof stat) => `${value.dev}:${value.ino}:${value.size}:${value.mtimeNs}:${value.ctimeNs}`
-    const stamp = stampOf(stat)
+    return await read(handle, stat, stampOf(stat))
+  } finally { await handle.close() }
+}
+
+export function withLocalPlayback<T>(target: Target, rel: string, read: (handle: fs.promises.FileHandle, size: number, version: string) => Promise<T>) {
+  if ((target.host && target.host.id !== 'local') || !isPlayable(rel)) throw new Error(t("非法文件路径"))
+  return withLocalFile(target.cwd, rel, (handle, stat, stamp) =>
+    read(handle, Number(stat.size), versionOf(Buffer.from(stamp))))
+}
+
+async function readLocalBytes(cwd: string, rel: string, limit: number, knownStamp?: string) {
+  return withLocalFile(cwd, rel, async (handle, stat, stamp) => {
     if (stamp === knownStamp) return { stamp, unchanged: true }
     if (stat.size > limit) return { stamp, tooBig: true }
     const bytes = Buffer.alloc(Number(stat.size))
@@ -42,7 +65,7 @@ async function readLocalBytes(cwd: string, rel: string, limit: number, knownStam
     }
     if (offset !== bytes.length || stampOf(await handle.stat({ bigint: true })) !== stamp) throw new Error(t("读取版本期间文件已更改"))
     return { stamp, bytes }
-  } finally { await handle.close() }
+  })
 }
 
 const oversizedFile = (): FileContent => ({ text: '', binary: false, missing: false, version: null, tooBig: true })
@@ -77,6 +100,10 @@ export async function readFile(target: Target, rel: string, stamp?: string): Pro
   const media = mediaKind(rel)
   const limit = media ? 12_000_000 : MAX_DOCUMENT_BYTES
   try {
+    if (isPlayable(rel) && (!target.host || target.host.id === 'local')) {
+      return await withLocalPlayback(target, rel, async (_, __, version) => stamp === version ? null :
+        { text: '', binary: true, missing: false, version, fileStamp: version })
+    }
     const result = !target.host || target.host.id === 'local'
       ? await readLocalBytes(target.cwd, rel, limit, stamp)
       : await readRemoteEntry(target, rel, limit, stamp)
@@ -84,7 +111,9 @@ export async function readFile(target: Target, rel: string, stamp?: string): Pro
     if (!result.bytes || result.tooBig) return { ...oversizedFile(), fileStamp: result.stamp }
     const bytes = result.bytes
     if (media) return { text: '', binary: true, missing: false, version: versionOf(bytes), fileStamp: result.stamp, assetToken: stageAsset(target, rel, bytes) }
-    return { ...decodeFile(bytes), fileStamp: result.stamp, assetToken: /\.(html?|md|markdown|mdown)$/i.test(rel) ? stageAsset(target, rel, bytes) : undefined }
+    const file = decodeFile(bytes)
+    if (file.binary && isDelimited(rel)) file.text = delimitedPreview(bytes)
+    return { ...file, fileStamp: result.stamp, assetToken: /\.(html?|md|markdown|mdown)$/i.test(rel) ? stageAsset(target, rel, bytes) : undefined }
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return missingFile()
     throw error

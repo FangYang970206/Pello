@@ -60,6 +60,7 @@ export function TerminalPane({
   onDisconnectEnter,
   onInterrupt,
   onAppKey,
+  onOpenFile,
   onVisible
 }: {
   id: string
@@ -74,6 +75,7 @@ export function TerminalPane({
   onDisconnectEnter?: (id: string) => void
   onInterrupt: (id: string) => void
   onAppKey: (key: string) => void
+  onOpenFile: (file: import('./terminal-file').TerminalFile) => void
   onVisible?: (id: string) => void
 }) {
   const shellSyntax = shellMode && !onDisconnectEnter
@@ -268,6 +270,15 @@ export function TerminalPane({
   // only redraw; they must not take focus back from the restored control.
   useLayoutEffect(() => { if (visible && focused) termRef.current?.focus() }, [visible, focused, id, groupId])
 
-  const search = useTerminalSearch({ root: rootRef, terminal: termRef, id, visible, focused })
-  return <div className="termhost" data-term={id} ref={rootRef} onContextMenu={(event) => { event.preventDefault(); event.stopPropagation(); search.menu(event.clientX, event.clientY) }}><div className="termframe" ref={hostRef} />{search.panel}</div>
+  const search = useTerminalSearch({ root: rootRef, terminal: termRef, id, visible, focused, onOpenFile })
+  return <div className="termhost" data-term={id} ref={rootRef} onContextMenu={(event) => {
+    event.preventDefault()
+    event.stopPropagation()
+    if (event.isTrusted && event.button === 2 && event.ctrlKey && !event.altKey && !event.metaKey && !event.shiftKey
+      && hostRef.current?.contains(event.target as Node)) {
+      search.paste()
+      return
+    }
+    search.menu(event.clientX, event.clientY)
+  }}><div className="termframe" ref={hostRef} />{search.panel}</div>
 }

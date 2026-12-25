@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { t } from '../shared/i18n'
 import { mediaKind } from '../shared/media'
+import { SheetPreview } from './SheetPreview'
 import { Icon } from './icons'
 import { isZoomWheel, usePreviewWheel } from './usePreviewWheel'
 import { DocumentSearch, useDocumentSearch } from './DocumentSearch'
@@ -19,9 +20,18 @@ export default function MediaPreview({ projectId, path, version, assetToken, too
   }, [projectId, path, version, assetToken, attempt, tooBig])
   const retry = () => { setSource({}); setAttempt((value) => value + 1) }
   const error = tooBig ? t("预览资源超过 12 MB") : source.error
-  return <section className="media-preview" aria-label={mediaKind(path) === 'pdf' ? t("PDF 预览") : t("图片预览")}>
-    {error ? <PreviewError error={error} retry={tooBig ? onReload : retry} /> : source.url ? mediaKind(path) === 'pdf' ?
-      <PdfPreview key={`${source.url}:${version}:${attempt}`} url={source.url} retry={retry} /> : <ImagePreview key={`${source.url}:${version}:${attempt}`} url={source.url} path={path} retry={retry} /> : null}
+  const kind = mediaKind(path)
+  const label = kind === 'pdf' ? t("PDF 预览") : kind === 'slides' ? t("幻灯片预览") : kind === 'sheet' ? t("表格预览") :
+    kind === 'video' ? t("视频预览") : kind === 'audio' ? t("音频预览") : t("图片预览")
+  const key = `${version}:${attempt}`
+  const failed = () => setSource({ error: t("媒体编码不受支持或文件已损坏") })
+  return <section className="media-preview" aria-label={label}>
+    {error ? <PreviewError error={error} retry={tooBig ? onReload : retry} /> : !source.url ? null :
+      kind === 'pdf' || kind === 'slides' ? <PagedPreview key={key} url={source.url} slides={kind === 'slides'} retry={retry} /> :
+      kind === 'sheet' ? <SheetPreview key={key} url={source.url} retry={retry} /> :
+      kind === 'video' ? <video key={key} controls playsInline preload="metadata" aria-label={label} src={source.url} onError={failed} /> :
+      kind === 'audio' ? <audio key={key} controls preload="metadata" aria-label={label} src={source.url} onError={failed} /> :
+      <ImagePreview key={key} url={source.url} path={path} retry={retry} />}
   </section>
 }
 
@@ -72,9 +82,12 @@ function ImagePreview({ url, path, retry }: { url: string; path: string; retry: 
 type PdfSearchItem = { from: number; to: number; left: number; top: number; width: number; height: number }
 type PdfSearchPage = { page: number; from: number; to: number; items: PdfSearchItem[] }
 
-function PdfPreview({ url, retry }: { url: string; retry: () => void }) {
+function PagedPreview({ url, retry, slides }: { url: string; retry: () => void; slides: boolean }) {
+  const [deck, setDeck] = useState<import('pptx-wasm').Presentation>()
+  const [assets, setAssets] = useState(0)
   const [pdf, setPdf] = useState<import('pdfjs-dist').PDFDocumentProxy | null>(null)
   const [error, setError] = useState('')
+  const count = deck?.slideCount || pdf?.numPages || 0
   const [page, setPage] = useState(1), [input, setInput] = useState('1')
   const [zoom, setZoom] = useState<number | null>(null)
   const [scale, setScale] = useState(1)
@@ -94,14 +107,24 @@ function PdfPreview({ url, retry }: { url: string; retry: () => void }) {
     }
   })
   useEffect(() => {
-    if (!pdf || !search.open || searchText.pages.length) return
+    if ((!pdf && !deck) || !search.open || searchText.pages.length) return
     let stopped = false
     void (async () => {
       let text = ''
       const pages: PdfSearchPage[] = []
-      for (let number = 1; number <= pdf.numPages; number++) {
+      for (let number = 1; number <= count; number++) {
         if (stopped) return
-        const current = await pdf.getPage(number), content = await current.getTextContent()
+        if (deck) {
+          const from = text.length
+          const items = deck.textLayer(number - 1, { dpr: 1 }).map(run => {
+            const start = text.length
+            text += run.text
+            return { from: start, to: text.length, left: run.x, top: run.y - run.size, width: run.width, height: run.size }
+          })
+          pages.push({ page: number, from, to: text.length, items }); text += '\n\f\n'
+          continue
+        }
+        const current = await pdf!.getPage(number), content = await current.getTextContent()
         if (stopped) return
         const from = text.length, items: PdfSearchItem[] = [], view = current.getViewport({ scale: 1 })
         for (const item of content.items) {
@@ -118,7 +141,7 @@ function PdfPreview({ url, retry }: { url: string; retry: () => void }) {
       if (!stopped) { setSearchText({ text, pages }); setSearchError('') }
     })().catch((reason) => { if (!stopped) setSearchError(String(reason)) })
     return () => { stopped = true }
-  }, [pdf, search.open, searchText.pages.length])
+  }, [pdf, count, deck, search.open, searchText.pages.length])
   const currentMatch = search.open ? search.matches[search.active] : undefined
   const searchRects = search.open ? (searchText.pages.find((item) => item.page === page)?.items || []).flatMap((item) => search.matches.filter((match) => match.from < item.to && match.to > item.from).map((match) => {
     const length = Math.max(1, item.to - item.from), from = Math.max(match.from, item.from), to = Math.min(match.to, item.to)
@@ -131,6 +154,25 @@ function PdfPreview({ url, retry }: { url: string; retry: () => void }) {
     if (active) viewport.current.scrollTop = Math.max(0, active.offsetTop + active.parentElement!.offsetTop - viewport.current.clientHeight / 3)
   }, [rendered, currentMatch, page, scale])
   useEffect(() => {
+    if (slides) {
+      const controller = new AbortController()
+      const { signal } = controller
+      let dispose: (() => void) | undefined
+      void (async () => {
+        const [{ Presentation }, { default: wasm }, { checkOfficePackage }, response] = await Promise.all([
+          import('pptx-wasm'), import('pptx-wasm/wasm?url'), import('./office-package'), fetch(url, { signal })
+        ])
+        if (!response.ok) throw new Error()
+        const bytes = new Uint8Array(await response.arrayBuffer())
+        checkOfficePackage(bytes, 'ppt/presentation.xml')
+        const doc = await Presentation.open(bytes, { wasm, signal, useEmbeddedFonts: false })
+        if (signal.aborted || !doc.slideCount) { doc.destroy(); throw new Error() }
+        const unsubscribe = doc.onAssetsReady(() => setAssets(value => value + 1))
+        dispose = () => { unsubscribe(); doc.destroy() }
+        setDeck(doc)
+      })().catch(() => { if (!signal.aborted) setError(t("无法读取幻灯片，请检查文件大小、格式或加密状态")) })
+      return () => { controller.abort(); dispose?.() }
+    }
     let stopped = false, task: import('pdfjs-dist').PDFDocumentLoadingTask | undefined
     void (async () => {
       const { getDocument, GlobalWorkerOptions } = await import('pdfjs-dist/legacy/build/pdf.mjs')
@@ -146,7 +188,7 @@ function PdfPreview({ url, retry }: { url: string; retry: () => void }) {
       if (!stopped) setPdf(doc)
     })().catch((reason) => { if (!stopped) setError(String(reason)) })
     return () => { stopped = true; void task?.destroy().catch(() => {}) }
-  }, [url])
+  }, [url, slides])
   useEffect(() => {
     if (!viewport.current) return
     const observer = new ResizeObserver(([entry]) => setBounds({ width: entry.contentRect.width, height: entry.contentRect.height }))
@@ -154,29 +196,34 @@ function PdfPreview({ url, retry }: { url: string; retry: () => void }) {
     return () => observer.disconnect()
   }, [pdf])
   useEffect(() => {
-    if (!pdf || !canvas.current || !bounds.width || !bounds.height) return
+    if ((!pdf && !deck) || !canvas.current || !bounds.width || !bounds.height) return
     let stopped = false, task: import('pdfjs-dist').RenderTask | undefined
     setRendered(false)
     void (async () => {
-      const current = await pdf.getPage(page)
+      const current = await pdf?.getPage(page)
       if (stopped) return
-      const base = current.getViewport({ scale: 1 })
+      const base = deck?.slideSize || current!.getViewport({ scale: 1 })
       const scale = zoom ?? Math.max(.1, Math.min(bounds.width / base.width, bounds.height / base.height))
       setScale(scale)
-      const view = current.getViewport({ scale })
+      const view = { width: base.width * scale, height: base.height * scale }
       // Bound backing-store memory even for large pages and high DPI displays.
       const ratio = Math.min(devicePixelRatio || 1, 2, 8192 / Math.max(view.width, view.height), Math.sqrt(16_000_000 / (view.width * view.height)))
       const target = canvas.current!
       target.width = Math.ceil(view.width * ratio); target.height = Math.ceil(view.height * ratio)
       target.style.width = `${view.width}px`; target.style.height = `${view.height}px`
-      task = current.render({ canvas: target, viewport: view, transform: [ratio, 0, 0, ratio, 0, 0] })
+      if (deck) {
+        await deck.render(page - 1, target, { ...view, dpr: ratio })
+        if (!stopped) setRendered(true)
+        return
+      }
+      task = current!.render({ canvas: target, viewport: current!.getViewport({ scale }), transform: [ratio, 0, 0, ratio, 0, 0] })
       await task.promise
       if (!stopped) setRendered(true)
     })().catch((reason) => { if (!stopped) setError(String(reason)) })
     return () => { stopped = true; task?.cancel() }
-  }, [pdf, page, zoom, bounds])
+  }, [pdf, deck, assets, page, zoom, bounds])
   const go = (value: number, fromBottom = false) => {
-    const next = Math.max(1, Math.min(pdf?.numPages || 1, Number.isFinite(value) ? Math.trunc(value) : page))
+    const next = Math.max(1, Math.min(count || 1, Number.isFinite(value) ? Math.trunc(value) : page))
     if (next !== page) {
       setRendered(false)
       if (viewport.current) viewport.current.scrollTop = fromBottom ? viewport.current.scrollHeight : 0
@@ -202,7 +249,7 @@ function PdfPreview({ url, retry }: { url: string; retry: () => void }) {
     const atEdge = direction > 0 ? target.scrollTop + target.clientHeight >= target.scrollHeight - 1 : target.scrollTop <= 1
     if (!atEdge) { gesture.current.delta = 0; return }
     event.preventDefault(); event.stopPropagation()
-    if (!pdf || !rendered) return
+    if (!count || !rendered) return
     const now = performance.now(), state = gesture.current
     if (now - state.time > 180 || direction !== state.direction) state.delta = 0
     state.delta += event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? target.clientHeight : 1)
@@ -213,24 +260,24 @@ function PdfPreview({ url, retry }: { url: string; retry: () => void }) {
     go(page + direction, direction < 0)
   })
   return error ? <PreviewError error={error} retry={retry} /> : <>
-    <div className="media-toolbar" role="toolbar" aria-label={t("PDF 预览")}>
+    <div className="media-toolbar" role="toolbar" aria-label={slides ? t("幻灯片预览") : t("PDF 预览")}>
       <div className="media-paging">
       <button className="ib" title={t("上一页")} aria-label={t("上一页")} disabled={page <= 1} onClick={() => go(page - 1)}><Icon name="back" /></button>
-      <input className="tx media-page-input" aria-label={t("PDF 页码")} type="number" min={1} max={pdf?.numPages || 1} value={input} disabled={!pdf}
+      <input className="tx media-page-input" aria-label={slides ? t("幻灯片页码") : t("PDF 页码")} type="number" min={1} max={count || 1} value={input} disabled={!count}
         onChange={(event) => setInput(event.target.value)} onBlur={() => go(Number(input))} onKeyDown={(event) => { if (event.key === 'Enter') go(Number(input)) }} />
-      <span className="media-page-count">/ {pdf?.numPages || '–'}</span>
-      <button className="ib" title={t("下一页")} aria-label={t("下一页")} disabled={!pdf || page >= pdf.numPages} onClick={() => go(page + 1)}><Icon name="chev" /></button>
+      <span className="media-page-count">/ {count || '–'}</span>
+      <button className="ib" title={t("下一页")} aria-label={t("下一页")} disabled={!count || page >= count} onClick={() => go(page + 1)}><Icon name="chev" /></button>
       </div>
       <span className="media-toolbar-divider" /><ZoomControls zoom={zoom} scale={scale} setZoom={setZoom} />
     </div>
     <div className="editor-surface">
     <DocumentSearch search={search} />
     {search.open && searchError ? <p className="file-error" role="alert">{searchError}</p> : null}
-    <div className="media-viewport" ref={viewport} tabIndex={0} aria-label={t("PDF 页面")} onKeyDown={(event) => {
+    <div className="media-viewport" ref={viewport} tabIndex={0} aria-label={slides ? t("幻灯片预览") : t("PDF 页面")} onKeyDown={(event) => {
       if (event.key === 'PageDown' || event.key === 'PageUp') { event.preventDefault(); go(page + (event.key === 'PageDown' ? 1 : -1)) }
     }}>
       <div className="pdf-page-wrap">
-      <canvas ref={canvas} className="pdf-page" data-page={page} data-rendered={rendered} style={{ visibility: rendered ? 'visible' : 'hidden' }} role="img" aria-label={t("第 {{0}} 页，共 {{1}} 页", page, pdf?.numPages || 0)} />
+      <canvas key={slides ? page : undefined} ref={canvas} className="pdf-page" data-page={page} data-rendered={rendered} style={{ visibility: rendered ? 'visible' : 'hidden' }} role="img" aria-label={t("第 {{0}} 页，共 {{1}} 页", page, count)} />
       {rendered ? searchRects.map((rect, index) => <span key={index} className={`pdf-search-hit${rect.active ? ' search-active' : ''}`} style={{ left: rect.left, top: rect.top, width: rect.width, height: rect.height }} />) : null}
       </div>
     </div>

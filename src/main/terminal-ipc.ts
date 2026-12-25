@@ -4,6 +4,7 @@ import { t } from '../shared/i18n'
 import type { ShellKind } from '../shared/types'
 import { closeAllSessions, closeSession, createSession, interruptSession, killSession, redactTerminalHistory, resizeSession, restartSession, writeSession, writeSessionShiftEnter } from './pty'
 import { db } from './store'
+import { clearAgentNotice, notifyAgent } from './agent-notification'
 import { deleteTerminalHistory, flushTerminalRecording, loadTerminalHistory, saveTerminalHistory, terminalRecording } from './terminal-history'
 
 export function flushRendererHistory(window: BrowserWindow | null): Promise<void> {
@@ -33,7 +34,12 @@ export function registerTerminalIpc(getWindow: () => BrowserWindow | null, isClo
     if (isClosing()) throw new Error(t("工作台正在关闭"))
     return createSession((data) => {
       const window = getWindow()
-      if (window && !window.isDestroyed()) window.webContents.send('pty:event', data)
+      if (!window || window.isDestroyed()) return
+      if (data.type === 'completed') {
+        if (!isClosing()) notifyAgent(window, req.projectId, data.id)
+        return
+      }
+      window.webContents.send('pty:event', data)
     }, req)
   })
   ipcMain.handle('terminal:history', (_e, id: string) => typeof id === 'string' && id ? loadTerminalHistory(id) : '')
@@ -52,6 +58,7 @@ export function registerTerminalIpc(getWindow: () => BrowserWindow | null, isClo
   ipcMain.handle('pty:close', async (_e, id: string) => {
     if (isClosing()) return closeAllSessions()
     await closeSession(id)
+    clearAgentNotice(id)
     await deleteTerminalHistory(id)
   })
 

@@ -54,6 +54,8 @@ function ShortcutSettings() {
       [t("搜索文件"), 'Ctrl E'],
       [t("搜索内容"), 'Ctrl Shift F'],
       [t("输入框直接粘贴"), t("Ctrl 右键")],
+      [t("终端直接粘贴"), t("Ctrl 右键")],
+      [t("打开终端中的文件"), t("Ctrl 左键")],
       [t("打开设置"), 'Ctrl ,'],
     ] },
     { title: t("终端"), entries: [
@@ -67,9 +69,11 @@ function ShortcutSettings() {
       [t("撤销文件编辑"), 'Ctrl Z'],
       [t("重做文件编辑"), 'Ctrl Shift Z'],
       [t("文件 / Diff / 媒体缩放"), `Ctrl ${t("滚轮")}`],
+      [t("Markdown 正文缩窄 / 加宽 / 全宽"), 'Ctrl Alt ← / → / 0'],
       [t("Markdown 图片预览缩放"), `Ctrl ${t("滚轮")} / + / -`],
       [t("PDF 上一页"), 'PageUp'],
       [t("PDF 下一页"), 'PageDown'],
+      [t("幻灯片上一页 / 下一页"), 'PageUp / PageDown'],
       [t("PDF 滚动 / 边缘翻页"), t("滚轮")],
     ] },
     { title: t("查找与替换"), entries: [
@@ -79,6 +83,8 @@ function ShortcutSettings() {
       [t("上一个匹配（查找框内）"), 'Shift Enter'],
       [t("下一个匹配"), 'F3'],
       [t("上一个匹配"), 'Shift F3'],
+      [t("下一处变更"), 'F7'],
+      [t("上一处变更"), 'Shift F7'],
       [t("关闭搜索"), 'Esc'],
     ] },
   ]

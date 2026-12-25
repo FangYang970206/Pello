@@ -334,6 +334,11 @@ export function checkInvariants(files) {
   require(sidebar.includes('sidebar-heading-label') && sidebar.includes('sidebar-disclosure') && hasString(source('src/renderer/ProjectSidebar.tsx'), '最近') && sidebar.includes("collapsed[project.id] ? 'folder' : 'folder-open'") && sidebarCss.includes('.sidebar-section-heading > [aria-expanded=true] .sidebar-disclosure { opacity:0; }') && sidebarCss.includes('.sidebar-disclosure { flex:none; pointer-events:none; }') && !sidebarCss.includes('white-space:nowrap; padding-right:34px;'),
     'AWB067', 'src/renderer/ProjectSidebar.tsx', '折叠箭头紧邻分组文字，展开时按悬停与焦点显示、折叠常驻；加号不受折叠影响')
   const media = files.get('src/renderer/MediaPreview.tsx') || ''
+  require(media.includes('doc.destroy()') && media.includes('checkOfficePackage(bytes') &&
+    files.get('src/renderer/SheetPreview.tsx')?.includes('worker.terminate()') &&
+    files.get('src/main/preview.ts')?.includes('withLocalPlayback(project.target, rel') &&
+    scripts.check?.includes('scripts/office-preview-check.mjs'),
+    'AWB116', 'src/renderer/MediaPreview.tsx', '表格与幻灯片预览释放资源，本机音视频分段读取校验项目边界并保留行为回归')
   require(files.get('src/renderer/FilePane.tsx')?.includes('<MediaPreview') && media.includes('task?.destroy()') && files.get('electron.vite.config.ts')?.includes('bundled-pdf-assets') && scripts.check?.includes('scripts/media-preview-check.mjs'),
     'AWB068', 'src/renderer/MediaPreview.tsx', '媒体在文件标签中预览，PDF 资源离线分发，离开时释放任务并保留行为回归')
   const picker = files.get('src/renderer/DirectoryBrowser.tsx') || ''

@@ -39,6 +39,14 @@ try {
   const splitMode = page.locator('[data-a=dmode][data-id=split]')
   const unifiedMode = page.locator('[data-a=dmode][data-id=unified]')
   await unifiedMode.click()
+  const next = page.getByRole('button', { name: '下一处变更' })
+  const prev = page.getByRole('button', { name: '上一处变更' })
+  await prev.click()
+  assert.equal(await page.locator('.diff-nav span').innerText(), '2/2')
+  assert.ok(await page.locator('.diff-unified').evaluate(node => node.scrollTop > 1000))
+  await page.keyboard.press('F7')
+  assert.equal(await page.locator('.diff-nav span').innerText(), '1/2')
+  assert.equal(await page.locator('.diff-unified').evaluate(node => node.scrollTop), 0)
   await splitMode.press('Enter')
   assert.equal(await splitMode.getAttribute('aria-checked'), 'true')
   await splitMode.press('ArrowLeft')
@@ -59,9 +67,10 @@ try {
     await page.waitForFunction(() => document.querySelectorAll('.diff-split .cm-changedText').length >= 2)
     const styles = await page.locator('.diff-split .cm-changedText').evaluateAll((nodes) => nodes.map((node) => {
       const text = getComputedStyle(node), line = getComputedStyle(node.closest('.cm-changedLine'))
-      return { backgroundImage: text.backgroundImage, decoration: text.textDecorationLine, lineBackground: line.backgroundColor }
+      return { backgroundImage: text.backgroundImage, decoration: text.textDecorationLine, lineBackground: line.backgroundColor, inline: text.backgroundColor }
     }))
     assert.ok(styles.length >= 2, 'both panes must render changed text')
+    assert.ok(styles.every(style => !['transparent', 'rgba(0, 0, 0, 0)', style.lineBackground].includes(style.inline)), 'Changed substrings need their own highlight')
     assert.ok(styles.every((style) => style.backgroundImage === 'none' && style.decoration === 'none'), `changed text must have no red/green underline: ${JSON.stringify(styles)}`)
     assert.ok(styles.every((style) => !['transparent', 'rgba(0, 0, 0, 0)'].includes(style.lineBackground)), 'changed lines must retain their background highlight')
   }
@@ -70,6 +79,14 @@ try {
   fs.mkdirSync(path.join(root, 'output/playwright/diff-editor'), { recursive: true })
   await page.screenshot({ path: path.join(root, 'output/playwright/diff-editor/split-initial.png') })
   await checkChangedLineStyle()
+  await next.click()
+  await page.keyboard.press('F7')
+  await page.waitForFunction(() => [...document.querySelectorAll('.diff-split .cm-scroller')].every(node => node.scrollTop > 1000))
+  assert.equal(await page.locator('.diff-nav span').innerText(), '2/2')
+  await page.keyboard.press('Shift+F7')
+  await page.waitForFunction(() => [...document.querySelectorAll('.diff-split .cm-scroller')].every(node => node.scrollTop < 5))
+  assert.equal(await page.locator('.diff-nav span').innerText(), '1/2')
+  assert.equal(await page.locator('.dot.unsaved').count(), 0)
   await page.getByRole('button', { name: '还原此处更改', exact: true }).first().click()
   await page.getByRole('button', { name: '保存文件', exact: true }).click()
   await page.waitForFunction(() => !document.querySelector('.dot.unsaved'))
@@ -199,7 +216,7 @@ try {
       const geometry = await page.locator('.pane').filter({ has: page.locator('.diffbar') }).evaluate((pane) => {
         const box = pane.getBoundingClientRect(), bar = pane.querySelector('.diffbar').getBoundingClientRect()
         return { width: box.width, height: box.height, barHeight: bar.height,
-          controls: [...pane.querySelectorAll('.diff-actions button')].map((node) => { const b = node.getBoundingClientRect(); return { left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height } }),
+          controls: [...pane.querySelectorAll('.diffbar button')].map((node) => { const b = node.getBoundingClientRect(); return { left: b.left, right: b.right, top: b.top, bottom: b.bottom, width: b.width, height: b.height } }),
           left: box.left, right: box.right, top: bar.top, bottom: bar.bottom }
       })
       assert.ok(geometry.controls.every((b) => b.width >= 28 && b.height >= 28 && b.left >= geometry.left && b.right <= geometry.right + 1 && b.top >= geometry.top && b.bottom <= geometry.bottom), JSON.stringify(geometry))
@@ -222,6 +239,25 @@ try {
     }
   }
   assert.ok(Math.abs(await page.evaluate(() => devicePixelRatio) - dpi) < .01)
+  const dense = (word) => Array.from({ length: 320 }, (_, i) => i === 160 ? 'unchanged anchor' : `配置项${i}的${word}模型参数保持不变`).join('\n')
+  await contents.first().fill(dense('公司'))
+  await contents.last().fill(dense('企业'))
+  await page.waitForFunction(() => document.querySelector('.diff-nav span')?.textContent === '0/2')
+  for (const [side, word] of [['a', '公司'], ['b', '企业']]) {
+    const marks = await page.locator(`.cm-merge-${side} .cm-changedText`).allTextContents()
+    assert.ok(marks.length > 5 && marks.every(text => text === word), JSON.stringify(marks.slice(0, 8)))
+  }
+  await page.screenshot({ path: path.join(root, 'output/playwright/diff-editor/dense.png') })
+  const inserted = dense('企业').split('\n')
+  inserted.splice(289, 0, 'new unrelated line')
+  await contents.last().fill(inserted.join('\n'))
+  await page.waitForFunction(() => document.querySelector('.diffbar .a')?.textContent === '+320')
+  const unequal = await page.locator('.cm-merge-b .cm-changedText').allTextContents()
+  assert.ok(unequal.length > 5 && unequal.every(text => text === '企业'), JSON.stringify(unequal.slice(0, 8)))
+  await contents.last().fill(dense('公司'))
+  await page.waitForFunction(() => document.querySelector('.diff-nav span')?.textContent === '0/0')
+  assert.equal(await next.isDisabled(), true)
+  assert.equal(await prev.isDisabled(), true)
   console.log(`PASS ${dpi}x DPI: named action icons, Ctrl+S, discard cancellation, themes, windows, narrow containers, UI 12/16, Chinese/English, editable diff, font/draft/undo preservation, synchronized axes, resizing, hunk revert and guarded save (${data})`)
 } catch (error) {
   const page = await app.firstWindow()

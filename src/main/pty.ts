@@ -14,7 +14,7 @@ import { discoverLocalShells } from './local-shells'
 import { cmdTerminalEnvironment, OscStrip } from './osc'
 import { TerminalContextTracker } from './terminal-context'
 import type { TerminalContext } from '../shared/types'
-import { ProgramStatus } from './program-status'
+import { AgentTurn, ProgramStatus } from './program-status'
 import { replyProgramStatus } from './windows-status'
 import { claudeLifecycle, nativeAgent, submittedAgent } from './agent-lifecycle'
 import { agentResumeCommand, customResumeCommand, validAgentSession, terminalSessionKey } from './agent-resume'
@@ -63,7 +63,7 @@ export interface SessionInfo {
   agentSessionId: string | null
 }
 
-type Send = (event: { type: 'data'; id: string; data: string } | PtyStateEvent) => void
+type Send = (event: { type: 'data'; id: string; data: string } | PtyStateEvent | { type: 'completed'; id: string }) => void
 
 async function childPids(pid: number): Promise<number[]> {
   try {
@@ -194,6 +194,7 @@ class Session {
   private context: TerminalContext | null = null
   private contextToken = randomUUID()
   private programStatus = new ProgramStatus()
+  private turn = new AgentTurn()
   private programWaiting = false
   private activeAgent: string | null = null
   private agentSessionId: string | null = null
@@ -315,6 +316,7 @@ class Session {
     this.phase = 'starting'
     this.osc = new OscStrip()
     this.programStatus = new ProgramStatus()
+    this.turn.reset()
     this.programWaiting = false
     this.activeAgent = null
     this.agentSessionId = validAgentSession(this.savedAgentSessionId)
@@ -371,8 +373,7 @@ class Session {
           if (report.state === 'clear') this.activeAgent = null
           if (report.sessionId && validAgentSession(report.sessionId)) this.savedAgentSessionId = this.agentSessionId = report.sessionId
           this.nativeStatus = report.state !== 'clear'
-          this.programWaiting = report.state === 'waiting'
-          this.emit(false)
+          this.reportActivity(report)
         })
         if (this.disposed) { lifecycle.dispose(); return }
         this.lifecycle = lifecycle
@@ -461,6 +462,7 @@ class Session {
       const custom = submittedCustomAgent(command, draft.custom, this.hostId)
       const config = custom && effectiveExecutor(custom, this.hostId, executorTemplate(draft, this.hostId, custom.id))
       this.activeAgent = custom?.id || submittedAgent(command) || null
+      this.turn.reset()
       if (custom && config && isConfiguredLaunch(command, custom, this.hostId)) {
         const quote = (text: string) => this.shell === 'pwsh' ? psQuote(text) : this.shell === 'cmd' ? `"${text}"` : bashQuote(text)
         const launch = customResumeCommand(command, null, config.session, quote)
@@ -564,6 +566,7 @@ class Session {
   }
 
   async interrupt(): Promise<'hint' | 'exit' | 'signal'> {
+    this.turn.reset()
     if (!this.proc || this.phase === 'dead') return 'signal'
     this.cancelPendingInput(this.proc)
     const now = Date.now()
@@ -593,6 +596,7 @@ class Session {
   }
 
   async forceKill(): Promise<void> {
+    this.turn.reset()
     if (!this.proc || this.phase === 'dead') return
     this.override = { state: 'failed', code: 1, reason: 'kill' }
     const killed = await killChildren(this.proc.pid)
@@ -762,6 +766,7 @@ class Session {
   }
 
   private beginCommand(): void {
+    this.turn.reset()
     if (!this.proc || this.phase === 'dead') return
     this.phase = 'command'
     this.activeAgent = this.kind === 'shell' ? null : this.kind
@@ -788,6 +793,7 @@ class Session {
   }
 
   private enterPrompt(): void {
+    this.turn.reset()
     this.phase = 'prompt'
     this.activeAgent = null
     if (this.kind === 'shell') this.agentSessionId = null
@@ -808,6 +814,14 @@ class Session {
     if (data) {
       this.record(data)
       this.send({ type: 'data', id: this.id, data })
+    }
+  }
+
+  private reportActivity(report: { state: 'working' | 'waiting' | 'clear'; completed?: boolean }): void {
+    this.programWaiting = report.state === 'waiting'
+    this.emit(false)
+    if (this.turn.update(this.activeAgent, report) && !this.closing && !this.disposed && !this.override && this.phase === 'command') {
+      this.send({ type: 'completed', id: this.id })
     }
   }
 
@@ -852,8 +866,7 @@ class Session {
         this.exitCode = null
       }
       if (report.state === 'clear') { this.activeAgent = null; this.nativeStatus = false }
-      this.programWaiting = report.state === 'waiting'
-      this.emit(false)
+      this.reportActivity(report)
     }
     const { text: head, tail, codes } = this.osc.push(activity.text)
     const code = codes.at(-1)

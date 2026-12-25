@@ -137,6 +137,7 @@ export interface WorkbenchApi {
   sidebarMenu(projectId: string, kind: 'project' | 'session' | 'terminal', x: number, y: number): Promise<string | null>
   treeAction(projectId: string, rel: string, directory: boolean, action: string): Promise<void>
   treeReference(projectId: string, rel: string, kind: string, shell: ShellKind): Promise<string>
+  terminalFile(projectId: string, input: string): Promise<string>
   documentMenu(options: { markdown: boolean; visual: boolean; undo: boolean; redo: boolean; editable: boolean; json?: boolean; layout?: PaneLayoutOptions }, point?: MenuPoint): Promise<string | null>
   documentLink(projectId: string, source: string, href: string): Promise<{ path: string; anchor?: string } | null>
   paneMenu(options: PaneMenuOptions, point?: MenuPoint): Promise<string | null>
@@ -154,6 +155,7 @@ export interface WorkbenchApi {
   saveTerminalHistory(id: string, text: string): void
   onFlushTerminalHistory(cb: () => Promise<void>): () => void
   onPty(cb: (event: PtyEvent) => void): () => void
+  onAgentNotice(cb: (id: string, activate: boolean) => void): () => void
   testExec(req: TestExecRequest): Promise<{ text: string; code: number | null; running?: boolean }>
   testHost(host: Host): Promise<HostTest>
   winMin(): Promise<void>

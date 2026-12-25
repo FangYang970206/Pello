@@ -7,8 +7,7 @@ import { useMemo, useRef, useState, useEffect } from 'react'
 import { SplitDiffEditor } from './SplitDiffEditor'
 import { Icon } from './icons'
 import { editableText, isDirty, type DocumentDraft } from './documents'
-import { Chunk } from '@codemirror/merge'
-import { Text } from '@codemirror/state'
+import type { DiffSummary } from './diff-detail'
 import { useContentZoom } from './usePreviewWheel'
 import { DocumentSearch, useDocumentSearch } from './DocumentSearch'
 import type { SearchAdapter } from './search-types'
@@ -33,7 +32,7 @@ function Rich({ text, peers }: { text: string; peers?: string[] }) {
   )
 }
 
-function Line({ row, beforeStart, afterStart }: { row: SideRow; beforeStart?: number; afterStart?: number }) {
+function Line({ row, beforeStart, afterStart, current }: { row: SideRow; beforeStart?: number; afterStart?: number; current: boolean }) {
   if (row.kind === 'pad') {
     return (
       <div className="cl pad">
@@ -45,7 +44,7 @@ function Line({ row, beforeStart, afterStart }: { row: SideRow; beforeStart?: nu
   }
   const sign = row.kind === 'add' ? '+' : row.kind === 'del' ? '−' : ''
   return (
-    <div className={`cl ${row.kind}`}>
+    <div className={`cl ${row.kind}${current ? ' current-change' : ''}`}>
       <span className="ln">{row.n ?? ''}</span>
       <span className="sg">{sign}</span>
       <span className="diff-line-text" data-before-start={beforeStart} data-after-start={afterStart}>
@@ -63,6 +62,7 @@ interface DiffData {
   dels: number
   deleted: string[]
   added: string[]
+  starts: number[]
 }
 
 export function DiffPane({
@@ -97,6 +97,9 @@ export function DiffPane({
   const { ref, zoom } = useContentZoom()
   const [side, setSide] = useState<'before' | 'after'>('after')
   const searchRef = useRef<SearchAdapter | null>(null)
+  const navigateRef = useRef<((index: number) => void) | null>(null)
+  const [summary, setSummary] = useState<DiffSummary>({ adds: 0, dels: 0, count: 0 })
+  const [change, setChange] = useState(-1)
   const base = editableText(baseline ?? diff?.before ?? ''), work = document?.draft ?? editableText(diff?.after ?? '')
   const search = useDocumentSearch({ root: ref, text: side === 'before' ? base : work, revision: `${mode}:${side}`,
     save: onSave,
@@ -123,22 +126,41 @@ export function DiffPane({
   useEffect(() => { const root = ref.current; return () => clearSearchHighlights(root) }, [])
   const computed: DiffData | null = useMemo(() => {
     if (!diff || diff.binary || diff.tooBig) return null
-    const base = editableText(baseline ?? diff.before), work = document?.draft ?? editableText(diff.after)
+    if (mode === 'split') return { before: [], after: [], rows: [], adds: 0, dels: 0, deleted: [], added: [], starts: [] }
     const before = splitLines(base)
     const after = splitLines(work)
-    if (mode === 'split') {
-      const a = base, b = work
-      const chunks = Chunk.build(Text.of(a.split('\n')), Text.of(b.split('\n')), { scanLimit: 500, timeout: 50 })
-      const adds = chunks.reduce((count, chunk) => count + splitLines(b.slice(chunk.fromB, chunk.toB)).length, 0)
-      const dels = chunks.reduce((count, chunk) => count + splitLines(a.slice(chunk.fromA, chunk.toA)).length, 0)
-      return { before, after, rows: [], adds, dels, deleted: [], added: [] }
-    }
     const rows = lcs(before, after)
     const [adds, dels] = lineStats(rows)
     const deleted = rows.filter((row) => row[0] === 'del').map((row) => row[1])
     const added = rows.filter((row) => row[0] === 'add').map((row) => row[1])
-    return { before, after, rows, adds, dels, deleted, added }
-  }, [diff, document?.draft, baseline, mode])
+    const starts = rows.flatMap(([kind], i) => kind && !rows[i - 1]?.[0] ? [i] : [])
+    return { before, after, rows, adds, dels, deleted, added, starts }
+  }, [diff, work, base, mode])
+  const count = mode === 'split' ? (document && computed ? summary.count : 0) : computed?.starts.length ?? 0
+  useEffect(() => setChange(-1), [base, work, diff?.path, mode])
+  function navigate(direction: number) {
+    if (!count) return
+    const index = change < 0 ? (direction > 0 ? 0 : count - 1) : (change + direction + count) % count
+    setChange(index)
+    if (mode === 'split') navigateRef.current?.(index)
+    else if (computed && ref.current) {
+      ref.current.focus({ preventScroll: true })
+      ref.current.querySelectorAll('.cl')[computed.starts[index]]?.scrollIntoView({ block: 'center', inline: 'start' })
+    }
+  }
+  useEffect(() => {
+    const keydown = (event: KeyboardEvent) => {
+      const root = ref.current
+      if (event.key !== 'F7' || event.isComposing || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey ||
+        !root?.getClientRects().length || root.closest('[inert],.pane:not(.focus)') || window.document.querySelector('dialog[open],[aria-modal=true]') ||
+        (event.target instanceof Element && event.target.closest('.xterm,.settings,input,textarea'))) return
+      event.preventDefault()
+      event.stopPropagation()
+      navigate(event.shiftKey ? -1 : 1)
+    }
+    window.addEventListener('keydown', keydown, true)
+    return () => window.removeEventListener('keydown', keydown, true)
+  })
 
   if (!diff) {
     return (
@@ -161,7 +183,8 @@ export function DiffPane({
   }
   const data = computed
   if (!data) return null
-  const { before, after, rows, adds, dels, deleted, added } = data
+  const { before, after, rows, deleted, added } = data
+  const { adds, dels } = mode === 'split' ? summary : data
   let body
   if (mode === 'unified') {
     let delIndex = 0
@@ -184,6 +207,7 @@ export function DiffPane({
           return (
             <Line
               key={index}
+              current={index === data.starts[change]}
               beforeStart={row[0] !== 'add' ? beforeOffsets[row[2]!] : undefined}
               afterStart={row[0] !== 'del' ? afterOffsets[row[3]!] : undefined}
               row={{
@@ -199,7 +223,7 @@ export function DiffPane({
     )
   } else {
     body = (
-      document ? <SplitDiffEditor path={diff.path} before={editableText(baseline ?? diff.before)} after={document.draft} onBefore={onBaseline} onAfter={onEdit} onSave={onSave} onCompose={onCompose} onHistory={onHistory} onBeforeHistory={onBaselineHistory} searchRef={searchRef} searchSide={side} onSearchSide={setSide} /> : null
+      document ? <SplitDiffEditor path={diff.path} before={base} after={work} navigateRef={navigateRef} onSummary={setSummary} onBefore={onBaseline} onAfter={onEdit} onSave={onSave} onCompose={onCompose} onHistory={onHistory} onBeforeHistory={onBaselineHistory} searchRef={searchRef} searchSide={side} onSearchSide={setSide} /> : null
     )
   }
   return (
@@ -213,6 +237,11 @@ export function DiffPane({
         </span>
         <span className="grow" />
         {document && isDirty(document) ? <span className="muted">{t("未保存")}</span> : null}
+        <div className="diff-nav">
+          <button className="ib" aria-label={t("上一处变更")} title={`${t("上一处变更")} (Shift+F7)`} disabled={!count} onClick={() => navigate(-1)}><Icon name="up" /></button>
+          <span aria-live="polite">{change + 1}/{count}</span>
+          <button className="ib search-next" aria-label={t("下一处变更")} title={`${t("下一处变更")} (F7)`} disabled={!count} onClick={() => navigate(1)}><Icon name="up" /></button>
+        </div>
         <div className="diff-actions">
           <button className="ib" aria-label={t("保存文件")} title={document?.saving ? t("保存中…") : t("保存文件")} aria-busy={document?.saving || undefined} disabled={!document || document.saving || document.replacing} onClick={onSave}><Icon name="save" /></button>
           <RadioGroup.Root className="diff-modes" aria-label={t("视图")} orientation="horizontal" value={mode} onValueChange={(value) => onMode(value as typeof mode)} onKeyDown={activateRadioOnEnter}>

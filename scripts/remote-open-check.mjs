@@ -137,6 +137,24 @@ try {
     fs.writeFileSync(path.join(localProject, 'image.svg'), svg.replace('fill="green"', 'fill="blue"'))
     const updatedUrl = await page.evaluate(() => window.awb.previewUrl('p', 'image.svg'))
     assert.ok((await (await fetch(updatedUrl)).text()).includes('fill="blue"'), 'Fresh preview requests must notice external edits')
+    for (const name of ['sales.xlsx', 'two-slides.pptx', 'green.mp4']) {
+      const original = fs.readFileSync(path.join('scripts/fixtures', name))
+      fs.writeFileSync(path.join(localProject, name), original)
+      const before = downloaded
+      const url = await page.evaluate(async name => {
+        const file = await window.awb.gitRead('p', name)
+        if (!file.binary || !file.assetToken) throw new Error('Missing remote preview snapshot')
+        return window.awb.previewUrl('p', name, undefined, file.assetToken)
+      }, name)
+      const response = await fetch(url)
+      assert.deepEqual(Buffer.from(await response.arrayBuffer()), original)
+      if (name === 'green.mp4') {
+        const range = await fetch(url, { headers: { Range: 'bytes=4-7' } })
+        assert.equal(range.status, 206)
+        assert.equal(await range.text(), 'ftyp')
+      }
+      assert.ok(downloaded - before < original.length + 1024, 'Reuse the first remote read for preview and seeking')
+    }
     const largePath = path.join(localProject, 'large.txt')
     fs.writeFileSync(largePath, 'x'.repeat(9_999_999))
     const large = await page.evaluate(() => window.awb.gitRead('p', 'large.txt'))

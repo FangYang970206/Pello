@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, use
 import { getLanguage, setLanguage, subscribeLanguage, t } from '../shared/i18n'
 import type { AgentInfo, Database, FileDiff, GitPanel, Host, Settings, SettingsSection, ShellKind, TerminalLibraryChange, TerminalLibraryEntry, ThemeName, TreeEntry, TreeNode, WorkSession } from '../shared/types'
 import { legacySessionId, sessionOf, workspaceKey } from '../shared/work-sessions'
+import { AgentNotices } from './AgentNotices'
 import { terminalLibraryChildren, terminalLibraryDescendants } from '../shared/terminal-library'
 import { PRESETS, SHELL_AGENT, cmdline, hostDisplayName, resolveAgent, shellLabel, uid } from '../shared/types'
 import { Icon } from './icons'
@@ -997,6 +998,24 @@ export function App() {
     setActiveMap((map) => ({ ...map, [scope]: id }))
   }
 
+  const terminalNavigation = useRef(0)
+  async function openTerminalFile(tab: TermTab, file: import('./terminal-file').TerminalFile) {
+    const target = tab.context?.id ?? tab.projectId
+    const request = ++terminalNavigation.current
+    const current = () => {
+      const source = tabsRef.current.find((item) => item.id === tab.id)
+      return request === terminalNavigation.current && source?.type === 'term' && source.context?.id === tab.context?.id &&
+        projectIdRef.current === tab.projectId && currentWorkspace(tab.projectId) === scope && activeMapRef.current[scope] === tab.id &&
+        !document.querySelector('#workspace[inert],dialog[open],[aria-modal=true]')
+    }
+    try {
+      const rel = await window.awb.terminalFile(target, file.path)
+      if (!current()) return
+      const location = file.line ? { line: file.line, column: file.column || 1, query: '', sensitive: true, id: uid('location') } : undefined
+      openFile(rel, undefined, location, target)
+    } catch (error) { if (current()) toast(String(error), true) }
+  }
+
   function openSnippet(entry: Extract<TerminalLibraryEntry, { kind: 'text' }>) {
     if (!project || projectIdRef.current !== project.id || currentWorkspace(project.id) !== scope) return
     const existing = openedDocument('file', entry.id, SNIPPET_DOCUMENT_TARGET)
@@ -1381,6 +1400,7 @@ export function App() {
                   onSelect={selectTab}
                   onRenameTerm={renameTerm}
                   onNavigateFile={(path, anchor, targetId) => openFile(path, anchor, undefined, targetId)}
+                  onTerminalFile={openTerminalFile}
                   onSplitTab={async (id) => {
                     const tab = tabs.find((tab) => tab.id === id)
                     if (!tab) throw new Error(t("标签已关闭"))
@@ -1614,6 +1634,13 @@ export function App() {
           />
         ) : null}
       </div>
+      <AgentNotices onSelect={selectTab} blocked={!!modal} label={(id) => {
+        const term = tabs.find((tab): tab is TermTab => tab.type === 'term' && tab.id === id)
+        if (!term) return
+        return [db?.projects.find(item => item.id === term.projectId)?.name,
+          workSessions[term.projectId]?.find(item => item.id === sessionOf(term))?.name,
+          term.name || agents.find(item => item.id === (term.agentKind || term.kind))?.name || term.kind].filter(Boolean).join(' · ')
+      }} />
       <div id="toasts" aria-live="polite">
         {toasts.map((item) => (
           <div key={item.id} className={`toast ${item.bad ? 'bad' : ''}`}>

@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState, type CSSProperties } from 'react'
-import { createPortal } from 'react-dom'
+import { createPortal, flushSync } from 'react-dom'
 import { t } from '../shared/i18n'
 import { Icon } from './icons'
 import { isZoomWheel, usePreviewWheel } from './usePreviewWheel'
@@ -18,6 +18,17 @@ export function MarkdownImagePreview({ image, onClose }: { image: MarkdownImage;
   const pressedBlank = useRef(false)
   const [scale, setScale] = useState(1)
   const zoom = (direction: number) => setScale((value) => Math.max(.25, Math.min(4, value + direction * .125)))
+  const zoomAt = (direction: number, x: number, y: number) => {
+    const img = ref.current?.querySelector('img')
+    const viewport = img?.parentElement
+    if (!img || !viewport) return
+    const before = img.getBoundingClientRect()
+    if (!before.width || !before.height) return
+    flushSync(() => zoom(direction))
+    const after = img.getBoundingClientRect()
+    viewport.scrollBy(after.left - x + (x - before.left) * after.width / before.width,
+      after.top - y + (y - before.top) * after.height / before.height)
+  }
   useLayoutEffect(() => {
     const dialog = ref.current!
     dialog.showModal()
@@ -30,7 +41,7 @@ export function MarkdownImagePreview({ image, onClose }: { image: MarkdownImage;
     if (!isZoomWheel(event)) return
     event.preventDefault()
     event.stopPropagation()
-    zoom(event.deltaY < 0 ? 1 : -1)
+    zoomAt(event.deltaY < 0 ? 1 : -1, event.clientX, event.clientY)
   })
 
   return createPortal(<dialog ref={ref} className="markdown-image-preview" aria-label={t("图片预览")}
@@ -48,6 +59,7 @@ export function MarkdownImagePreview({ image, onClose }: { image: MarkdownImage;
     }}
     onClick={(event) => {
       event.stopPropagation()
+      if (event.ctrlKey && event.target instanceof HTMLImageElement) zoomAt(event.shiftKey ? -1 : 1, event.clientX, event.clientY)
       if (pressedBlank.current && !(event.target as Element).closest('img, button')) onClose()
       pressedBlank.current = false
     }}>

@@ -140,6 +140,13 @@ try {
   await page.waitForFunction(() => document.querySelectorAll('[data-term=s] .terminal-hit[data-pinned=true]').length === 0)
   await page.evaluate(() => window.awb.ptyWrite('s', 'MOUSE_ON'))
   await page.waitForFunction(() => window.__awbGeometry('s').mouse !== 'none')
+  const pasteStart = fs.readFileSync(log).length
+  await app.evaluate(({ clipboard }) => clipboard.writeText('粘贴🚀\nsecond'))
+  await host.locator('.xterm-screen').click({ button: 'right', modifiers: ['Control'] })
+  assert.equal(await host.locator('.terminal-context-menu').count(), 0, 'Ctrl+right click bypasses the terminal menu')
+  await expect.poll(() => fs.readFileSync(log).subarray(pasteStart).toString()).toBe('\x1b[200~粘贴🚀\rsecond\x1b[201~')
+  await page.waitForTimeout(120)
+  assert.equal(fs.readFileSync(log).subarray(pasteStart).toString(), '\x1b[200~粘贴🚀\rsecond\x1b[201~')
   await seedClipboard()
   const plainClickStart = fs.readFileSync(log).length
   await host.locator('.xterm-screen').click()

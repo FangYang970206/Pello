@@ -9,11 +9,15 @@ import { TerminalHighlights } from './TerminalHighlights'
 import { terminalMatches, type TerminalHighlight } from './terminal-matches'
 import { HIGHLIGHT_COLORS, TerminalContextMenu, type TerminalMenuState } from './TerminalContextMenu'
 import { installTerminalMouse } from './terminal-mouse'
+import type { TerminalFile } from './terminal-file'
 
-export function useTerminalSearch({ root, terminal, id, visible, focused }: {
+export function useTerminalSearch({ root, terminal, id, visible, focused, onOpenFile }: {
   root: RefObject<HTMLDivElement | null>; terminal: RefObject<Terminal | null>
   id: string; visible: boolean; focused: boolean
+  onOpenFile: (file: TerminalFile) => void
 }) {
+  const openFile = useRef(onOpenFile)
+  openFile.current = onOpenFile
   const [open, setOpen] = useState(false), [query, setQuery] = useState(''), [sensitive, setSensitive] = useState(false)
   const [highlighted, setHighlighted] = useState<TerminalHighlight[]>([]), [error, setError] = useState('')
   const [context, setContext] = useState<TerminalMenuState | null>(null)
@@ -43,7 +47,7 @@ export function useTerminalSearch({ root, terminal, id, visible, focused }: {
     const search = new SearchAddon()
     term.loadAddon(search)
     finder.current = search
-    const stopMouse = installTerminalMouse(term, (reason) => setError(String(reason)))
+    const stopMouse = installTerminalMouse(term, (reason) => setError(String(reason)), (file) => openFile.current(file))
     return () => {
       pending.current++
       stopMouse()
@@ -97,15 +101,16 @@ export function useTerminalSearch({ root, terminal, id, visible, focused }: {
   const dismissMenu = (restore = true) => { setContext(null); if (restore) terminal.current?.focus() }
   async function action(command: string) {
     const term = terminal.current
-    if (!term || !context) return
-    const selection = context.selection, operation = ++pending.current
+    if (!term || !available() || (!context && command !== 'paste')) return
+    const selection = context?.selection ?? '', operation = ++pending.current
     setContext(null)
     try {
       setError('')
       if (command === 'copy') await navigator.clipboard.writeText(selection)
       if (command === 'paste') {
         const text = await navigator.clipboard.readText()
-        if (operation === pending.current && terminal.current === term) term.paste(text)
+        if (operation !== pending.current || terminal.current !== term || !document.hasFocus() || !available()) return
+        if (text) term.paste(text)
       }
       if (command === 'select-all') term.selectAll()
       if (command === 'search') { show(selection); return }
@@ -116,7 +121,7 @@ export function useTerminalSearch({ root, terminal, id, visible, focused }: {
     } catch (reason) { if (operation === pending.current) setError(String(reason)) }
   }
   const count = !query ? '0 / 0' : result.resultCount ? `${Math.max(0, result.resultIndex + 1)} / ${result.resultCount}` : t("无匹配")
-  return { menu, panel: <>
+  return { menu, paste: () => { void action('paste') }, panel: <>
     <TerminalHighlights terminal={terminal} query={open ? query : ''} pinned={highlighted} sensitive={sensitive} visible={visible} />
     {context ? <TerminalContextMenu state={context} highlighted={!!highlighted.length} selectedColor={highlighted.find((item) => item.text === context.selection)?.color} onAction={(command) => { void action(command) }} onClose={dismissMenu} /> : null}
     {open ? <div className="document-search terminal-search" role="search" aria-label={t("终端搜索")} onContextMenu={(event) => event.stopPropagation()}>

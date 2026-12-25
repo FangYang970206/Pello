@@ -9,6 +9,7 @@ let queue: Promise<unknown> = Promise.resolve()
 const pending = new Map<string, Promise<string>>()
 const cache = new Map<string, string>()
 let cacheSize = 0
+let queuedChars = 0
 let generation = 0
 
 export class DiagramCancelled extends Error {}
@@ -22,6 +23,7 @@ export function disposeDiagramRenderer(): void {
 export function cancelDiagramRenderer(): void {
   generation++
   pending.clear()
+  queuedChars = 0
   resetRenderer()
 }
 
@@ -58,7 +60,9 @@ export function renderMermaid(owner: BrowserWindow, source: string): Promise<str
   if (existing) { cache.delete(key); cache.set(key, existing); return Promise.resolve(existing) }
   const running = pending.get(key)
   if (running) return running
-  if (pending.size >= 24) return Promise.reject(new Error(t("图表渲染繁忙，请稍后重试")))
+  // Preserve the previous worst-case source budget while admitting more small diagrams.
+  if (pending.size >= 256 || queuedChars + source.length > 2_400_000) return Promise.reject(new Error(t("图表渲染繁忙，请稍后重试")))
+  queuedChars += source.length
   const requestedGeneration = generation
   const task: Promise<string> = queue.then(async () => {
     if (requestedGeneration !== generation) throw new DiagramCancelled(t("图表渲染已取消"))
@@ -81,7 +85,12 @@ export function renderMermaid(owner: BrowserWindow, source: string): Promise<str
       if (requestedGeneration !== generation) throw new DiagramCancelled(t("图表渲染已取消"))
       throw error
     } finally { clearTimeout(timer) }
-  }).finally(() => { if (pending.get(key) === task) pending.delete(key) })
+  }).finally(() => {
+    if (pending.get(key) === task) {
+      pending.delete(key)
+      queuedChars -= source.length
+    }
+  })
   pending.set(key, task)
   queue = task.catch(() => {})
   return task

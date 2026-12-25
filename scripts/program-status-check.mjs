@@ -3,8 +3,7 @@ import fs from 'node:fs'
 import ts from 'typescript'
 import { loadTypeScript } from './fixtures/load-ts.mjs'
 
-const source = fs.readFileSync(new URL('../src/main/program-status.ts', import.meta.url), 'utf8')
-const { ProgramStatus } = await import(`data:text/javascript;base64,${Buffer.from(ts.transpile(source, { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext })).toString('base64')}`)
+const { ProgramStatus, AgentTurn } = await loadTypeScript(new URL('../src/main/program-status.ts', import.meta.url))
 const sequences = ['\x1b]7501;state=working:app=codex\x1b\\', '\x1b]7501;state=blocked:app=claude-code\x07', '\x1b]7501;state=done:app=pi\x1b\\', '\x1b]9;4;3\x07', '\x1b]9;4;0\x07']
 for (const [index, sequence] of sequences.entries()) {
   for (let at = 0; at <= sequence.length; at++) {
@@ -14,6 +13,19 @@ for (const [index, sequence] of sequences.entries()) {
   }
 }
 const parser = new ProgramStatus()
+const turn = new AgentTurn()
+const observe = (sequence, agent = 'probe') => parser.push(sequence).reports.filter(report => turn.update(agent, report)).length
+const status = state => '\x1b]7501;state=' + state + '\x07'
+assert.equal(observe(status('idle') + status('done')), 0)
+for (const state of ['blocked', 'error', 'clear']) assert.equal(observe(status('working') + status(state) + status('idle')), 0)
+assert.equal(observe(status('working') + status('done') + status('idle')), 1)
+assert.equal(observe(status('working') + status('idle')), 1)
+assert.equal(observe(status('working') + status('done'), null), 0)
+assert.equal(observe('\x1b]9;4;3\x07\x1b]9;4;0\x07'), 1)
+assert.equal(observe('\x1b]9;4;3\x07\x1b]9;4;2\x07\x1b]9;4;0\x07'), 0)
+assert.equal(observe(status('working')), 0)
+turn.reset()
+assert.equal(observe(status('done')), 0)
 assert.equal(parser.push('\x1b]7501;?\x1b\\').queries, 1)
 assert.equal(parser.push('\x1b]7501;state=working:id=child:app=claude-code\x07').states.length, 0)
 assert.deepEqual(parser.push('\x1b]7501;state=clear\x07').states, ['clear'])
@@ -55,7 +67,7 @@ try {
     assert.deepEqual(await response.json(), {})
   }
   assert.deepEqual(reports, [
-    { state: 'waiting', sessionId: 'session-42' }, { state: 'working' }, { state: 'waiting' }, { state: 'working' }, { state: 'waiting' }, { state: 'clear' }
+    { state: 'waiting', sessionId: 'session-42' }, { state: 'working' }, { state: 'waiting' }, { state: 'working' }, { state: 'waiting', completed: true }, { state: 'clear' }
   ])
   const url = lifecycle.settings.hooks.Stop[0].hooks[0].url
   assert.equal((await fetch(url)).status, 404)
