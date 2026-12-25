@@ -128,8 +128,11 @@ try {
   await page.getByRole('cell', { name: '华北' }).waitFor()
   assert.equal(fs.readFileSync(file('地区.CSV'), 'utf8'), csv)
   await page.getByRole('button', { name: '源码模式' }).click()
+  const unsavedCsv = page.getByRole('tab').filter({ hasText: '地区.CSV' }).getByRole('img', { name: '有未保存的更改' })
+  await unsavedCsv.waitFor({ state: 'attached' })
   await editor.press('Control+s')
-  await page.waitForFunction(async () => (await window.awb.gitRead('p', '地区.CSV')).text.includes('华北'))
+  // Wait for the save to finish before opening the file again. A reader can block a Windows rename.
+  await unsavedCsv.waitFor({ state: 'detached' })
   assert.equal(fs.readFileSync(file('地区.CSV'), 'utf8'), '\uFEFF地区,数字\r\n华北,3')
   await page.click('[data-a=settings]')
   await page.click('[data-a=sec][data-id=general]')

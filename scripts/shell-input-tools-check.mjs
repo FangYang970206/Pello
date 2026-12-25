@@ -111,10 +111,16 @@ try {
   const search = page.getByRole('search').getByRole('textbox', { name: '搜索内容' })
   assert.deepEqual(await modes.getByRole('radio').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('aria-label'))), ['文件', '变更', '搜索内容', '常用文本'])
   const changesMode = modes.getByRole('radio', { name: '变更', exact: true })
-  await changesMode.press('ArrowRight')
-  await page.waitForFunction((node) => node === document.activeElement && node.getAttribute('aria-checked') === 'true', await searchMode.elementHandle())
-  await page.keyboard.press('ArrowRight')
-  await page.waitForFunction((node) => node === document.activeElement && node.getAttribute('aria-checked') === 'true', await snippetsMode.elementHandle())
+  await changesMode.focus()
+  for (const mode of [searchMode, snippetsMode]) {
+    // Radix defers focus and selects the radio while the arrow key is down.
+    await page.keyboard.down('ArrowRight')
+    try {
+      await page.waitForFunction((node) => node === document.activeElement && node.getAttribute('aria-checked') === 'true', await mode.elementHandle())
+    } finally {
+      await page.keyboard.up('ArrowRight')
+    }
+  }
   await changesMode.click()
   await snippetsMode.press('Enter')
   assert.equal(await snippetsMode.getAttribute('aria-checked'), 'true')
