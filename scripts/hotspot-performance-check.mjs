@@ -149,6 +149,20 @@ if (!baseline) {
   const large = Array.from({ length: 20000 }, (_, index) => `large ${index}`), changed = [...large]; changed[1] = 'changed'
   const rows = lcs(large, changed)
   assert.equal(rows.length, 20001); assert.deepEqual(rows.at(-1), ['', 'large 19999', 19999, 19999])
+  const { unifiedDiff } = load('src/renderer/unified-diff.ts')
+  const source = Array.from({ length: 60000 }, (_, i) => `unique ${i}`)
+  const revised = [...source, 'appended']
+  revised[0] = source[0xd800] // Different lines that share a compact diff token.
+  revised[30000] = 'middle'
+  const comparison = unifiedDiff(source.join('\n'), revised.join('\n'))
+  assert.deepEqual([comparison.adds, comparison.dels, comparison.starts.length], [3, 2, 3])
+  assert.equal(comparison.rowAt(comparison.starts[2]).row.text, 'appended')
+  for (const [side, lines] of [['before', source], ['after', revised]]) {
+    const offset = lines.slice(0, 30000).join('\n').length + 1
+    const hit = comparison.rowAt(comparison.searchRow(side, offset))
+    assert.equal(hit.row.text, lines[30000])
+    assert.equal(hit[side + 'Start'], offset)
+  }
 }
 const output = path.resolve(`output/performance/hotspots-${baseline ? 'before' : 'after'}.json`)
 fs.mkdirSync(path.dirname(output), { recursive: true }); fs.writeFileSync(output, JSON.stringify(report, null, 2))

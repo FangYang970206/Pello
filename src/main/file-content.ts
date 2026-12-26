@@ -72,7 +72,7 @@ const oversizedFile = (): FileContent => ({ text: '', binary: false, missing: fa
 
 async function readLocal(cwd: string, rel: string): Promise<FileContent> {
   try {
-    const result = await readLocalBytes(cwd, rel, 2_000_000)
+    const result = await readLocalBytes(cwd, rel, MAX_DOCUMENT_BYTES)
     return result.bytes ? decodeFile(result.bytes) : oversizedFile()
   } catch { return missingFile() }
 }
@@ -80,7 +80,7 @@ async function readLocal(cwd: string, rel: string): Promise<FileContent> {
 async function readRemote(target: Target, rel: string): Promise<FileContent> {
   rel = cleanRelative(rel)
   try {
-    return decodeFile(await readRemoteBytes(target, rel, 2_000_000))
+    return decodeFile(await readRemoteBytes(target, rel, MAX_DOCUMENT_BYTES))
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code
     if (code === 'ENOENT') return missingFile()

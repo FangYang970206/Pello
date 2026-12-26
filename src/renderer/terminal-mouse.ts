@@ -105,6 +105,16 @@ export function installTerminalMouse(term: Terminal, onClipboardError: (reason: 
   }
 
   element.addEventListener('mousedown', start, { capture: true, signal: lifetime.signal })
+  // At fractional DPI xterm 5.5 can ignore a real scroll after rounding a
+  // programmatic scrollTop. Once the thumb hits bottom no further scroll event
+  // fires. Check after xterm handles the wheel, only for local scrollback.
+  const viewport = element.querySelector<HTMLElement>('.xterm-viewport')!
+  element.addEventListener('wheel', (event) => {
+    if (event.deltaY <= 0 || term.modes.mouseTrackingMode !== 'none') return
+    const buffer = term.buffer.active
+    if (buffer.type !== 'normal' || buffer.viewportY >= buffer.baseY) return
+    if (viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop <= 1) term.scrollToBottom()
+  }, { passive: true, signal: lifetime.signal })
   const screen = element.querySelector<HTMLElement>('.xterm-screen')!
   let pointer: MouseEvent | undefined
   const updatePointer = (event: MouseEvent | KeyboardEvent) => {

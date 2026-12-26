@@ -68,8 +68,7 @@ try {
   finally { Date.now = originalNow; clearAssetSnapshots() }
   const { gitDiff } = await loadTypeScript(new URL('../src/main/git.ts', import.meta.url), (source) => {
     const start = source.indexOf('export async function gitDiff('), end = source.indexOf('export async function gitDiscard(', start)
-    return `const MAX_DIFF = 250000
-const cleanRelative = (path: string) => path
+    return `const cleanRelative = (path: string) => path
 const owningRepository = async (target: object, relative: string) => ({ target, relative })
 const showHead = async () => 'base'
 const readDiffFile = async () => ({ text: '', missing: false, binary: false, tooBig: true })

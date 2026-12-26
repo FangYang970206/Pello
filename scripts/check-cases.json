@@ -98,6 +98,7 @@
     "file-tab-refresh-check",
     "reading-workspace-check",
     "terminal-layout-check",
+    "terminal-resume-check",
     "temporary-sessions-check",
     "workspace-split-check",
     "editor-groups-check",

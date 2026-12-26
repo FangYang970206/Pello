@@ -478,7 +478,7 @@ export const en: Record<string, string> = {
   "用户": "User",
   "正在读取差异…": "Reading diff…",
   "无法比较二进制文件": "Cannot compare binary files",
-  "文件较大，已跳过逐行对比": "File is too large for a line-by-line comparison",
+  "比较基准或工作区文件超过 10 MB，无法逐行对比": "The baseline or working file exceeds the 10 MB limit for line-by-line comparison",
   "正在读取可编辑内容…": "Loading editable content…",
   "未保存": "Unsaved",
   "保存文件": "Save file",

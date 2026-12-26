@@ -2,28 +2,57 @@ import { Change, diff, type MergeView } from '@codemirror/merge'
 import { Decoration, EditorView } from '@codemirror/view'
 import type { Line, Range } from '@codemirror/state'
 
-// Compare whole lines first so a long run of replacements cannot swallow
-// the unchanged lines between two independent revert controls.
-export function lineChanges(a: string, b: string): readonly Change[] {
+// CodeMirror's bounded diff works on UTF-16 units. Keep one non-surrogate
+// token per line even for very large files, and verify every candidate
+// match against the original lines before treating it as unchanged.
+export function lineEdits(a: string[], b: string[]): Change[] {
   const ids = new Map<string, number>()
+  function token(line: string) {
+    if (!ids.has(line)) ids.set(line, ids.size % 0xd800)
+    return String.fromCharCode(ids.get(line)!)
+  }
+  // Allow a scan across the full line range even for sparse changes far
+  // apart. Retain the time budget for unrelated or heavily rewritten files.
+  const scanLimit = Math.max(2000, Math.ceil(Math.min(a.length, b.length) / 8) + 2)
+  const edits = diff(a.map(token).join(''), b.map(token).join(''), { scanLimit, timeout: 40 })
+  const result: Change[] = []
+  let left = 0, right = 0
+  function checkAligned(fromA: number, fromB: number, toA: number) {
+    for (let i = fromA, j = fromB; i < toA; i++, j++) {
+      if (a[i] !== b[j]) continue
+      if (left < i || right < j) result.push(new Change(left, i, right, j))
+      left = i + 1
+      right = j + 1
+    }
+  }
+  for (const edit of edits) {
+    checkAligned(left, right, edit.fromA)
+    // The scan budget may group a dense replacement into one edit. Keep
+    // unchanged rows inside an aligned block available for navigation.
+    if (edit.toA - edit.fromA === edit.toB - edit.fromB) checkAligned(edit.fromA, edit.fromB, edit.toA)
+    if (left < edit.toA || right < edit.toB) result.push(new Change(left, edit.toA, right, edit.toB))
+    left = edit.toA
+    right = edit.toB
+  }
+  checkAligned(left, right, a.length)
+  if (left < a.length || right < b.length) result.push(new Change(left, a.length, right, b.length))
+  return result
+}
+
+export function lineChanges(a: string, b: string): readonly Change[] {
   function index(text: string) {
-    const offsets = [0], tokens: string[] = []
+    const offsets = [0], lines: string[] = []
     for (let from = 0; from < text.length;) {
       const newline = text.indexOf('\n', from)
       const end = newline < 0 ? text.length : newline + 1
-      const line = text.slice(from, end)
-      if (!ids.has(line)) ids.set(line, ids.size)
-      tokens.push(String.fromCharCode(ids.get(line)!))
+      lines.push(text.slice(from, end))
       offsets.push(end)
       from = end
     }
-    return { tokens: tokens.join(''), offsets }
+    return { lines, offsets }
   }
   const left = index(a), right = index(b)
-  const budget = { scanLimit: 2000, timeout: 40 }
-  // One token must be exactly one UTF-16 unit, outside the surrogate range.
-  if (ids.size > 0xd800) return diff(a, b, budget)
-  return diff(left.tokens, right.tokens, budget).map(c =>
+  return lineEdits(left.lines, right.lines).map(c =>
     new Change(left.offsets[c.fromA], left.offsets[c.toA], right.offsets[c.fromB], right.offsets[c.toB]))
 }
 

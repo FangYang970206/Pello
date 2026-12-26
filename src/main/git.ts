@@ -4,6 +4,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 import { t } from '../shared/i18n'
 import type { FileContent, FileDiff, GitFile, GitPanel, PathCheck } from '../shared/types'
+import { MAX_DOCUMENT_BYTES } from '../shared/types'
 import { bashQuote, isAbsPath, joinPath, psQuote } from './platform'
 import { readDiffFile, readFile, writeFile } from './file-content'
 import { cleanRelative, inside, run, type Target } from './project-paths'
@@ -12,7 +13,6 @@ import { remoteGitProgram, repositoryBatchProgram } from './remote-git'
 import { gitIgnoredDirectories, gitUntrackedArguments, isGitIgnoredDirectory } from './git-status-rules'
 
 const exec = promisify(execFile)
-const MAX_DIFF = 250_000
 
 function gitBin(target: Target, args: string[]): string {
   if (target.platform === 'linux') return ['python3', '-c', remoteGitProgram(), target.cwd, ...args].map(bashQuote).join(' ')
@@ -302,28 +302,36 @@ async function isRepo(target: Target): Promise<boolean> {
   }
 }
 
-async function showHead(target: Target, rel: string): Promise<string> {
+async function showHead(target: Target, rel: string): Promise<string | null> {
+  const object = `HEAD:${rel}`
+  let size: string
   try {
-    return await git(target, ['show', `HEAD:${rel}`])
+    size = await git(target, ['cat-file', '-s', object])
   } catch {
+    // A staged addition (including an unborn branch) has no HEAD blob.
     return ''
   }
+  // Check before transfer: a large deleted file can exceed the Git output
+  // buffer even when there is no worktree file left to check.
+  if (Number(size) > MAX_DOCUMENT_BYTES) return null
+  const text = await git(target, ['show', object])
+  return Buffer.byteLength(text) > MAX_DOCUMENT_BYTES ? null : text
 }
 
 export async function gitDiff(target: Target, rel: string, untracked: boolean): Promise<FileDiff> {
   rel = cleanRelative(rel)
   const owner = await owningRepository(target, rel)
   const st: GitFile['st'] = untracked ? 'A' : 'M'
-  const head = untracked ? '' : await showHead(owner.target, owner.relative)
   const work = await readDiffFile(target, rel)
-  if (work.binary) return { path: rel, st, before: '', after: '', binary: true, tooBig: false }
-  const before = head
-  const after = work.missing ? '' : work.text
-  const fileSt: GitFile['st'] = work.missing && !untracked ? 'D' : untracked ? 'A' : 'M'
-  if (work.tooBig || before.length + after.length > MAX_DIFF) {
+  const fileSt = work.missing && !untracked ? 'D' : st
+  const before = untracked || work.binary || work.tooBig ? '' : await showHead(owner.target, owner.relative)
+  if (work.tooBig || before === null) {
     return { path: rel, st: fileSt, before: '', after: '', binary: false, tooBig: true }
   }
-  return { path: rel, st: fileSt, before, after, binary: false, tooBig: false }
+  if (work.binary || before.slice(0, 8000).includes('\0')) {
+    return { path: rel, st: fileSt, before: '', after: '', binary: true, tooBig: false }
+  }
+  return { path: rel, st: fileSt, before, after: work.missing ? '' : work.text, binary: false, tooBig: false }
 }
 
 export async function gitDiscard(target: Target, rel: string, untracked: boolean): Promise<void> {

@@ -167,6 +167,16 @@ echo 'class Source {}' > deep/Source.java
     assert.equal(filtered.untracked['repo-1/tracked.class'], false)
     await checkExclusions(directory + '/repo-1/deep', { visible: ['Source.java'], excluded: ['.local/b.txt', 'Foo.class'] })
     console.log('PASS SSH batch and scoped Git status apply default exclusions, keep tracked changes and prune repository discovery')
+    wsl(`cd ${directory}/repo-1/deep
+python3 -c "print('远程文件' * 180000)" > large.txt
+git add large.txt
+git -c user.name=Fixture -c user.email=user@example.invalid commit -qm 'large baseline' -- large.txt
+echo modified >> large.txt`)
+    const large = await page.evaluate(() => window.awb.gitDiff('remote', 'large.txt', false))
+    assert.equal(large.tooBig, false)
+    assert.ok(large.before === '远程文件'.repeat(180000) + '\n')
+    assert.ok(large.after === large.before + 'modified\n')
+    console.log('PASS SSH comparison preserves both UTF-8 versions over 2 MB in a repository subdirectory')
   }
 } finally {
   await app?.close()
