@@ -10,6 +10,8 @@ export function savedTerminal(tab: TermTab): SavedTerm {
 export const activeAgentKind = (tab: TermTab) => tab.agentKind === undefined ? (tab.kind === 'shell' ? null : tab.kind) : tab.agentKind
 
 export function terminalStatus(tab: TermTab) {
+  if (tab.waking) return { color: 'busy', label: t("正在重新连接…"), state: 'starting', activity: 'sleeping', spinning: true }
+  if (tab.sleeping) return { color: 'sleeping', label: t("已休眠"), state: 'sleeping', activity: 'sleeping', spinning: false }
   const agent = activeAgentKind(tab)
   if (!agent && tab.state !== 'failed' && tab.state !== 'exited') return { color: 'inactive', label: tab.state === 'running' ? t("Shell · 正在执行") : t("Shell · 空闲"), state: 'not-started', activity: 'shell', spinning: false }
   if (tab.state === 'running' && !tab.inputReady) return { color: 'busy', label: t("正在运行"), state: 'running', activity: 'running', spinning: true }

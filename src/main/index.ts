@@ -8,6 +8,7 @@ import { app, BrowserWindow, ipcMain, nativeTheme, shell } from 'electron'
 import fs from 'node:fs'
 import path from 'node:path'
 import type { Settings } from '../shared/types'
+import { agentMemory } from './agent-memory'
 import { db, saveSettings } from './store'
 import { popupNativeMenu } from './native-context-menu'
 import { workbenchTheme } from '../shared/themes'
@@ -176,6 +177,7 @@ function registerIpc(): void {
   shutdown.register()
   ipcMain.handle('db:settings', (_e, settings: Settings) => {
     const next = saveSettings(settings)
+    agentMemory.configure(next.settings.agentMemory)
     automaticUpdates.setEnabled(next.settings.autoCheckUpdates)
     broadcastTheme(settings.theme)
     return next
@@ -190,6 +192,7 @@ function registerIpc(): void {
   transfers.registerIpc()
   searches.registerIpc()
   registerWorkbenchMenus(projectTargets, () => win)
+  agentMemory.configure(db().settings.agentMemory)
   registerTerminalIpc(() => win, () => shutdown.closing)
   ipcMain.handle('win:min', () => win?.minimize())
   ipcMain.handle('win:max', () => {

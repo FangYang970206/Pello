@@ -1,5 +1,5 @@
 type Activity = 'working' | 'waiting' | 'clear'
-type ProgramReport = { state: Activity; app?: string; sessionId?: string; protocol: 'program' | 'progress'; completed?: boolean }
+type ProgramReport = { reason?: string; state: Activity; app?: string; sessionId?: string; protocol: 'program' | 'progress'; completed?: boolean }
 
 /** Arm only on a foreground Agent's explicit work signal. Consume it once. */
 export class AgentTurn {
@@ -53,7 +53,8 @@ export class ProgramStatus {
         // Child-agent reports must not replace the foreground agent's state.
         if (fields.id || fields.parent) continue
         const state = fields.state === 'working' ? 'working' : ['idle', 'blocked', 'done', 'error'].includes(fields.state) ? 'waiting' : fields.state === 'clear' ? 'clear' : undefined
-        if (state) { states.push(state); reports.push({ state, app: fields.app, sessionId: fields.session, protocol: 'program', completed: fields.state === 'done' || fields.state === 'idle' }) }
+        if (state) { states.push(state); reports.push({ state, reason: fields.state, app: fields.app, sessionId: fields.session, protocol: 'program', completed: fields.state === 'done' || fields.state === 'idle' }) }
+        else reports.push({ state: 'clear', reason: 'unknown', protocol: 'program' })
       } else {
         const state = sequence.slice(prefixes[1].length).split(';')[0]
         if (['1', '3'].includes(state)) { states.push('working'); reports.push({ state: 'working', protocol: 'progress' }) }

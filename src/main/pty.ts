@@ -9,7 +9,9 @@ import * as pty from 'node-pty'
 import type { EnvVar, Executor, ProcState, PtyStateEvent, ShellKind } from '../shared/types'
 import { cmdline, PRESETS } from '../shared/types'
 import { effectiveExecutor, executorTemplate, isConfiguredLaunch, submittedCustomAgent } from '../shared/executor'
-import { db } from './store'
+import { db, mutate } from './store'
+import { AgentActivity, agentMemory } from './agent-memory'
+import { isolatedAgent, nativeSleepKey } from './agent-memory-native'
 import { discoverLocalShells } from './local-shells'
 import { cmdTerminalEnvironment, OscStrip } from './osc'
 import { TerminalContextTracker } from './terminal-context'
@@ -21,7 +23,7 @@ import { agentResumeCommand, customResumeCommand, validAgentSession, terminalSes
 import { createCodexThread } from './codex-session'
 import { encodeRemoteEnv, ExecutorLogRedactor, packExecutorEnv, receiveRemoteEnv, redactExecutorOutput, REMOTE_ENV_APPLIED, REMOTE_ENV_READY } from './executor-env'
 import { machine } from './executor-templates'
-import { flushTerminalRecording, loadTerminalHistory, recordTerminalOutput } from './terminal-history'
+import { flushTerminalRecording, loadTerminalHistory, recordTerminalOutput, saveTerminalHistory } from './terminal-history'
 import { legacyConversations, matchLegacyConversation } from './legacy-agent-session'
 import { needsSshClient, passwordTerminal, remoteCommand, type TerminalProcess } from './ssh'
 import {
@@ -63,7 +65,7 @@ export interface SessionInfo {
   agentSessionId: string | null
 }
 
-type Send = (event: { type: 'data'; id: string; data: string } | PtyStateEvent | { type: 'completed'; id: string }) => void
+type Send = (event: { type: 'sleep'; id: string; error?: string } | { type: 'data'; id: string; data: string } | PtyStateEvent | { type: 'completed'; id: string }) => void
 
 async function childPids(pid: number): Promise<number[]> {
   try {
@@ -168,7 +170,70 @@ function agentCommand(kind: string, hostId: string): TerminalLaunch {
   return { command: cmdline(preset || config || {}), env: template?.env || config?.env || [], session: config?.session, shell: config?.shell, custom: !!custom }
 }
 
+let snapshotRequest: (id: string) => Promise<string | null>
+export function setSleepSnapshot(handler: typeof snapshotRequest) { snapshotRequest = handler }
+
 class Session {
+  readonly activity = new AgentActivity()
+  private profile = ''
+  private waking?: (ok: boolean) => void
+  managed = false
+
+  eligible() {
+    return this.managed && this.hostId === 'local' && ['pi', 'omp', 'claude', 'codex'].includes(this.kind) &&
+      this.kind === this.activeAgent && !!this.agentSessionId && this.phase === 'command' &&
+      !this.pendingInput.length && !this.override && !this.restartPending && !this.disposed &&
+      !this.closing && !this.procExited && !this.waking && !!this.rootPid()
+  }
+
+  private async sleepIdentity() {
+    const project = db().projects.find(p => p.id === this.projectId)
+    if (!this.agentSessionId || !project || project.host !== 'local' || project.path !== this.cwd ||
+        this.profile !== JSON.stringify(agentCommand(this.kind, this.hostId))) return
+    const directory = path.join(app.getPath('userData'), 'agent-sessions', terminalSessionKey(this.id))
+    return nativeSleepKey(this.kind, this.agentSessionId, this.cwd, this.env, directory, this.profile)
+  }
+
+  async sleep(valid: () => boolean) {
+    let stopped = false
+    const current = () => valid() && sessions.get(this.id) === this && db().settings.agentMemory.enabled
+    try {
+      if (!current()) return false
+      const key = (await this.sleepIdentity())?.key
+      if (!key || !current() || !await isolatedAgent(this.rootPid()!, this.kind)) return false
+      await enqueueTerminalClose(async () => {
+        if (!current()) return
+        const restore = db().settings.restore
+        const snapshot = await snapshotRequest(this.id)
+        if (snapshot === null || !current()) return
+        if ((await this.sleepIdentity())?.key !== key) return
+        await this.outputQueue
+        await flushTerminalRecording(this.id)
+        if (!current() || restore !== db().settings.restore) return
+        const saved = db().sessions[this.projectId]?.find(term => term.id === this.id)
+        if (!saved || saved.kind !== this.kind || saved.agentSessionId !== this.agentSessionId) return
+        if (restore) {
+          if (!snapshot) return
+          saveTerminalHistory(this.id, this.redactHistory(snapshot))
+        }
+        // Commit the recovery mapping before teardown. No await between the
+        // final activity check, persistence and acquiring the disposal fence.
+        mutate(draft => { draft.sessions[this.projectId].find(term => term.id === this.id)!.sleepKey = key })
+        this.closing = true
+        await this.dispose()
+        if (sessions.get(this.id) !== this) return
+        sessions.delete(this.id)
+        stopped = true
+        this.send({ type: 'sleep', id: this.id })
+        await flushTerminalRecording(this.id)
+      })
+    } catch (error) {
+      if ((sessions.get(this.id) === this || stopped) && (error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        this.send({ type: 'sleep', id: this.id, error: t("Agent 休眠失败，请检查会话记录和终端状态") })
+      }
+    }
+    return stopped
+  }
   recordHistory = true
   private closing = false
 
@@ -300,11 +365,13 @@ class Session {
     catch (error) { console.error('Unable to persist terminal output', error) }
   }
 
-  async spawn(): Promise<void> {
+  async spawn(sleepKey?: string): Promise<void> {
     if (this.disposed) return
     this.procExited = false
     const host = machine(db(), this.hostId, true)
     const launchConfig = this.kind === '__executor_test__' ? this.terminalOptions : agentCommand(this.kind, this.hostId)
+    this.profile = JSON.stringify(launchConfig)
+    this.activity.update({ state: 'clear' })
     const { env } = launchConfig
     this.logRedactor.track(env)
     this.env = this.localEnvironment(host.id === 'local' ? env : [])
@@ -320,6 +387,9 @@ class Session {
     this.programWaiting = false
     this.activeAgent = null
     this.agentSessionId = validAgentSession(this.savedAgentSessionId)
+    const identity = sleepKey ? await this.sleepIdentity() : undefined
+    if (this.disposed) return
+    if (sleepKey && (this.hostId !== 'local' || identity?.key !== sleepKey)) throw new Error(t("原生对话或执行器配置已变更，已保留休眠记录"))
     this.nativeStatus = false
     this.shellInput = ''
     this.statusAbort = new AbortController()
@@ -361,7 +431,11 @@ class Session {
     const launch = sessionConfig
       ? customResumeCommand(launchConfig.command, this.agentSessionId, sessionConfig, quote)
       : agentResumeCommand(this.kind, launchConfig.command, this.agentSessionId || undefined, directory, quote)
-    this.command = launch.command
+    // On wake Pi must open the verified ID, even if a second transcript
+    // appears after the directory check and before the CLI attaches.
+    this.command = identity && this.kind === 'pi'
+      ? launchConfig.command + ' --session-dir ' + directory + ' --session ' + quote(identity.native)
+      : launch.command
     this.agentSessionId = launch.session || this.agentSessionId
     this.savedAgentSessionId = this.agentSessionId
     let proc: TerminalProcess
@@ -413,6 +487,8 @@ class Session {
     }
     if (this.disposed) { proc.kill(); return }
     this.proc = proc
+    let ready: Promise<boolean> | undefined
+    if (sleepKey) ready = new Promise(resolve => { this.waking = resolve })
     let finishExit: () => void = () => undefined
     this.processExit = new Promise<void>((resolve) => { finishExit = resolve })
     proc.resize(this.cols, this.rows)
@@ -434,6 +510,7 @@ class Session {
     proc.onExit((result) => {
       if (this.environmentTransfer) { clearTimeout(this.environmentTransfer.timer); this.environmentTransfer = undefined }
       this.procExited = true
+      this.waking?.(false)
       finishExit()
       this.statusAbort.abort()
       this.outputQueue = this.outputQueue.then(() => {
@@ -450,10 +527,22 @@ class Session {
         this.onProcessExit?.(code)
       })
     })
+    if (ready) {
+      if (!await waitFor(ready, 45000, t("等待 Agent 恢复超时")) || (await this.sleepIdentity())?.key !== sleepKey) throw new Error(t("未能确认原生对话已恢复"))
+      this.waking = undefined
+    }
   }
 
   write(data: string, binary = false): void {
-    if (!this.proc || this.phase === 'dead' || this.environmentTransfer) return
+    if (!this.proc || this.phase === 'dead' || this.environmentTransfer || this.disposed) return
+    // Focus and terminal capability replies are not user interaction.
+    // eslint-disable-next-line no-control-regex -- xterm replies contain literal ESC and BEL bytes.
+    const reply = !binary && /^(?:\x1b\[(?:[IO]|[?>]?[0-9;]*[cR]|\?[0-9;]+u)|\x1b\](?:10|11|4);[^\x07\x1b]+(?:\x07|\x1b\\))+$/.test(data)
+    if (this.waking && !reply) return
+    if (!reply && this.phase === 'command' && this.kind !== 'shell') {
+      this.activity.input(data === '\r' || data === '\n' || data === '\r\n')
+      agentMemory.changed(this, true)
+    }
     const bracketed = !binary && data.startsWith('\x1b[200~') && data.endsWith('\x1b[201~')
     const submitted = !binary && !bracketed && (data.includes('\r') || data.includes('\n'))
     if (submitted && this.phase === 'prompt' && this.state !== 'running') {
@@ -567,7 +656,8 @@ class Session {
 
   async interrupt(): Promise<'hint' | 'exit' | 'signal'> {
     this.turn.reset()
-    if (!this.proc || this.phase === 'dead') return 'signal'
+    this.activity.update({ state: 'clear' })
+    if (this.waking || !this.proc || this.phase === 'dead') return 'signal'
     this.cancelPendingInput(this.proc)
     const now = Date.now()
     if (this.state === 'running' && this.lastC && now - this.lastC < 4000) {
@@ -640,6 +730,8 @@ class Session {
     this.contextTracker?.dispose()
     if (this.disposeStarted) return
     this.disposeStarted = true
+    agentMemory.remove(this)
+    this.waking?.(false)
     this.record('', true)
     this.disposed = true
     clearTimeout(this.inputTimer)
@@ -793,6 +885,9 @@ class Session {
   }
 
   private enterPrompt(): void {
+    this.managed = false
+    this.activity.update({ state: 'clear' })
+    this.waking?.(false)
     this.turn.reset()
     this.phase = 'prompt'
     this.activeAgent = null
@@ -817,7 +912,13 @@ class Session {
     }
   }
 
-  private reportActivity(report: { state: 'working' | 'waiting' | 'clear'; completed?: boolean }): void {
+  private reportActivity(report: { state: 'working' | 'waiting' | 'clear'; reason?: string; protocol?: string; completed?: boolean }, identified = true): void {
+    this.activity.update(identified ? report : { state: 'clear' })
+    agentMemory.changed(this)
+    if (this.waking && identified && report.protocol !== 'progress') {
+      if (report.completed || report.reason === 'started') this.waking(this.kind === this.activeAgent)
+      else if (report.reason === 'error' || report.state === 'clear') this.waking(false)
+    }
     this.programWaiting = report.state === 'waiting'
     this.emit(false)
     if (this.turn.update(this.activeAgent, report) && !this.closing && !this.disposed && !this.override && this.phase === 'command') {
@@ -855,6 +956,11 @@ class Session {
       if (report.protocol === 'progress' && this.nativeStatus) continue
       if (report.protocol === 'program') this.nativeStatus = true
       const agent = nativeAgent(report.app)
+      if (report.reason === 'unknown') {
+        this.activity.update({ state: 'clear' })
+        agentMemory.changed(this)
+        continue
+      }
       if (agent && report.state !== 'clear') {
         this.activeAgent = agent
         if (validAgentSession(report.sessionId)) this.savedAgentSessionId = this.agentSessionId = report.sessionId!
@@ -866,7 +972,7 @@ class Session {
         this.exitCode = null
       }
       if (report.state === 'clear') { this.activeAgent = null; this.nativeStatus = false }
-      this.reportActivity(report)
+      this.reportActivity(report, report.protocol !== 'program' || agent === this.kind)
     }
     const { text: head, tail, codes } = this.osc.push(activity.text)
     const code = codes.at(-1)
@@ -955,6 +1061,8 @@ export async function createSession(
   const requestedShell = agent.shell || opts.shell
   const shell = host.id === 'local' && process.platform === 'win32' && requestedShell === 'bash' ? 'bash' : shellForHost(host.platform, requestedShell)
   const existing = sessions.get(opts.id)
+  const sleeping = draft.sessions[opts.projectId]?.find(term => term.id === opts.id && term.sleepKey)
+  if (sleeping && (existing || sleeping.kind !== opts.kind || sleeping.agentSessionId !== opts.agentSessionId || sleeping.shell !== shell)) throw new Error(t("未能确认原生对话已恢复"))
   const session = new Session(send, {
     id: opts.id,
     projectId: opts.projectId,
@@ -971,10 +1079,20 @@ export async function createSession(
     // Register the replacement before waiting for the old process. A close
     // concurrent with reconnect then cancels the replacement as well.
     if (existing) await enqueueTerminalClose(() => existing.dispose())
-    await session.spawn()
+    await session.spawn(sleeping?.sleepKey)
+    if (sessions.get(opts.id) !== session) throw new Error(t("终端不存在"))
+    if (sleeping) mutate(next => {
+      const term = next.sessions[opts.projectId]?.find(term => term.id === opts.id)
+      if (!term || term.sleepKey !== sleeping.sleepKey) throw new Error(t("终端不存在"))
+      delete term.sleepKey
+    })
+    if (host.id === 'local' && opts.kind !== 'shell') {
+      session.managed = true
+      agentMemory.add(session)
+    }
   } catch (error) {
     if (sessions.get(opts.id) === session) sessions.delete(opts.id)
-    await session.dispose()
+    await enqueueTerminalClose(() => session.dispose())
     throw error
   }
   return session.info()
@@ -1025,6 +1143,8 @@ function enqueueTerminalClose(close: () => Promise<void>): Promise<void> {
 }
 
 export async function closeSession(id: string): Promise<void> {
+  const pending = sessions.get(id)
+  if (pending) agentMemory.remove(pending)
   return enqueueTerminalClose(async () => {
     const session = sessions.get(id)
     if (!session) return

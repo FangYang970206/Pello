@@ -2,7 +2,9 @@ import { dialog, ipcMain, type BrowserWindow } from 'electron'
 import fs from 'node:fs'
 import { t } from '../shared/i18n'
 import type { ShellKind } from '../shared/types'
-import { closeAllSessions, closeSession, createSession, interruptSession, killSession, redactTerminalHistory, resizeSession, restartSession, writeSession, writeSessionShiftEnter } from './pty'
+import { randomUUID } from 'node:crypto'
+import { agentMemory } from './agent-memory'
+import { setSleepSnapshot, closeAllSessions, closeSession, createSession, interruptSession, killSession, redactTerminalHistory, resizeSession, restartSession, writeSession, writeSessionShiftEnter } from './pty'
 import { db } from './store'
 import { clearAgentNotice, notifyAgent } from './agent-notification'
 import { deleteTerminalHistory, flushTerminalRecording, loadTerminalHistory, saveTerminalHistory, terminalRecording } from './terminal-history'
@@ -19,6 +21,25 @@ export function flushRendererHistory(window: BrowserWindow | null): Promise<void
 }
 
 export function registerTerminalIpc(getWindow: () => BrowserWindow | null, isClosing: () => boolean): void {
+  ipcMain.on('pty:visibility', (event, background: string[], focused?: string) => {
+    if (event.sender === getWindow()?.webContents && !isClosing() && Array.isArray(background)) agentMemory.visibility(background, focused)
+  })
+  setSleepSnapshot(id => new Promise(resolve => {
+    const win = getWindow()
+    if (!win || win.isDestroyed() || isClosing()) { resolve(null); return }
+    const token = randomUUID()
+    const finish = (text: string | null) => {
+      clearTimeout(timer)
+      ipcMain.removeListener('pty:snapshot-result', listener)
+      resolve(isClosing() ? null : text)
+    }
+    const listener = (event: Electron.IpcMainEvent, request: string, text: unknown) => {
+      if (event.sender === win.webContents && request === token) finish(typeof text === 'string' ? text : null)
+    }
+    const timer = setTimeout(() => finish(null), 5000)
+    ipcMain.on('pty:snapshot-result', listener)
+    win.webContents.send('pty:snapshot', id, token)
+  }))
   ipcMain.handle('terminal:export', async (_event, id: string) => {
     if (typeof id !== 'string' || !Object.values(db().sessions).flat().some((term) => term.id === id)) throw new Error(t("终端不存在"))
     const win = getWindow()
@@ -44,7 +65,10 @@ export function registerTerminalIpc(getWindow: () => BrowserWindow | null, isClo
   })
   ipcMain.handle('terminal:history', (_e, id: string) => typeof id === 'string' && id ? loadTerminalHistory(id) : '')
   ipcMain.on('terminal:history-save', (_e, id: string, text: string) => {
-    if (typeof id === 'string' && id && typeof text === 'string') saveTerminalHistory(id, redactTerminalHistory(id, text))
+    if (typeof id !== 'string' || !id || typeof text !== 'string') return
+    // A failed or interrupted wake must not replace the verified pre-sleep snapshot with startup output.
+    if (Object.values(db().sessions).some(terms => terms.some(term => term.id === id && term.sleepKey))) return
+    saveTerminalHistory(id, redactTerminalHistory(id, text))
   })
   ipcMain.on('pty:write', (_e, id: string, data: string, binary = false) => { if (!isClosing()) writeSession(id, String(data), !!binary) })
   ipcMain.on('pty:shift-enter', (_e, id: string) => { if (!isClosing()) writeSessionShiftEnter(id) })

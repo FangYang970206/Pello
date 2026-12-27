@@ -57,6 +57,7 @@ export function TerminalPane({
   visible,
   focused = visible,
   groupId,
+  sleeping,
   onDisconnectEnter,
   onInterrupt,
   onAppKey,
@@ -72,6 +73,7 @@ export function TerminalPane({
   visible: boolean
   focused?: boolean
   groupId?: string
+  sleeping?: boolean
   onDisconnectEnter?: (id: string) => void
   onInterrupt: (id: string) => void
   onAppKey: (key: string) => void
@@ -227,6 +229,10 @@ export function TerminalPane({
     // Let xterm adjust the foreground while retaining the ANSI background.
     if (termRef.current) termRef.current.options.minimumContrastRatio = shell === 'bash' && shellMode ? 4.5 : 1
   }, [id, shell, shellMode])
+
+  useEffect(() => {
+    if (termRef.current) termRef.current.options.disableStdin = !!sleeping
+  }, [sleeping, id])
 
   useEffect(() => { syntaxRef.current?.paint() }, [shell, shellSyntax, theme, visible])
 

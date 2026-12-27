@@ -74,6 +74,8 @@
     "multi-repo-check",
     "git-about-check",
     "program-status-check",
+    "agent-memory-check",
+    "agent-memory-settings-check",
     "agent-notification-check",
     "remote-read-check",
     "sidebar-check",

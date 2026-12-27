@@ -114,8 +114,13 @@ function termSnapshot(term: Terminal): string {
 }
 
 export function snapshotTerm(id: string): void {
+  const text = snapshotText(id)
+  if (text?.trim()) window.awb.saveTerminalHistory(id, text)
+}
+
+function snapshotText(id: string) {
   if (!historyEnabled) return
-  if (historyHolds.has(id)) return
+  if (historyHolds.has(id) || terms.get(id)?.options.disableStdin) return
   const term = terms.get(id)
   if (!term) return
   const current = termSnapshot(term)
@@ -123,8 +128,7 @@ export function snapshotTerm(id: string): void {
   // A TUI can clear either screen, and xterm has bounded in-memory scrollback.
   // Keep the previous launch's history outside that mutable screen buffer.
   const text = previous && !hasMessageFragment(current, '── 上次会话记录 ──') ? `${previous}\n${current}` : current
-  if (!text.trim()) return
-  window.awb.saveTerminalHistory(id, text)
+  return text
 }
 
 /** Keep the persisted copy until a restored buffer is visible and repainted. */
@@ -202,7 +206,16 @@ export function bindTerminalHistorySnapshots(): () => void {
   const unloading = () => { void snapshotTerms() }
   window.addEventListener('beforeunload', unloading)
   const unsubscribe = window.awb.onFlushTerminalHistory(snapshotTerms)
-  return () => { window.removeEventListener('beforeunload', unloading); unsubscribe() }
+  const off = window.awb.onSleepSnapshot(async (id, token) => {
+    await replayTerminalHistory(id)
+    const term = terms.get(id)
+    if (!term) { window.awb.sleepSnapshot(token, null); return }
+    term.write('', () => {
+      const hidden = term.element?.closest('.pane[hidden]') && terms.get(id) === term
+      window.awb.sleepSnapshot(token, hidden ? snapshotText(id) ?? '' : null)
+    })
+  })
+  return () => { window.removeEventListener('beforeunload', unloading); unsubscribe(); off() }
 }
 
 export function queueSnapshot(id: string): void {

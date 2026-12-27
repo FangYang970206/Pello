@@ -2,7 +2,7 @@ import * as RadioGroup from '@radix-ui/react-radio-group'
 import { SettingsSwitch } from './SettingsSwitch'
 import { MenuItem, MenuSurface } from './MenuSurface'
 import { t } from '../shared/i18n'
-import { useState, type ReactNode } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import { useAnchoredMenu } from './useAnchoredMenu'
 import type { Database, Executor, Host, Project, Settings, SettingsSection, ShellKind } from '../shared/types'
 import { FileSearchSettings } from './FileSearchSettings'
@@ -30,7 +30,7 @@ const SECTIONS: { id: SettingsSection; label: string; icon: IconName }[] = [
   { id: 'about', get label() { return t("关于") }, icon: 'info' }
 ]
 
-function Row({ title, desc, control, lead }: { title: string; desc?: ReactNode; control?: ReactNode; lead?: ReactNode }) {
+function Row({ title, desc, control, lead }: { title: ReactNode; desc?: ReactNode; control?: ReactNode; lead?: ReactNode }) {
   return (
     <div className="srow">
       {lead}
@@ -41,6 +41,73 @@ function Row({ title, desc, control, lead }: { title: string; desc?: ReactNode; 
       {control}
     </div>
   )
+}
+
+function AgentMemoryHelp({ text }: { text: string }) {
+  const id = useId()
+  const [dismissed, setDismissed] = useState(false)
+  return <>
+    <button type="button" className="agent-memory-help" aria-label={t("内存管理说明")} aria-describedby={id}
+      data-dismissed={dismissed} onMouseEnter={() => setDismissed(false)} onFocus={() => setDismissed(false)} onClick={() => setDismissed(false)}
+      onKeyDown={event => {
+        if (event.key !== 'Escape' || dismissed) return
+        event.preventDefault()
+        setDismissed(true)
+      }}>
+      <Icon name="help" />
+    </button>
+    <span id={id} className="agent-memory-tooltip" role="tooltip">{text}</span>
+  </>
+}
+
+function AgentMemorySettings({ settings, save }: { settings: Settings; save: (next: Settings, options?: { inlineError: boolean }) => Promise<boolean> }) {
+  const config = settings.agentMemory
+  const [error, setError] = useState('')
+  const sleepTitle = t("自动休眠空闲 Agent")
+  const limitsHelp = config.minutes === null && config.limit === null
+    ? t("两项均不限，当前不会自动休眠")
+    : t("留空表示不限。达到时长或数量超限时，优先休眠最久未使用的 Agent。")
+  async function change(values: Partial<typeof config>) {
+    const ok = await save({ ...settings, agentMemory: { ...config, ...values } }, { inlineError: true })
+    setError(ok ? '' : t("无法保存内存管理设置"))
+    return ok
+  }
+  function numberRow(field: 'minutes' | 'limit', title: string, min: number) {
+    return <Row title={title} control={<input key={String(config[field])} className="tx agent-memory-number" data-k={field} aria-label={title}
+      type="text" inputMode="numeric" defaultValue={config[field] ?? ''} placeholder={t("不限")}
+      onKeyDown={event => {
+        if (event.nativeEvent.isComposing) return
+        if (event.key === 'Escape') event.currentTarget.value = String(config[field] ?? '')
+        if (event.key === 'Enter' || event.key === 'Escape') event.currentTarget.blur()
+      }}
+      onBlur={event => {
+        const input = event.currentTarget
+        const text = input.value.trim()
+        const value = text === '' ? null : Number(text)
+        if (value !== null && (!/^\d+$/.test(text) || !Number.isSafeInteger(value) || value < min)) {
+          input.value = String(config[field] ?? '')
+          setError(t("请输入不小于 {{0}} 的整数，或留空表示不限", min))
+          return
+        }
+        input.value = String(value ?? '')
+        setError('')
+        if (value !== config[field]) void change({ [field]: value }).then(ok => {
+          if (!ok) input.value = String(config[field] ?? '')
+        })
+      }} />} />
+  }
+  return <div className="group">
+    <h2>{t("Agent 内存管理")}</h2>
+    <div className="card">
+      <Row title={<>{sleepTitle}{config.enabled && <AgentMemoryHelp text={limitsHelp} />}</>} desc={t("只休眠可安全恢复的后台 Agent，按 Enter 继续原对话")}
+        control={<SettingsSwitch checked={config.enabled} data-a="swset" data-k="agentMemory" aria-label={sleepTitle} onCheckedChange={enabled => void change({ enabled })} />} />
+      {config.enabled && <>
+        {numberRow('minutes', t("后台空闲时长（分钟）"), 1)}
+        {numberRow('limit', t("每台机器最多保留的后台空闲 Agent 数"), 0)}
+      </>}
+      {error && <div className="srow" role="alert">{error}</div>}
+    </div>
+  </div>
 }
 
 function ShortcutSettings() {
@@ -220,6 +287,7 @@ export function SettingsView({
             />
           </div>
         </div>
+        <AgentMemorySettings settings={settings} save={onSettings} />
         <FileSearchSettings projects={projects} />
         <div className="group">
           <h2>{t("项目")}</h2>

@@ -142,6 +142,9 @@ export interface WorkbenchApi {
   documentLink(projectId: string, source: string, href: string): Promise<{ path: string; anchor?: string } | null>
   paneMenu(options: PaneMenuOptions, point?: MenuPoint): Promise<string | null>
   onPreviewCommand(cb: (url: string, command: 'source' | 'reload') => void): () => void
+  terminalVisibility(background: string[], focused?: string): void
+  onSleepSnapshot(cb: (id: string, token: string) => void): () => void
+  sleepSnapshot(token: string, text: string | null): void
   ptyCreate(req: PtyCreateRequest): Promise<{ id: string; state: string; exitCode: number | null; startedAt: number | null; inputReady: boolean; disconnected: boolean; context: TerminalContext | null; shell: ShellKind; kind: string; agentKind?: string | null; agentSessionId?: string | null }>
   ptyWrite(id: string, data: string, binary?: boolean): void
   ptyShiftEnter(id: string): void

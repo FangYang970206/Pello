@@ -85,6 +85,9 @@ for (let launch = 0; launch < 2; launch++) {
       await input.press('Shift+Enter')
       await page.keyboard.type('NATIVE_SECOND_LINE')
       await page.waitForFunction(() => window.__awbBuffer?.('a-term')?.includes('NATIVE_SECOND_LINE'))
+      // Native Codex groups rapid key bursts as paste. Separate the commit
+      // key from the simulated typing, as in the continued-turn check below.
+      await page.waitForTimeout(300)
       await input.press('Enter')
       await page.evaluate(() => window.awb.ptyWrite('b-term', '\r'))
     }

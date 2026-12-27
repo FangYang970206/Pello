@@ -32,7 +32,14 @@ export function registerWorkspaceIpc(getWindow: () => BrowserWindow | null): voi
       if (draft.activeSession) delete draft.activeSession[projectId]
       return
     }
+    // Sleep ownership lives in the main process. A stale renderer save must not wake or retarget a terminal.
+    const sleeping = new Map(draft.sessions[projectId]?.filter(term => term.sleepKey).map(term => [term.id, term]))
     writeSessions(draft, project, terms, activeId, groups, selected)
+    for (const term of draft.sessions[projectId] || []) {
+      const saved = sleeping.get(term.id)
+      if (saved) Object.assign(term, { sleepKey: saved.sleepKey, kind: saved.kind, shell: saved.shell, agentSessionId: saved.agentSessionId })
+      else delete term.sleepKey
+    }
   }))
   ipcMain.handle('db:branch', (_e, projectId: string, branch: string) => mutate((draft) => {
     const project = draft.projects.find((p) => p.id === projectId)

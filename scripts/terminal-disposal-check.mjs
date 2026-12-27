@@ -6,11 +6,13 @@ import { loadTypeScript } from './fixtures/load-ts.mjs'
 // disk writes so overlapping Windows teardown can be measured deterministically.
 const source = fs.readFileSync('src/main/pty.ts', 'utf8')
 const start = source.includes('let terminalCloseQueue') ? source.indexOf('let terminalCloseQueue') : source.indexOf('export async function closeSession')
-const fixture = { platform: 'win32', sessions: new Map(), active: 0, maximum: 0, flushed: [] }
+const { agentMemory } = await loadTypeScript('src/main/agent-memory.ts')
+const fixture = { agentMemory, platform: 'win32', sessions: new Map(), active: 0, maximum: 0, flushed: [] }
 globalThis.__terminalDisposal = fixture
 const { closeSession, closeAllSessions } = await loadTypeScript(new URL('../src/main/pty.ts', import.meta.url), () => `
 const fixture = globalThis.__terminalDisposal
 const sessions = fixture.sessions
+const agentMemory = fixture.agentMemory
 const process = { get platform() { return fixture.platform }, kill() {} }
 const windowsDescendants = async () => []
 const flushTerminalRecording = async (id?: string) => { fixture.flushed.push(id) }

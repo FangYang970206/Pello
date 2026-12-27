@@ -1,6 +1,6 @@
 import { contextMenuPoint, isContextMenuKey } from './menu-interaction'
 import { t } from '../shared/i18n'
-import { useEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ComponentProps } from 'react'
 import type { AgentInfo, FileDiff, ProcState, Project, SearchLocation, ShellKind, ThemeName } from '../shared/types'
 import { resolveAgent } from '../shared/types'
 import { Icon, Mark } from './icons'
@@ -28,6 +28,8 @@ export type TermTab = {
   exitCode: number | null
   inputReady: boolean
   disconnected?: boolean
+  sleeping?: boolean
+  waking?: boolean
   name?: string
   hasRun?: boolean
   agentKind?: string | null
@@ -157,6 +159,11 @@ export function Workspace({
   const lastShown = useRef<Record<string, string | undefined>>({})
   const groups = reconcileGroups(savedTiles, mine.map((tab) => tab.id), shown?.id, lastShown.current[layoutKey])
   const serializedGroups = JSON.stringify(groups)
+  const activeTiles = new Set(groups.map(group => group.active))
+  const background = JSON.stringify(terms.filter(tab => !activeTiles.has(tab.id)).map(tab => tab.id))
+  useLayoutEffect(() => {
+    window.awb.terminalVisibility(JSON.parse(background), shown?.id)
+  }, [background, shown?.id])
   useEffect(() => {
     if (!shown) return
     lastShown.current[layoutKey] = shown.id
@@ -197,7 +204,7 @@ export function Workspace({
     if (splitting) return
     const tab = mine.find((item) => item.id === id)
     if (!tab) return
-    const command = await window.awb.paneMenu({ ...layoutOptions(id), terminal: tab.type === 'term', reconnect: tab.type === 'term' && (tab.disconnected || tab.state === 'failed'),
+    const command = await window.awb.paneMenu({ ...layoutOptions(id), terminal: tab.type === 'term', reconnect: tab.type === 'term' && (tab.disconnected || tab.sleeping || tab.state === 'failed'),
       closeFiles: tabBar && mine.some((item) => item.type !== 'term'), closeTerminals: tabBar && mine.some((item) => item.type === 'term') }, point)
     if (command === 'close-files' || command === 'close-terminals') { onCloseAll(layoutKey, command === 'close-terminals'); return }
     if (command === 'reconnect') { onReconnect(id); return }
@@ -286,7 +293,7 @@ export function Workspace({
                     onMouseDownCapture={() => { if (!focus) onSelect(tab.id) }}
                   >
 
-                    {tab.type === 'term' ? <TerminalPane id={tab.id} groupId={tile?.id} fontSize={fontSize} fontFamily={fontFamily} theme={theme} shell={tab.shell} shellMode={!activeAgentKind(tab)} visible={workspaceVisible && visible} focused={workspaceVisible && focus} onDisconnectEnter={tab.disconnected ? onReconnect : undefined} onInterrupt={onInterrupt} onAppKey={onAppKey}
+                    {tab.type === 'term' ? <TerminalPane id={tab.id} groupId={tile?.id} fontSize={fontSize} fontFamily={fontFamily} theme={theme} shell={tab.shell} shellMode={!activeAgentKind(tab)} visible={workspaceVisible && visible} focused={workspaceVisible && focus} sleeping={tab.sleeping && !tab.waking} onDisconnectEnter={tab.disconnected || tab.sleeping ? onReconnect : undefined} onInterrupt={onInterrupt} onAppKey={onAppKey}
                       onOpenFile={(file) => onTerminalFile(tab, file)} />
                       : visible && tab.type === 'diff' ? <DiffPane diff={diffs[key] || null} mode={diffModes[tab.id] || defaultDiffMode} onMode={(mode) => onDmode(tab.id, mode)} onDiscard={() => onDiscard(tab.id)}
                         document={documents[key] || null} baseline={baselines[key]?.draft} onBaseline={(text) => onBaseline(tab.id, text)} onBaselineHistory={(redo) => onBaselineHistory(tab.id, redo)}

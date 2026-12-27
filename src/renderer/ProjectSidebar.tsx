@@ -122,7 +122,7 @@ export function ProjectSidebar(props: Props) {
     const openAgent = activeAgentKind(term) && term.state === 'running'
     if (!project || !openAgent) return []
     const status = terminalStatus(term)
-    if (!filters.includes(status.activity)) return []
+    if (term.sleeping ? filters.length !== FILTERS.length : !filters.includes(status.activity)) return []
     const inSelectedSession = projectId === term.projectId && selectedSession === sessionOf(term)
     const priority = term.id === activeId ? 0 : status.activity === 'running' ? 1 : inSelectedSession ? 2 : 3
     return [{ term, project, status, priority }]

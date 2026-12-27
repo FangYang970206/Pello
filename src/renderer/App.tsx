@@ -272,7 +272,7 @@ export function App() {
 
   useEffect(bindTerminalHistorySnapshots, [])
 
-  const openTerm = useCallback(async (target: NonNullable<typeof project>, kind: string, shell: ShellKind, activate = true, existingId?: string, existingName?: string, targetSession?: string, restoreHistory = false, existingAgentSessionId?: string) => {
+  const openTerm = useCallback(async (target: NonNullable<typeof project>, kind: string, shell: ShellKind, activate = true, existingId?: string, existingName?: string, targetSession?: string, restoreHistory = false, existingAgentSessionId?: string, sleeping = false) => {
     const id = existingId || uid('t')
     const groupId = targetSession || selectedSessionsRef.current[target.id] || sessionsRef.current[target.id]?.[0]?.id || legacySessionId(target.id)
     const key = workspaceKey(target.id, groupId)
@@ -299,12 +299,20 @@ export function App() {
       name: existingName,
       hasRun: kind !== 'shell',
       agentKind: kind === 'shell' ? null : kind,
+      sleeping,
       agentSessionId: existingAgentSessionId
     }
     setTabs((list) => (list.some((item) => item.id === id) ? list : [...list, tab]))
     if (activate) setActiveMap((map) => ({ ...map, [key]: id }))
     if (activate) lastTerminal.current[key] = id
     try {
+      if (sleeping) {
+        const history = await window.awb.terminalHistory(id)
+        if (isClosingTerminal(id)) return null
+        if (history) writeTerm(id, history.replace(/\r?\n/g, '\r\n').trimEnd() + '\r\n')
+        writeNotice(id, db?.settings.theme || 'light', 'faint', t("Agent 已休眠，按 Enter 重新连接并继续原对话"))
+        return id
+      }
       if (restoreHistory && existingId) {
         await prepareTerminalHistory(id)
         if (isClosingTerminal(id)) return null
@@ -315,7 +323,7 @@ export function App() {
       setTabs((list) => {
         const next = list.map((item) =>
           item.id === id && item.type === 'term'
-            ? { ...item, shell: info.shell, state: info.state as TermTab['state'], startedAt: info.startedAt, exitCode: info.exitCode, inputReady: info.inputReady, disconnected: info.disconnected, context: info.context, agentKind: info.agentKind, agentSessionId: info.agentSessionId ?? item.agentSessionId }
+            ? { ...item, sleeping: false, waking: false, shell: info.shell, state: info.state as TermTab['state'], startedAt: info.startedAt, exitCode: info.exitCode, inputReady: info.inputReady, disconnected: info.disconnected, context: info.context, agentKind: info.agentKind, agentSessionId: info.agentSessionId ?? item.agentSessionId }
             : item
         )
         persist(next, undefined, target.id)
@@ -329,7 +337,7 @@ export function App() {
         void replayTerminalHistory(id)
         writeNotice(id, db?.settings.theme || 'light', 'red', t("[无法恢复会话：{{0}}。右键终端可选择重新连接。]", message))
         if (target.host !== 'local') writeNotice(id, db?.settings.theme || 'light', 'faint', t("按 Enter 重新连接"))
-        setTabs((list) => list.map((item) => item.id === id && item.type === 'term' ? { ...item, state: 'failed', startedAt: null, exitCode: null, inputReady: false, disconnected: target.host !== 'local' } : item))
+        setTabs((list) => list.map((item) => item.id === id && item.type === 'term' ? { ...item, waking: false, state: item.sleeping ? 'running' : 'failed', startedAt: null, exitCode: null, inputReady: false, disconnected: target.host !== 'local' } : item))
         toast(t("会话 {{0}} 未能恢复：{{1}}", existingName || id, message), true)
         return null
       }
@@ -353,15 +361,17 @@ export function App() {
     const term = tabs.find((tab): tab is TermTab => tab.id === id && tab.type === 'term')
     const target = db?.projects.find((item) => item.id === term?.projectId)
     if (!term || !target || isClosingTerminal(id) || reconnecting.current.has(id)) return
-    if (!term.disconnected && term.state !== 'failed') return
+    if (!term.sleeping && !term.disconnected && term.state !== 'failed') return
     reconnecting.current.add(id)
     try {
-      if (term.disconnected) {
+      if (term.sleeping) setTabs(list => list.map(tab => tab.type === 'term' && tab.id === id ? { ...tab, waking: true } : tab))
+      if (term.disconnected || term.sleeping) {
         await resetDisconnectedTerminal(id)
         if (isClosingTerminal(id)) return
         writeNotice(id, theme, 'faint', t("正在重新连接…"))
       }
-      await openTerm(target, term.kind, term.shell, false, term.id, term.name, sessionOf(term), false, term.agentSessionId)
+      const result = await openTerm(target, term.kind, term.shell, false, term.id, term.name, sessionOf(term), false, term.agentSessionId)
+      if (!result && term.sleeping && !isClosingTerminal(id)) writeNotice(id, theme, 'faint', t("按 Enter 重试"))
     } finally { reconnecting.current.delete(id) }
   }
 
@@ -394,7 +404,7 @@ export function App() {
         seeded[key] = mine.find((term) => term.id === wanted)?.id || mine[0]?.id
         if (seeded[key]) lastTerminal.current[key] = seeded[key]
       }
-      for (const term of saved) pending.push(openTerm(item, term.kind, term.shell, false, term.id, term.name, term.sessionId, true, term.agentSessionId))
+      for (const term of saved) pending.push(openTerm(item, term.kind, term.shell, false, term.id, term.name, term.sessionId, true, term.agentSessionId, !!term.sleepKey))
     }
     activeMapRef.current = seeded
     setActiveMap(seeded)
@@ -416,6 +426,16 @@ export function App() {
   useEffect(() => {
     return window.awb.onPty((event) => {
       if (isClosingTerminal(event.id)) return
+      if (event.type === 'sleep') {
+        const mode = (document.documentElement.dataset.theme || 'light') as ThemeName
+        if (event.error) { writeNotice(event.id, mode, 'red', event.error); return }
+        setTabs(list => list.map(tab => tab.id === event.id && tab.type === 'term'
+          ? { ...tab, sleeping: true, inputReady: false, startedAt: null } : tab))
+        void resetDisconnectedTerminal(event.id).then(() => {
+          if (!isClosingTerminal(event.id)) writeNotice(event.id, mode, 'faint', t("Agent 已休眠，按 Enter 重新连接并继续原对话"))
+        })
+        return
+      }
       if (event.type === 'data') {
         writeTerm(event.id, event.data)
         return
@@ -423,7 +443,7 @@ export function App() {
       queueSnapshot(event.id)
       setTabs((list) =>
         list.map((tab) =>
-          tab.id === event.id && tab.type === 'term'
+          tab.id === event.id && tab.type === 'term' && !tab.sleeping
             ? { ...tab, context: event.context === undefined ? tab.context : event.context, disconnected: event.disconnected, hasRun: tab.hasRun || event.state === 'running', state: event.state, exitCode: event.exitCode, startedAt: event.startedAt, inputReady: event.inputReady, agentKind: event.agentKind, agentSessionId: event.agentSessionId ?? tab.agentSessionId }
             : tab
         )
@@ -1482,7 +1502,7 @@ export function App() {
                     onPasteSnippet={(text) => {
                       const tab = active?.type === 'term' ? active : sessionTabs.find((entry) => entry.type === 'term' && entry.id === lastTerminal.current[scope] && visibleTerminal(entry.id))
                         ?? sessionTabs.find((entry) => entry.type === 'term' && visibleTerminal(entry.id))
-                      const terminal = tab?.type === 'term' && !tab.disconnected && !isClosingTerminal(tab.id) && (tab.inputReady || tab.state === 'idle' || tab.state === 'running') ? visibleTerminal(tab.id) : undefined
+                      const terminal = tab?.type === 'term' && !tab.sleeping && !tab.disconnected && !isClosingTerminal(tab.id) && (tab.inputReady || tab.state === 'idle' || tab.state === 'running') ? visibleTerminal(tab.id) : undefined
                       if (!terminal || !tab) { toast(t("请先打开要粘贴的终端"), true); return }
                       if (/[\r\n\t]/.test(text) && !terminal.modes.bracketedPasteMode) { toast(t("当前终端不支持安全粘贴多行文本或制表符"), true); return }
                       selectTab(tab.id)
@@ -1497,8 +1517,8 @@ export function App() {
                     onReloadFile={reloadPath}
                     onRevealFile={revealFile}
                     onTreeRulesChanged={() => setGitTick((tick) => tick + 1)}
-                    referenceTerms={tabs.filter((tab): tab is TermTab => tab.type === 'term' && tab.projectId === project.id && tab.state !== 'exited' && tab.state !== 'failed').sort((a, b) => Number(b.id === lastTerminal.current[scope]) - Number(a.id === lastTerminal.current[scope]))}
-                    onReference={(id, text) => { const term = tabs.find((tab): tab is TermTab => tab.id === id && tab.type === 'term' && tab.projectId === project.id && tab.state !== 'exited' && tab.state !== 'failed'); if (!term) { toast(t("目标终端已关闭"), true); return }; window.awb.ptyWrite(id, text); selectTab(id) }}
+                    referenceTerms={tabs.filter((tab): tab is TermTab => tab.type === 'term' && tab.projectId === project.id && !tab.sleeping && tab.state !== 'exited' && tab.state !== 'failed').sort((a, b) => Number(b.id === lastTerminal.current[scope]) - Number(a.id === lastTerminal.current[scope]))}
+                    onReference={(id, text) => { const term = tabs.find((tab): tab is TermTab => tab.id === id && tab.type === 'term' && tab.projectId === project.id && !tab.sleeping && tab.state !== 'exited' && tab.state !== 'failed'); if (!term) { toast(t("目标终端已关闭"), true); return }; window.awb.ptyWrite(id, text); selectTab(id) }}
                     onTrash={askTrash}
                     onTrashEntries={askTrashEntries}
                     onRename={renameTree}

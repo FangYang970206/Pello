@@ -122,6 +122,9 @@ const api: WorkbenchApi = {
   onPreviewCommand: (cb) => subscribe('file:preview-command', cb),
 
   // Terminal sessions and history
+  terminalVisibility: (background, focused) => ipcRenderer.send('pty:visibility', background, focused),
+  onSleepSnapshot: (cb) => subscribe('pty:snapshot', cb),
+  sleepSnapshot: (token, text) => ipcRenderer.send('pty:snapshot-result', token, text),
   ptyCreate: (req) => ipcRenderer.invoke('pty:create', req),
   ptyWrite: (id, data, binary) => ipcRenderer.send('pty:write', id, data, binary),
   ptyShiftEnter: (id) => ipcRenderer.send('pty:shift-enter', id),

@@ -39,6 +39,7 @@ export function defaultDatabase(): Database {
       defShell: hostPlatform() === 'linux' ? 'bash' : 'pwsh',
       defAgent: 'claude',
       restore: true,
+      agentMemory: normalizeMemory(),
       confirmKill: true,
       autoCheckUpdates: true,
       autoDownloadUpdates: true
@@ -81,6 +82,7 @@ function sanitize(raw: Partial<Database> | null): Database {
     defShell: asShell(settings.defShell),
     defAgent: typeof settings.defAgent === 'string' && settings.defAgent ? settings.defAgent : 'claude',
     restore: asBool(settings.restore, true),
+    agentMemory: normalizeMemory(settings.agentMemory),
     confirmKill: asBool(settings.confirmKill, true),
     autoCheckUpdates: asBool(settings.autoCheckUpdates, true),
     autoDownloadUpdates: asBool(settings.autoDownloadUpdates, true)
@@ -150,6 +152,12 @@ function wantedActive(raw: unknown, projectId: string): string {
   return ''
 }
 
+function normalizeMemory(value?: Settings['agentMemory']): Settings['agentMemory'] {
+  const valid = (n: number | null | undefined, min: number, fallback: number) =>
+    n === null || (typeof n === 'number' && Number.isSafeInteger(n) && n >= min) ? n : fallback
+  return { enabled: value?.enabled === true, minutes: valid(value?.minutes, 1, 30), limit: valid(value?.limit, 0, 3) }
+}
+
 function normalizeTerms(list: unknown[]): SavedTerm[] {
   const seen = new Set<string>()
   const terms: SavedTerm[] = []
@@ -158,7 +166,8 @@ function normalizeTerms(list: unknown[]): SavedTerm[] {
     let id = typeof item.id === 'string' ? item.id : ''
     if (!id || seen.has(id)) id = uid('t')
     seen.add(id)
-    terms.push({ id, kind: item.kind, shell: item.shell, ...(typeof item.sessionId === 'string' && item.sessionId ? { sessionId: item.sessionId.slice(0, 160) } : {}), ...(typeof item.agentSessionId === 'string' && item.agentSessionId ? { agentSessionId: item.agentSessionId.slice(0, 512) } : {}), ...(typeof item.name === 'string' && item.name.trim() ? { name: [...item.name.trim()].filter((char) => char.codePointAt(0)! >= 32).join('').slice(0, 80) } : {}) })
+    const sleepKey = 'sleepKey' in item && typeof item.sleepKey === 'string' && /^[a-f0-9]{64}$/.test(item.sleepKey) ? item.sleepKey : undefined
+    terms.push({ id, ...(sleepKey ? { sleepKey } : {}), kind: item.kind, shell: item.shell, ...(typeof item.sessionId === 'string' && item.sessionId ? { sessionId: item.sessionId.slice(0, 160) } : {}), ...(typeof item.agentSessionId === 'string' && item.agentSessionId ? { agentSessionId: item.agentSessionId.slice(0, 512) } : {}), ...(typeof item.name === 'string' && item.name.trim() ? { name: [...item.name.trim()].filter((char) => char.codePointAt(0)! >= 32).join('').slice(0, 80) } : {}) })
   }
   return terms
 }
@@ -262,6 +271,7 @@ export function saveDb(db: Database): void {
 export function saveSettings(settings: Settings): Database {
   const next = { ...db(), settings: {
     ...settings,
+    agentMemory: normalizeMemory(settings.agentMemory),
     autoCheckUpdates: asBool(settings.autoCheckUpdates, true),
     autoDownloadUpdates: asBool(settings.autoDownloadUpdates, true),
     language: settings.language === 'en' ? 'en' as const : 'zh-CN' as const

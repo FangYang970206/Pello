@@ -77,6 +77,8 @@ kbd{font:11px var(--mono);color:var(--faint);padding:0 4px;border-radius:4px;bor
 .dot.terminal-status{width:7px;height:7px;border:0;background:var(--faint)}
 .dot.terminal-status.busy{background:var(--amber)}
 .dot.terminal-status.ready{background:var(--green)}
+.dot.terminal-status.sleeping{width:9px;height:9px;background:transparent;box-shadow:inset 3px -2px 0 var(--muted);border-radius:50%}
+.agent-memory-number{width:96px;text-align:right}
 .addtab{flex:none;width:32px;height:32px;align-self:center;display:grid;place-items:center;border-radius:var(--r1);color:var(--muted);transition:background var(--t)}
 .addtab:hover{background:var(--hover);color:var(--text)}
 .project-add,.sidebar-add,.sidebar-machine-filter{opacity:0;pointer-events:none}
@@ -276,6 +278,11 @@ kbd{font:11px var(--mono);color:var(--faint);padding:0 4px;border-radius:4px;bor
 .srow .lt{flex:1;min-width:0}
 .srow .lt b{display:block;font-weight:500}
 .srow .lt small{display:block;font-size:calc(var(--ui-size,13px) - 1px);line-height:1.6;color:var(--muted);margin-top:3px;overflow-wrap:anywhere}
+.srow .lt b:has(>.agent-memory-help){position:relative}
+.agent-memory-help{display:inline-flex;align-items:center;justify-content:center;vertical-align:middle;width:20px;height:20px;margin-inline-start:4px;color:var(--muted);cursor:help}
+.agent-memory-help:hover,.agent-memory-help:focus-visible{color:var(--text)}
+.agent-memory-tooltip{display:none;position:absolute;z-index:1;inset-block-start:100%;inset-inline-start:0;width:max-content;max-width:min(100%,360px);padding:6px 10px;border:1px solid var(--line2);border-radius:var(--r1);background:var(--elev2);box-shadow:var(--shadow);color:var(--text);font-size:calc(var(--ui-size,13px) - 1px);font-weight:400;overflow-wrap:anywhere}
+.agent-memory-help[data-dismissed=false]:is(:hover,:focus) + .agent-memory-tooltip,.agent-memory-tooltip:hover{display:block}
 .srow.click{cursor:pointer;transition:background var(--t);width:100%;text-align:left}
 .srow.click:hover{background:var(--hover)}
 .tag{font-size:11px;padding:0 8px;height:20px;display:inline-flex;align-items:center;gap:6px;border-radius:10px;color:var(--muted);background:var(--elev2);white-space:nowrap}

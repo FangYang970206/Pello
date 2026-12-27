@@ -67,7 +67,7 @@ try {
     assert.deepEqual(await response.json(), {})
   }
   assert.deepEqual(reports, [
-    { state: 'waiting', sessionId: 'session-42' }, { state: 'working' }, { state: 'waiting' }, { state: 'working' }, { state: 'waiting', completed: true }, { state: 'clear' }
+    { state: 'waiting', reason: 'started', sessionId: 'session-42' }, { state: 'working' }, { state: 'waiting', reason: 'blocked' }, { state: 'working' }, { state: 'waiting', completed: true }, { state: 'clear' }
   ])
   const url = lifecycle.settings.hooks.Stop[0].hooks[0].url
   assert.equal((await fetch(url)).status, 404)

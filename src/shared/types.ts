@@ -13,7 +13,9 @@ export interface EnvVar {
   secret: boolean
 }
 
+export type AgentMemorySettings = { enabled: boolean; minutes: number | null; limit: number | null }
 export interface Settings {
+  agentMemory: AgentMemorySettings
   language?: 'zh-CN' | 'en'
   theme: ThemeName
   fontSize: number
@@ -95,6 +97,7 @@ export interface Project {
 }
 
 export interface SavedTerm {
+  sleepKey?: string
   id: string
   kind: string
   shell: ShellKind
@@ -270,7 +273,7 @@ export interface PtyDataEvent {
   data: string
 }
 
-export type PtyEvent = PtyStateEvent | PtyDataEvent
+export type PtyEvent = PtyStateEvent | PtyDataEvent | { type: 'sleep'; id: string; error?: string }
 
 export interface PtyCreateRequest {
   id: string
