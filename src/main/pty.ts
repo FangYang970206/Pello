@@ -821,7 +821,13 @@ class Session {
     this.disposal = (async () => {
       if (!proc) return
       if (!this.procExited) {
-        try { proc.kill() } catch { /* already exited */ }
+        try {
+          // Closing the native console can exit the shell while node-pty's
+          // kill call still uses its handle. Terminate the root and let the
+          // normal native exit path clean up the console.
+          if (proc.pid === null) proc.kill()
+          else process.kill(proc.pid)
+        } catch { /* The exit wait handles a root that already stopped. */ }
       }
       if (this.processExit && !this.procExited) {
         try {

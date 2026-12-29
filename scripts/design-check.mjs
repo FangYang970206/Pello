@@ -118,7 +118,11 @@ try {
         if (addNames[section]) addStyles[section] = await addStyle(page.getByRole('button', { name: addNames[section], exact: true }))
         if (!baseline && section === 'general') {
           const summary = page.locator('.file-search-settings > summary')
+          const agentSleep = page.getByRole('switch', { name: '自动休眠空闲 Agent', exact: true })
           await page.getByRole('switch', { name: '启动时恢复终端', exact: true }).press('Tab')
+          assert.ok(await agentSleep.evaluate((node) => document.activeElement === node), 'Tab reaches the Agent sleep switch')
+          assert.equal(await agentSleep.getAttribute('aria-checked'), 'false', 'Agent sleep is off by default')
+          await page.keyboard.press('Tab')
           assert.ok(await summary.evaluate((node) => document.activeElement === node), 'Tab reaches the native disclosure')
           await page.keyboard.press('Enter')
           assert.equal(await summary.locator('..').getAttribute('open'), '')
